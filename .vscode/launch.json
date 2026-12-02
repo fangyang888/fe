@@ -21,6 +21,19 @@
       "justMyCode": true
     },
     {
+      "name": "Doc Chunking：调试 base.py（Step 3）",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "langgraph_py.doc_chunking.tests.test_step3",
+      "python": "${workspaceFolder}/langgraph-py/.venv/bin/python",
+      "cwd": "${workspaceFolder}/langgraph-py",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "env": {
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
+    },
+    {
       "name": "Python 第6课：模块与包",
       "type": "debugpy",
       "request": "launch",

@@ -1,6 +1,7 @@
 # Step 3 复习文档：文档结构化拆解（TreeNode → StructuredDocument）
 
 > **对应代码**：[structurer.py](../structurer.py)  
+> **设计规范与完整 JSON 转换示例**：[structured_document_chunking_design.md 第 4.2 节](./structured_document_chunking_design.md)  
 > **验收脚本**：[test_step3.py](../tests/test_step3.py)  
 > **直观产物**：运行验收脚本后会生成 [step3_documents.json](../tests/output/step3_documents.json)，强烈建议点开直接看真实 JSON！
 

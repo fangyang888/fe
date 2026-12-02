@@ -46,6 +46,7 @@ class BaseDocumentParser(ABC):
     ) -> TreeNode:
         """便捷方法：直接传入本地文件路径，读取并解析为 TreeNode。"""
         path = Path(file_path)
+        
         content = path.read_text(encoding=encoding)
         # 默认用文件名（不含后缀）作为页面标题，例如 "产品手册.md" -> "产品手册"
         resolved_title = page_title or path.stem

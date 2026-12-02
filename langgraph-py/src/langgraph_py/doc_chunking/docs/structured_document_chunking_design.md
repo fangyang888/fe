@@ -85,24 +85,176 @@ flowchart TD
 
 ---
 
-## 4. 阶段二：文档结构化切片（Tree → Documents）
+## 4. 阶段二：文档结构化切片（Tree → Documents，对应 Step 3）
 
-此阶段把“标准结构树”转化为一组带**父子拓扑关系**的逻辑 `Document`。
+此阶段把阶段一产出的**嵌套树（1 个 `TreeNode` 对象）**，打平拆解成一组带**父子拓扑关系**的逻辑文档数组（`list[StructuredDocument]`）。
 
 ### 4.1 拆解规则
 
-1. **彩色节点 → 独立 Document**：`page`、`heading`、`code`、`table`、`image` 各自生成独立的 `StructuredDocument`，并分配唯一 `doc_id`。
-2. **父引用（向上指）**：每个 Document 记录 `parent_id`（例如代码、表格、图片、子标题都指向其直属上级章节 `heading`）。
-3. **子结构占位（向下指）**：父节点（如“标题 A”）正文中遇到代码、表格、图片或子章节时，**不把子内容全文塞进父节点**，而是原地插入带**轻量摘要**的占位符：
+1. **彩色节点 → 独立 Document**：`page`、`heading`、`code`、`table`、`image` 各自生成独立的 `StructuredDocument`，并分配唯一 `doc_id`（如 `doc_0001`、`doc_0002`）。
+2. **灰色正文合并进父容器**：`paragraph` 节点**不会**单独变成 Document，而是保留在直属父级（`page` 或 `heading`）的 `content` 里。
+3. **父引用（向上指）**：每个子 Document 用 `parent_id` 指向直属上级（例如表格、图片、代码、子标题都指向所属章节）。
+4. **子结构占位（向下指）**：父节点正文中遇到代码、表格、图片或子章节时，**不把子内容全文塞进父节点**，而是原地插入带**轻量摘要**的占位符：
    ```text
    前文说明内容...
-   {{REF:doc_table_04|类型=表格|摘要=产品型号功率与防护等级参数表}}
+   {{REF:doc_0003|类型=表格|摘要=表格[型号、功率](共2行)}}
    后文补充内容...
-   {{REF:doc_heading_06|类型=子章节|摘要=子标题 A.1 安装注意事项}}
+   {{REF:doc_0004|类型=子章节|摘要=注意事项}}
    ```
    > **为什么要带摘要而不只写 ID？**  
    > 既能帮父节点本身在检索时更容易被搜到，也能让大模型（或 Agent）一眼看出这个占位符里是什么，按需决定是否展开。
-4. **空壳节点处理**：如果某个标题下面**没有任何前文/后文**（例如一级标题紧接着二级标题），该节点仍然保留在 `DocStore` 中用于维护面包屑路径和树结构，但标记 `indexable = False`，**不写入向量库**，避免产生无意义的检索噪声。
+5. **全模态面包屑 + 紧邻前文**：`code`、`table`、`image` 拆出去后，自动继承父级完整的 `breadcrumbs`，并把紧挨在它前面的 1~2 句正文摘到 `surrounding_context`（≤ 80 tokens），防止搜不到。
+6. **空壳节点过滤**：如果某个标题下面**没有任何实质正文段落**（例如 `PAGE` 下直接就是 `# 安装指南`，没有前言），该节点仍保留在数组中用于维护 `parent_id` 和面包屑链，但标记 `indexable = false`，后续**不写入向量库**。
+
+---
+
+### 4.2 完整转换示例：现在是什么格式 → 要转成什么样子
+
+假设原始 Markdown 文件 `产品手册.md` 只有下面这 10 行内容：
+
+```markdown
+# 安装指南
+
+安装前请先核对设备功率参数：
+
+| 型号 | 功率 |
+| --- | --- |
+| A100 | 10 W |
+| A200 | 20 W |
+
+## 注意事项
+
+请务必先断电再接线。
+```
+
+#### ① 输入格式（现在是什么样子：1 个层层嵌套的 `TreeNode` 对象）
+
+阶段一解析完之后，所有内容都像**俄罗斯套娃**一样嵌套在 `children` 里，没有 `parent_id`，也没有 `breadcrumbs`：
+
+```json
+{
+  "node_id": "node_001",
+  "node_type": "page",
+  "title": "产品手册",
+  "level": 0,
+  "text": "",
+  "children": [
+    {
+      "node_id": "node_002",
+      "node_type": "heading",
+      "title": "安装指南",
+      "level": 1,
+      "text": "",
+      "children": [
+        {
+          "node_id": "node_003",
+          "node_type": "paragraph",
+          "text": "安装前请先核对设备功率参数："
+        },
+        {
+          "node_id": "node_004",
+          "node_type": "table",
+          "text": "| 型号 | 功率 |\n| --- | --- |\n| A100 | 10 W |\n| A200 | 20 W |",
+          "raw_meta": {
+            "headers": ["型号", "功率"],
+            "rows": [["A100", "10 W"], ["A200", "20 W"]],
+            "num_rows": 2,
+            "num_cols": 2
+          }
+        },
+        {
+          "node_id": "node_005",
+          "node_type": "heading",
+          "title": "注意事项",
+          "level": 2,
+          "text": "",
+          "children": [
+            {
+              "node_id": "node_006",
+              "node_type": "paragraph",
+              "text": "请务必先断电再接线。"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+#### ② 输出格式（要转成什么样子：扁平的 `list[StructuredDocument]` 数组）
+
+经过阶段二（`DocumentStructurer.structure(tree)`）拆解后，嵌套套娃被**彻底拆平**成 4 张互相指路的卡片（注意 `paragraph` 已经吸收进父级 `content`，不再单独成卡）：
+
+```json
+[
+  {
+    "doc_id": "doc_0001",
+    "source_id": "产品手册.md",
+    "node_type": "page",
+    "parent_id": null,
+    "breadcrumbs": ["产品手册"],
+    "content": "{{REF:doc_0002|类型=子章节|摘要=安装指南}}",
+    "surrounding_context": "",
+    "child_refs": [
+      { "ref_doc_id": "doc_0002", "node_type": "heading", "summary": "安装指南" }
+    ],
+    "indexable": false
+  },
+  {
+    "doc_id": "doc_0002",
+    "source_id": "产品手册.md",
+    "node_type": "heading",
+    "parent_id": "doc_0001",
+    "breadcrumbs": ["产品手册", "安装指南"],
+    "content": "安装前请先核对设备功率参数：\n\n{{REF:doc_0003|类型=表格|摘要=表格[型号、功率](共2行)}}\n\n{{REF:doc_0004|类型=子章节|摘要=注意事项}}",
+    "surrounding_context": "",
+    "child_refs": [
+      { "ref_doc_id": "doc_0003", "node_type": "table", "summary": "表格[型号、功率](共2行)" },
+      { "ref_doc_id": "doc_0004", "node_type": "heading", "summary": "注意事项" }
+    ],
+    "indexable": true
+  },
+  {
+    "doc_id": "doc_0003",
+    "source_id": "产品手册.md",
+    "node_type": "table",
+    "parent_id": "doc_0002",
+    "breadcrumbs": ["产品手册", "安装指南"],
+    "content": "| 型号 | 功率 |\n| --- | --- |\n| A100 | 10 W |\n| A200 | 20 W |",
+    "surrounding_context": "安装前请先核对设备功率参数：",
+    "child_refs": [],
+    "indexable": true,
+    "meta": {
+      "headers": ["型号", "功率"],
+      "rows": [["A100", "10 W"], ["A200", "20 W"]],
+      "num_rows": 2,
+      "num_cols": 2
+    }
+  },
+  {
+    "doc_id": "doc_0004",
+    "source_id": "产品手册.md",
+    "node_type": "heading",
+    "parent_id": "doc_0002",
+    "breadcrumbs": ["产品手册", "安装指南", "注意事项"],
+    "content": "请务必先断电再接线。",
+    "surrounding_context": "",
+    "child_refs": [],
+    "indexable": true
+  }
+]
+```
+
+#### ③ 一眼看懂：输入 → 输出到底变了什么？
+
+| 对比维度 | 输入：`TreeNode`（阶段一产物） | 输出：`list[StructuredDocument]`（阶段二产物） |
+| :--- | :--- | :--- |
+| **整体形态** | 1 个层层套娃的树对象（`children` 嵌套） | 1 个扁平数组 `[doc_0001, doc_0002, ...]`，可直接存进数据库/JSON |
+| **普通段落 (`paragraph`)** | 单独的节点（如 `node_003`、`node_006`） | **合并进了所属章节的 `content`**，不再单独存在 |
+| **父子怎么联系** | 靠物理嵌套（儿子藏在爸爸的 `children` 里） | 双向指针：**子指父**靠 `parent_id`，**父指子**靠 `child_refs` + `{{REF:...}}` 占位符 |
+| **表格/代码/图片** | 孤零零的一张表，不知道自己属于哪一章、前文说了啥 | 自动带上完整 `breadcrumbs` 和紧邻前文 `surrounding_context`（见 `doc_0003`） |
+| **空壳标题/空页面** | 照常存在于树中（如 `node_001` 没有前言段落） | 保留在数组里维护树结构，但自动标 `indexable: false`（见 `doc_0001`），后续不进向量库 |
 
 ---
 

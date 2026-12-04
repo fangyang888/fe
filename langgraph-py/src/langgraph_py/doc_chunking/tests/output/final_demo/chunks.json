@@ -1,0 +1,218 @@
+[
+  {
+    "chunk_id": "doc_0001_chunk_000",
+    "doc_id": "doc_0001",
+    "parent_doc_id": null,
+    "source_id": "05_full_demo.md",
+    "node_type": "page",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册"
+    ],
+    "index_text": "[路径] 产品手册\n[类型] 页面\n---\n本手册用于指导工程师完成设备安装、参数核对与 SDK 接入。\n\n{{REF:doc_0002|类型=子章节|摘要=安装指南}}\n\n{{REF:doc_0008|类型=子章节|摘要=故障排查}}",
+    "content": "本手册用于指导工程师完成设备安装、参数核对与 SDK 接入。\n\n{{REF:doc_0002|类型=子章节|摘要=安装指南}}\n\n{{REF:doc_0008|类型=子章节|摘要=故障排查}}",
+    "token_count": 88,
+    "referenced_doc_ids": [
+      "doc_0002",
+      "doc_0008"
+    ],
+    "meta": {
+      "title": "产品手册",
+      "level": 0,
+      "source_node_id": "node_001"
+    }
+  },
+  {
+    "chunk_id": "doc_0002_chunk_000",
+    "doc_id": "doc_0002",
+    "parent_doc_id": "doc_0001",
+    "source_id": "05_full_demo.md",
+    "node_type": "heading",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "安装指南"
+    ],
+    "index_text": "[路径] 产品手册 / 安装指南\n[类型] 章节\n---\n安装前请先确认供电环境和防护等级要求：\n\n{{REF:doc_0003|类型=表格|摘要=表格[型号、功率、防护](共3行)}}\n\n> 注意：户外场景请至少选择 IP65 及以上型号。\n\n{{REF:doc_0004|类型=图片|摘要=设备接线示意图(标准接线图)}}\n\n{{REF:doc_0005|类型=子章节|摘要=快速启动代码}}",
+    "content": "安装前请先确认供电环境和防护等级要求：\n\n{{REF:doc_0003|类型=表格|摘要=表格[型号、功率、防护](共3行)}}\n\n> 注意：户外场景请至少选择 IP65 及以上型号。\n\n{{REF:doc_0004|类型=图片|摘要=设备接线示意图(标准接线图)}}\n\n{{REF:doc_0005|类型=子章节|摘要=快速启动代码}}",
+    "token_count": 156,
+    "referenced_doc_ids": [
+      "doc_0003",
+      "doc_0004",
+      "doc_0005"
+    ],
+    "meta": {
+      "title": "安装指南",
+      "level": 1,
+      "source_node_id": "node_003"
+    }
+  },
+  {
+    "chunk_id": "doc_0003_chunk_000",
+    "doc_id": "doc_0003",
+    "parent_doc_id": "doc_0002",
+    "source_id": "05_full_demo.md",
+    "node_type": "table",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "安装指南"
+    ],
+    "index_text": "[路径] 产品手册 / 安装指南\n[类型] 表格\n[上下文] 安装前请先确认供电环境和防护等级要求：\n[表格信息] 列: 型号 / 功率 / 防护 | 共 3 行\n---\n| 型号 | 功率 | 防护 |\n| --- | --- | --- |\n| A100 | 10 W | IP54 |\n| A200 | 20 W | IP65 |\n| A300 | 30 W | IP67 |",
+    "content": "| 型号 | 功率 | 防护 |\n| --- | --- | --- |\n| A100 | 10 W | IP54 |\n| A200 | 20 W | IP65 |\n| A300 | 30 W | IP67 |",
+    "token_count": 133,
+    "referenced_doc_ids": [],
+    "meta": {
+      "headers": [
+        "型号",
+        "功率",
+        "防护"
+      ],
+      "rows": [
+        [
+          "A100",
+          "10 W",
+          "IP54"
+        ],
+        [
+          "A200",
+          "20 W",
+          "IP65"
+        ],
+        [
+          "A300",
+          "30 W",
+          "IP67"
+        ]
+      ],
+      "num_rows": 3,
+      "num_cols": 3,
+      "source_node_id": "node_005",
+      "is_split_table": false,
+      "split_strategy": "keep_whole",
+      "row_range": [
+        1,
+        3
+      ]
+    }
+  },
+  {
+    "chunk_id": "doc_0004_chunk_000",
+    "doc_id": "doc_0004",
+    "parent_doc_id": "doc_0002",
+    "source_id": "05_full_demo.md",
+    "node_type": "image",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "安装指南"
+    ],
+    "index_text": "[路径] 产品手册 / 安装指南\n[类型] 图片\n[上下文] > 注意：户外场景请至少选择 IP65 及以上型号。\n[图片地址] images/wiring.png\n---\n设备接线示意图 - 标准接线图",
+    "content": "设备接线示意图 - 标准接线图",
+    "token_count": 69,
+    "referenced_doc_ids": [],
+    "meta": {
+      "url": "images/wiring.png",
+      "alt": "设备接线示意图",
+      "title": "标准接线图",
+      "source_node_id": "node_007",
+      "image_id": "doc_0004",
+      "is_split_description": false
+    }
+  },
+  {
+    "chunk_id": "doc_0005_chunk_000",
+    "doc_id": "doc_0005",
+    "parent_doc_id": "doc_0002",
+    "source_id": "05_full_demo.md",
+    "node_type": "heading",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "安装指南",
+      "快速启动代码"
+    ],
+    "index_text": "[路径] 产品手册 / 安装指南 / 快速启动代码\n[类型] 章节\n---\n下面演示如何用 Python 调用初始化函数：\n\n{{REF:doc_0006|类型=代码|摘要=python代码: def init_device(model: str) -> str:}}\n\n{{REF:doc_0007|类型=子章节|摘要=常见检查项}}",
+    "content": "下面演示如何用 Python 调用初始化函数：\n\n{{REF:doc_0006|类型=代码|摘要=python代码: def init_device(model: str) -> str:}}\n\n{{REF:doc_0007|类型=子章节|摘要=常见检查项}}",
+    "token_count": 100,
+    "referenced_doc_ids": [
+      "doc_0006",
+      "doc_0007"
+    ],
+    "meta": {
+      "title": "快速启动代码",
+      "level": 2,
+      "source_node_id": "node_008"
+    }
+  },
+  {
+    "chunk_id": "doc_0006_chunk_000",
+    "doc_id": "doc_0006",
+    "parent_doc_id": "doc_0005",
+    "source_id": "05_full_demo.md",
+    "node_type": "code",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "安装指南",
+      "快速启动代码"
+    ],
+    "index_text": "[路径] 产品手册 / 安装指南 / 快速启动代码\n[类型] 代码\n[上下文] 下面演示如何用 Python 调用初始化函数：\n[语言] python\n[代码符号] init_device\n---\ndef init_device(model: str) -> str:\n    return f\"Device {model} ready\"\n\nprint(init_device(\"A200\"))",
+    "content": "def init_device(model: str) -> str:\n    return f\"Device {model} ready\"\n\nprint(init_device(\"A200\"))",
+    "token_count": 90,
+    "referenced_doc_ids": [],
+    "meta": {
+      "language": "python",
+      "source_node_id": "node_010",
+      "is_split_code": false,
+      "split_strategy": "keep_whole",
+      "symbols": [
+        "init_device"
+      ]
+    }
+  },
+  {
+    "chunk_id": "doc_0007_chunk_000",
+    "doc_id": "doc_0007",
+    "parent_doc_id": "doc_0005",
+    "source_id": "05_full_demo.md",
+    "node_type": "heading",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "安装指南",
+      "快速启动代码",
+      "常见检查项"
+    ],
+    "index_text": "[路径] 产品手册 / 安装指南 / 快速启动代码 / 常见检查项\n[类型] 章节\n---\n- 确认电源线连接牢固\n\n- 确认指示灯呈绿色常亮",
+    "content": "- 确认电源线连接牢固\n\n- 确认指示灯呈绿色常亮",
+    "token_count": 69,
+    "referenced_doc_ids": [],
+    "meta": {
+      "title": "常见检查项",
+      "level": 3,
+      "source_node_id": "node_011"
+    }
+  },
+  {
+    "chunk_id": "doc_0008_chunk_000",
+    "doc_id": "doc_0008",
+    "parent_doc_id": "doc_0001",
+    "source_id": "05_full_demo.md",
+    "node_type": "heading",
+    "chunk_index": 0,
+    "breadcrumbs": [
+      "产品手册",
+      "故障排查"
+    ],
+    "index_text": "[路径] 产品手册 / 故障排查\n[类型] 章节\n---\n若设备无法上线，请先检查网络配置。",
+    "content": "若设备无法上线，请先检查网络配置。",
+    "token_count": 39,
+    "referenced_doc_ids": [],
+    "meta": {
+      "title": "故障排查",
+      "level": 1,
+      "source_node_id": "node_014"
+    }
+  }
+]

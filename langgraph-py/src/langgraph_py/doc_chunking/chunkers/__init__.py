@@ -3,6 +3,7 @@
 from .base import BaseChunker, NODE_TYPE_LABELS, REF_PLACEHOLDER_PATTERN
 from .code_chunker import CodeChunker, LANGUAGE_ALIAS_MAP
 from .image_chunker import ImageChunker
+from .table_chunker import TableChunker
 from .text_chunker import TextChunker
 
 __all__ = [
@@ -13,4 +14,5 @@ __all__ = [
     "ImageChunker",
     "CodeChunker",
     "LANGUAGE_ALIAS_MAP",
+    "TableChunker",
 ]

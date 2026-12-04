@@ -14,7 +14,7 @@
 """
 
 from .config import ChunkingConfig
-from .schemas import ChildRef, NodeType, StructuredDocument, TreeNode
+from .schemas import ChildRef, NodeType, StructuredDocument, TreeNode, build_doc_id
 from .tokenizer import TokenCounter
 
 
@@ -33,8 +33,10 @@ class DocumentStructurer:
         self,
         root: TreeNode,
         source_id: str | None = None,
+        kb_id: str = "default",
+        file_id: str = "",
     ) -> list[StructuredDocument]:
-        """入口方法：传入 PAGE 根节点，返回按阅读顺序排列的所有 StructuredDocument。"""
+        """入口方法：传入 PAGE 根节点，返回带三级隔离标识（kb_id / file_id / doc_id）的文档列表。"""
         resolved_source = source_id or str(root.raw_meta.get("source_id", "unknown.md"))
         docs: list[StructuredDocument] = []
         doc_seq = 0
@@ -42,7 +44,7 @@ class DocumentStructurer:
         def next_doc_id() -> str:
             nonlocal doc_seq
             doc_seq += 1
-            return f"doc_{doc_seq:04d}"
+            return build_doc_id(file_id, doc_seq)
 
         def visit_container(
             node: TreeNode,
@@ -129,6 +131,8 @@ class DocumentStructurer:
 
             container_doc = StructuredDocument(
                 doc_id=my_id,
+                kb_id=kb_id,
+                file_id=file_id,
                 source_id=resolved_source,
                 node_type=node.node_type,
                 parent_id=parent_id,
@@ -163,6 +167,8 @@ class DocumentStructurer:
 
             leaf_doc = StructuredDocument(
                 doc_id=my_id,
+                kb_id=kb_id,
+                file_id=file_id,
                 source_id=resolved_source,
                 node_type=node.node_type,
                 parent_id=parent_id,

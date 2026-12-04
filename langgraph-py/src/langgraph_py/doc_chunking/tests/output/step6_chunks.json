@@ -2,6 +2,8 @@
   {
     "chunk_id": "doc_0040_chunk_000",
     "doc_id": "doc_0040",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0039",
     "source_id": "设备选型手册.md",
     "node_type": "table",
@@ -109,6 +111,8 @@
   {
     "chunk_id": "doc_0040_chunk_001",
     "doc_id": "doc_0040",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0039",
     "source_id": "设备选型手册.md",
     "node_type": "table",
@@ -216,6 +220,8 @@
   {
     "chunk_id": "doc_0040_chunk_002",
     "doc_id": "doc_0040",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0039",
     "source_id": "设备选型手册.md",
     "node_type": "table",
@@ -323,6 +329,8 @@
   {
     "chunk_id": "doc_0040_chunk_003",
     "doc_id": "doc_0040",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0039",
     "source_id": "设备选型手册.md",
     "node_type": "table",

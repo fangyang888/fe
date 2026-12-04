@@ -1,22 +1,24 @@
 [
   {
-    "doc_id": "doc_0001",
+    "doc_id": "f_e675e0823c61_doc_0001",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "page",
     "parent_id": null,
     "breadcrumbs": [
       "产品手册"
     ],
-    "content": "本手册用于指导工程师完成设备安装、参数核对与 SDK 接入。\n\n{{REF:doc_0002|类型=子章节|摘要=安装指南}}\n\n{{REF:doc_0008|类型=子章节|摘要=故障排查}}",
+    "content": "本手册用于指导工程师完成设备安装、参数核对与 SDK 接入。\n\n{{REF:f_e675e0823c61_doc_0002|类型=子章节|摘要=安装指南}}\n\n{{REF:f_e675e0823c61_doc_0008|类型=子章节|摘要=故障排查}}",
     "surrounding_context": "",
     "child_refs": [
       {
-        "ref_doc_id": "doc_0002",
+        "ref_doc_id": "f_e675e0823c61_doc_0002",
         "node_type": "heading",
         "summary": "安装指南"
       },
       {
-        "ref_doc_id": "doc_0008",
+        "ref_doc_id": "f_e675e0823c61_doc_0008",
         "node_type": "heading",
         "summary": "故障排查"
       }
@@ -29,29 +31,31 @@
     }
   },
   {
-    "doc_id": "doc_0002",
+    "doc_id": "f_e675e0823c61_doc_0002",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
-    "parent_id": "doc_0001",
+    "parent_id": "f_e675e0823c61_doc_0001",
     "breadcrumbs": [
       "产品手册",
       "安装指南"
     ],
-    "content": "安装前请先确认供电环境和防护等级要求：\n\n{{REF:doc_0003|类型=表格|摘要=表格[型号、功率、防护](共3行)}}\n\n> 注意：户外场景请至少选择 IP65 及以上型号。\n\n{{REF:doc_0004|类型=图片|摘要=设备接线示意图(标准接线图)}}\n\n{{REF:doc_0005|类型=子章节|摘要=快速启动代码}}",
+    "content": "安装前请先确认供电环境和防护等级要求：\n\n{{REF:f_e675e0823c61_doc_0003|类型=表格|摘要=表格[型号、功率、防护](共3行)}}\n\n> 注意：户外场景请至少选择 IP65 及以上型号。\n\n{{REF:f_e675e0823c61_doc_0004|类型=图片|摘要=设备接线示意图(标准接线图)}}\n\n{{REF:f_e675e0823c61_doc_0005|类型=子章节|摘要=快速启动代码}}",
     "surrounding_context": "",
     "child_refs": [
       {
-        "ref_doc_id": "doc_0003",
+        "ref_doc_id": "f_e675e0823c61_doc_0003",
         "node_type": "table",
         "summary": "表格[型号、功率、防护](共3行)"
       },
       {
-        "ref_doc_id": "doc_0004",
+        "ref_doc_id": "f_e675e0823c61_doc_0004",
         "node_type": "image",
         "summary": "设备接线示意图(标准接线图)"
       },
       {
-        "ref_doc_id": "doc_0005",
+        "ref_doc_id": "f_e675e0823c61_doc_0005",
         "node_type": "heading",
         "summary": "快速启动代码"
       }
@@ -64,10 +68,12 @@
     }
   },
   {
-    "doc_id": "doc_0003",
+    "doc_id": "f_e675e0823c61_doc_0003",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "table",
-    "parent_id": "doc_0002",
+    "parent_id": "f_e675e0823c61_doc_0002",
     "breadcrumbs": [
       "产品手册",
       "安装指南"
@@ -105,10 +111,12 @@
     }
   },
   {
-    "doc_id": "doc_0004",
+    "doc_id": "f_e675e0823c61_doc_0004",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "image",
-    "parent_id": "doc_0002",
+    "parent_id": "f_e675e0823c61_doc_0002",
     "breadcrumbs": [
       "产品手册",
       "安装指南"
@@ -125,25 +133,27 @@
     }
   },
   {
-    "doc_id": "doc_0005",
+    "doc_id": "f_e675e0823c61_doc_0005",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
-    "parent_id": "doc_0002",
+    "parent_id": "f_e675e0823c61_doc_0002",
     "breadcrumbs": [
       "产品手册",
       "安装指南",
       "快速启动代码"
     ],
-    "content": "下面演示如何用 Python 调用初始化函数：\n\n{{REF:doc_0006|类型=代码|摘要=python代码: def init_device(model: str) -> str:}}\n\n{{REF:doc_0007|类型=子章节|摘要=常见检查项}}",
+    "content": "下面演示如何用 Python 调用初始化函数：\n\n{{REF:f_e675e0823c61_doc_0006|类型=代码|摘要=python代码: def init_device(model: str) -> str:}}\n\n{{REF:f_e675e0823c61_doc_0007|类型=子章节|摘要=常见检查项}}",
     "surrounding_context": "",
     "child_refs": [
       {
-        "ref_doc_id": "doc_0006",
+        "ref_doc_id": "f_e675e0823c61_doc_0006",
         "node_type": "code",
         "summary": "python代码: def init_device(model: str) -> str:"
       },
       {
-        "ref_doc_id": "doc_0007",
+        "ref_doc_id": "f_e675e0823c61_doc_0007",
         "node_type": "heading",
         "summary": "常见检查项"
       }
@@ -156,10 +166,12 @@
     }
   },
   {
-    "doc_id": "doc_0006",
+    "doc_id": "f_e675e0823c61_doc_0006",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "code",
-    "parent_id": "doc_0005",
+    "parent_id": "f_e675e0823c61_doc_0005",
     "breadcrumbs": [
       "产品手册",
       "安装指南",
@@ -175,10 +187,12 @@
     }
   },
   {
-    "doc_id": "doc_0007",
+    "doc_id": "f_e675e0823c61_doc_0007",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
-    "parent_id": "doc_0005",
+    "parent_id": "f_e675e0823c61_doc_0005",
     "breadcrumbs": [
       "产品手册",
       "安装指南",
@@ -196,10 +210,12 @@
     }
   },
   {
-    "doc_id": "doc_0008",
+    "doc_id": "f_e675e0823c61_doc_0008",
+    "kb_id": "default",
+    "file_id": "f_e675e0823c61",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
-    "parent_id": "doc_0001",
+    "parent_id": "f_e675e0823c61_doc_0001",
     "breadcrumbs": [
       "产品手册",
       "故障排查"

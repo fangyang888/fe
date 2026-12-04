@@ -131,6 +131,8 @@ class BaseChunker(ABC):
         return Chunk(
             chunk_id=f"{doc.doc_id}_chunk_{chunk_index:03d}",
             doc_id=doc.doc_id,
+            kb_id=doc.kb_id,
+            file_id=doc.file_id,
             parent_doc_id=doc.parent_id,
             source_id=doc.source_id,
             node_type=doc.node_type,

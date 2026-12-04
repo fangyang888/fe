@@ -2,6 +2,8 @@
   {
     "chunk_id": "doc_0030_chunk_000",
     "doc_id": "doc_0030",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0029",
     "source_id": "支付SDK文档.md",
     "node_type": "code",
@@ -29,6 +31,8 @@
   {
     "chunk_id": "doc_0030_chunk_001",
     "doc_id": "doc_0030",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0029",
     "source_id": "支付SDK文档.md",
     "node_type": "code",
@@ -55,6 +59,8 @@
   {
     "chunk_id": "doc_0030_chunk_002",
     "doc_id": "doc_0030",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0029",
     "source_id": "支付SDK文档.md",
     "node_type": "code",
@@ -81,6 +87,8 @@
   {
     "chunk_id": "doc_0030_chunk_003",
     "doc_id": "doc_0030",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0029",
     "source_id": "支付SDK文档.md",
     "node_type": "code",
@@ -107,6 +115,8 @@
   {
     "chunk_id": "doc_0030_chunk_004",
     "doc_id": "doc_0030",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0029",
     "source_id": "支付SDK文档.md",
     "node_type": "code",

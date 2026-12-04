@@ -12,7 +12,22 @@
 
 from enum import Enum
 from typing import Any
+from uuid import uuid4
 from pydantic import BaseModel, Field
+
+
+def generate_file_id() -> str:
+    """生成全局唯一的文件 ID（三级隔离第 2 级），例如 'f_8a3b2c1d9e0f'。"""
+    return f"f_{uuid4().hex[:12]}"
+
+
+def build_doc_id(file_id: str, seq: int) -> str:
+    """构造逻辑文档 ID：
+    - 带 file_id 时返回 '{file_id}_doc_0001'（多文档全局唯一，绝不撞车！）
+    - 不带 file_id 时兼容旧格式 'doc_0001'
+    """
+    prefix = f"{file_id}_" if file_id else ""
+    return f"{prefix}doc_{seq:04d}"
 
 
 class NodeType(str, Enum):
@@ -112,7 +127,15 @@ class StructuredDocument(BaseModel):
     """
 
     doc_id: str = Field(
-        description="逻辑文档唯一 ID，例如 'doc_0002'",
+        description="逻辑文档全局唯一 ID，例如 'f_8a3b2c1d9e0f_doc_0002'（单文件兼容 'doc_0002'）",
+    )
+    kb_id: str = Field(
+        default="default",
+        description="所属知识库 ID（三级隔离第 1 级），例如 'frontend_notes'",
+    )
+    file_id: str = Field(
+        default="",
+        description="所属文件唯一 ID（三级隔离第 2 级），例如 'f_8a3b2c1d9e0f'",
     )
     source_id: str = Field(
         description="来源文件标识，例如 'docs/产品手册.md'",
@@ -166,10 +189,18 @@ class Chunk(BaseModel):
     """
 
     chunk_id: str = Field(
-        description="切片唯一 ID，例如 'doc_0002_chunk_000'",
+        description="切片全局唯一 ID，例如 'f_8a3b2c1d9e0f_doc_0002_chunk_000'",
     )
     doc_id: str = Field(
         description="所属 StructuredDocument 的 doc_id",
+    )
+    kb_id: str = Field(
+        default="default",
+        description="所属知识库 ID（三级隔离第 1 级，用于 Milvus 按知识库过滤检索）",
+    )
+    file_id: str = Field(
+        default="",
+        description="所属文件唯一 ID（三级隔离第 2 级，用于 Milvus 按文件精准删除）",
     )
     parent_doc_id: str | None = Field(
         default=None,

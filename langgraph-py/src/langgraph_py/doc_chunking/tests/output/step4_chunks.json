@@ -2,6 +2,8 @@
   {
     "chunk_id": "doc_0001_chunk_000",
     "doc_id": "doc_0001",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": null,
     "source_id": "05_full_demo.md",
     "node_type": "page",
@@ -25,6 +27,8 @@
   {
     "chunk_id": "doc_0002_chunk_000",
     "doc_id": "doc_0002",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0001",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
@@ -50,6 +54,8 @@
   {
     "chunk_id": "doc_0004_chunk_000",
     "doc_id": "doc_0004",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0002",
     "source_id": "05_full_demo.md",
     "node_type": "image",
@@ -74,6 +80,8 @@
   {
     "chunk_id": "doc_0005_chunk_000",
     "doc_id": "doc_0005",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0002",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
@@ -99,6 +107,8 @@
   {
     "chunk_id": "doc_0007_chunk_000",
     "doc_id": "doc_0007",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0005",
     "source_id": "05_full_demo.md",
     "node_type": "heading",
@@ -122,6 +132,8 @@
   {
     "chunk_id": "doc_0008_chunk_000",
     "doc_id": "doc_0008",
+    "kb_id": "default",
+    "file_id": "",
     "parent_doc_id": "doc_0001",
     "source_id": "05_full_demo.md",
     "node_type": "heading",

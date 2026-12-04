@@ -29,6 +29,7 @@ from pymilvus import MilvusClient
 from .chunkers.base import REF_PLACEHOLDER_PATTERN
 from .pipeline import PipelineResult
 from .schemas import NodeType, StructuredDocument
+from .storage import SQLiteDocStore, SQLiteEmbeddingCache
 from .tokenizer import TokenCounter
 
 
@@ -37,6 +38,8 @@ class RetrievalHit(BaseModel):
 
     chunk_id: str
     doc_id: str
+    kb_id: str = "default"
+    file_id: str = ""
     parent_doc_id: str | None = None
     node_type: str
     chunk_index: int = 0
@@ -103,7 +106,7 @@ class RetrievalResult(BaseModel):
 
 
 class OpenAIEmbedder:
-    """OpenAI 兼容协议的 Embedding 封装（自动读取 .env 中的 EDU_EMBED_* 配置）。"""
+    """OpenAI 兼容协议的 Embedding 封装（支持 .env 自动读取 + SQLite 本地向量缓存）。"""
 
     def __init__(
         self,
@@ -111,6 +114,7 @@ class OpenAIEmbedder:
         api_key: str | None = None,
         model: str | None = None,
         batch_size: int = 10,
+        cache: SQLiteEmbeddingCache | None = None,
     ) -> None:
         load_dotenv()
         self.base_url = base_url or os.getenv("EDU_EMBED_BASE_URL") or os.getenv("OPENAI_BASE_URL")
@@ -118,6 +122,11 @@ class OpenAIEmbedder:
         self.model = model or os.getenv("EDU_EMBED_MODEL") or "text-embedding-3-small"
         # 默认 batch_size=10：安全兼容阿里云百炼（限制 <=10 或 <=25）及绝大多数 OpenAI 兼容 Embedding API
         self.batch_size = max(1, batch_size)
+        self.cache = cache
+
+        # 统计本次实例运行期间的缓存命中与真实 API 调用条数，直观看到省了多少额度！
+        self.last_cache_hits: int = 0
+        self.last_api_embedded: int = 0
 
         if not self.api_key:
             raise ValueError("未找到 Embedding API Key，请检查 .env 中的 EDU_EMBED_API_KEY 或 OPENAI_API_KEY")
@@ -139,14 +148,48 @@ class OpenAIEmbedder:
             raise
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """批量把多段 index_text 转成向量（自动分批防止触发单次请求上限）。"""
+        """批量把多段 index_text 转成向量（优先读本地缓存，只把未命中的发给 API！）。"""
+        self.last_cache_hits = 0
+        self.last_api_embedded = 0
         if not texts:
             return []
-        vectors: list[list[float]] = []
-        for start in range(0, len(texts), self.batch_size):
-            batch = texts[start : start + self.batch_size]
-            vectors.extend(self._embed_single_batch(batch))
-        return vectors
+
+        # 未开启缓存：直接走原分批 API 逻辑
+        if self.cache is None:
+            vectors: list[list[float]] = []
+            for start in range(0, len(texts), self.batch_size):
+                batch = texts[start : start + self.batch_size]
+                vectors.extend(self._embed_single_batch(batch))
+            self.last_api_embedded = len(texts)
+            return vectors
+
+        # 开启 SQLite 向量缓存：1) 先批量查本地缓存
+        cached_map = self.cache.get_many(self.model, texts)
+        keys = [self.cache.make_key(self.model, t) for t in texts]
+
+        # 2) 收集未命中缓存的唯一文本（同一批里如果出现完全相同的文本也只算 1 次！）
+        missing_key_to_text: dict[str, str] = {}
+        for key, text in zip(keys, texts):
+            if key not in cached_map and key not in missing_key_to_text:
+                missing_key_to_text[key] = text
+
+        self.last_cache_hits = sum(1 for k in keys if k in cached_map)
+        missing_texts = list(missing_key_to_text.values())
+
+        # 3) 只把未命中的文本分批发给远端 Embedding API，并立刻落盘缓存
+        if missing_texts:
+            new_vectors: list[list[float]] = []
+            for start in range(0, len(missing_texts), self.batch_size):
+                batch = missing_texts[start : start + self.batch_size]
+                new_vectors.extend(self._embed_single_batch(batch))
+
+            pairs = list(zip(missing_texts, new_vectors))
+            self.cache.put_many(self.model, pairs)
+            for text, vec in pairs:
+                cached_map[self.cache.make_key(self.model, text)] = vec
+            self.last_api_embedded = len(missing_texts)
+
+        return [cached_map[k] for k in keys]
 
     def embed_query(self, query: str) -> list[float]:
         """把单条用户提问转成向量。"""
@@ -175,6 +218,21 @@ class LocalDocStore:
             return None
         return self._docs.get(doc_id)
 
+    def delete_by_file(self, file_id: str) -> int:
+        """按 file_id 精准删除某篇文档对应的全部逻辑卡片。"""
+        to_remove = [did for did, doc in self._docs.items() if doc.file_id == file_id]
+        for did in to_remove:
+            del self._docs[did]
+        if to_remove and self.persist_path:
+            self.save()
+        return len(to_remove)
+
+    def clear(self) -> None:
+        """清空所有文档记录（仅在 reset_collection=True 重建全库时使用）。"""
+        self._docs.clear()
+        if self.persist_path:
+            self.save()
+
     def save(self) -> None:
         if not self.persist_path:
             return
@@ -199,8 +257,9 @@ class StructuredRetriever:
         self,
         db_path: str | Path,
         docstore_path: str | Path | None = None,
+        docstore: LocalDocStore | SQLiteDocStore | None = None,
         collection_name: str = "doc_chunks",
-        embedder: OpenAIEmbedder | None = None,
+        embedder: Any = None,
         token_counter: TokenCounter | None = None,
     ) -> None:
         self.db_path = Path(db_path)
@@ -208,13 +267,20 @@ class StructuredRetriever:
         self.collection_name = collection_name
         self.embedder = embedder or OpenAIEmbedder()
         self.token_counter = token_counter or TokenCounter()
-        self.docstore = LocalDocStore(persist_path=docstore_path)
+        self.docstore: LocalDocStore | SQLiteDocStore = (
+            docstore if docstore is not None else LocalDocStore(persist_path=docstore_path)
+        )
 
         # 【核心外部 API ②】：Milvus Lite 本地单文件客户端（零 Docker、零运维）
         self.client = MilvusClient(str(self.db_path))
 
     def index_result(self, result: PipelineResult, reset_collection: bool = False) -> int:
-        """一键入库：StructuredDocument 进 DocStore，Chunk 向量化进 Milvus Lite。"""
+        """一键入库：StructuredDocument 进 DocStore，Chunk 向量化进 Milvus Lite（自带 kb_id / file_id 隔离）。"""
+        if reset_collection:
+            self.docstore.clear()
+            if self.client.has_collection(self.collection_name):
+                self.client.drop_collection(self.collection_name)
+
         # 1) 完整父子逻辑文档全部写入 DocStore（包括空壳标题，保证树链条完整）
         self.docstore.put_many(result.documents)
 
@@ -226,10 +292,7 @@ class StructuredRetriever:
         vectors = self.embedder.embed_texts(index_texts)
         dim = len(vectors[0])
 
-        # 3) 按需重建或创建 Milvus Collection（使用余弦相似度 COSINE）
-        if reset_collection and self.client.has_collection(self.collection_name):
-            self.client.drop_collection(self.collection_name)
-
+        # 3) 按需创建 Milvus Collection（使用余弦相似度 COSINE，所有知识库共用 1 张表）
         if not self.client.has_collection(self.collection_name):
             self.client.create_collection(
                 collection_name=self.collection_name,
@@ -240,13 +303,15 @@ class StructuredRetriever:
                 metric_type="COSINE",
             )
 
-        # 4) 组装写入记录（Milvus 支持直接存额外元数据字段，检索时一起取回）
+        # 4) 组装写入记录（带上 kb_id 和 file_id，支持多知识库过滤检索与按文件精准删除！）
         records: list[dict[str, Any]] = []
         for chunk, vec in zip(result.chunks, vectors):
             records.append(
                 {
                     "id": chunk.chunk_id,
                     "vector": vec,
+                    "kb_id": chunk.kb_id,
+                    "file_id": chunk.file_id,
                     "doc_id": chunk.doc_id,
                     "parent_doc_id": chunk.parent_doc_id or "",
                     "source_id": chunk.source_id,
@@ -262,15 +327,30 @@ class StructuredRetriever:
         self.client.upsert(collection_name=self.collection_name, data=records)
         return len(records)
 
+    def delete_by_file(self, file_id: str) -> int:
+        """安全删除某篇文件的全部数据（黄金顺序：先删 Milvus 入口 -> 再删 DocStore 明细）。"""
+        if not file_id:
+            return 0
+        if self.client.has_collection(self.collection_name):
+            self.client.load_collection(self.collection_name)
+            self.client.delete(
+                collection_name=self.collection_name,
+                filter=f'file_id == "{self._escape_filter_val(file_id)}"',
+            )
+        return self.docstore.delete_by_file(file_id)
+
     def search(
         self,
         query: str,
         top_k: int = 3,
+        kb_id: str | None = None,
+        file_id: str | None = None,
+        node_type: str | None = None,
         expand_parent: bool = True,
         expand_children: bool = True,
         max_context_tokens: int = 2500,
     ) -> RetrievalResult:
-        """执行真实向量检索 + 父子双向展开 + 去重 + Token 预算控制。"""
+        """执行真实向量检索（支持按 kb_id / file_id / node_type 过滤）+ 父子双向展开 + 去重。"""
         if not self.client.has_collection(self.collection_name):
             return RetrievalResult(query=query)
 
@@ -278,13 +358,18 @@ class StructuredRetriever:
         # 搜索前先自动 load_collection 确保已加载到内存（已加载时调用无副作用）
         self.client.load_collection(self.collection_name)
 
+        # 构造 Milvus Metadata Filtering 过滤表达式（实现多知识库共用 1 张表但完全隔离！）
+        filter_expr = self._build_filter_expr(kb_id=kb_id, file_id=file_id, node_type=node_type)
+
         # 1) 把用户问题向量化，在 Milvus Lite 里检索 Top-K 切片
         query_vec = self.embedder.embed_query(query)
-        raw_res = self.client.search(
-            collection_name=self.collection_name,
-            data=[query_vec],
-            limit=top_k,
-            output_fields=[
+        search_kwargs: dict[str, Any] = {
+            "collection_name": self.collection_name,
+            "data": [query_vec],
+            "limit": top_k,
+            "output_fields": [
+                "kb_id",
+                "file_id",
                 "doc_id",
                 "parent_doc_id",
                 "node_type",
@@ -293,7 +378,11 @@ class StructuredRetriever:
                 "content",
                 "referenced_doc_ids",
             ],
-        )
+        }
+        if filter_expr:
+            search_kwargs["filter"] = filter_expr
+
+        raw_res = self.client.search(**search_kwargs)
 
         hits: list[RetrievalHit] = []
         for item in raw_res[0] if raw_res else []:
@@ -302,6 +391,8 @@ class StructuredRetriever:
                 RetrievalHit(
                     chunk_id=str(item["id"]),
                     doc_id=str(ent.get("doc_id", "")),
+                    kb_id=str(ent.get("kb_id", "default")),
+                    file_id=str(ent.get("file_id", "")),
                     parent_doc_id=ent.get("parent_doc_id") or None,
                     node_type=str(ent.get("node_type", "")),
                     chunk_index=int(ent.get("chunk_index", 0)),
@@ -367,7 +458,7 @@ class StructuredRetriever:
             seen_doc_ids.add(hit.doc_id)
             block_lines = [f"### 资料 {rank}（路径: {path_str} | 类型: {hit.node_type} | 相关度: {hit.score}）"]
 
-            # ---- 向上回溯：命中代码/表格/图片时，补齐父章节背景说明 ----
+            # ---- 向上回溯：命中代码/表格/图片时，补齐父章节背景说明（限长保护防巨型章节撑爆上下文） ----
             if expand_parent and hit.node_type in (NodeType.CODE.value, NodeType.TABLE.value, NodeType.IMAGE.value):
                 parent_doc = self.docstore.get(hit.parent_doc_id)
                 if parent_doc and parent_doc.content.strip():
@@ -375,6 +466,8 @@ class StructuredRetriever:
                     parent_intro = REF_PLACEHOLDER_PATTERN.sub("", parent_doc.content)
                     parent_intro = re.sub(r"\n{3,}", "\n\n", parent_intro).strip()
                     if parent_intro:
+                        if self.token_counter.count(parent_intro) > 300:
+                            parent_intro = self.token_counter.truncate_head(parent_intro, 300).strip() + " ..."
                         block_lines.append(f"> **所属章节背景**：{parent_intro}")
                         trace.append(
                             f"#{rank} 命中 {hit.node_type}({hit.doc_id}) -> 向上回溯父章节 {parent_doc.doc_id}({parent_doc.breadcrumb_path()})"
@@ -419,6 +512,28 @@ class StructuredRetriever:
                 break
 
         return "\n\n---\n\n".join(sections), trace
+
+    @staticmethod
+    def _escape_filter_val(val: str) -> str:
+        """转义 Milvus filter 字符串中的反斜杠与双引号，避免语法破坏。"""
+        return val.replace("\\", "\\\\").replace('"', '\\"')
+
+    @classmethod
+    def _build_filter_expr(
+        cls,
+        kb_id: str | None = None,
+        file_id: str | None = None,
+        node_type: str | None = None,
+    ) -> str:
+        """将 kb_id / file_id / node_type 拼装为 Milvus filter 表达式。"""
+        conds: list[str] = []
+        if kb_id:
+            conds.append(f'kb_id == "{cls._escape_filter_val(kb_id)}"')
+        if file_id:
+            conds.append(f'file_id == "{cls._escape_filter_val(file_id)}"')
+        if node_type:
+            conds.append(f'node_type == "{cls._escape_filter_val(node_type)}"')
+        return " and ".join(conds)
 
     def close(self) -> None:
         """关闭 Milvus Lite 本地连接，释放文件句柄。"""

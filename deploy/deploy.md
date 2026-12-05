@@ -2,7 +2,7 @@
 
 > ## 一键发布（GitHub Actions）
 >
-> push 到 `main` / `feat/v4` 会自动构建前端、NestJS 后端和管理后台，通过 `rsync` 增量上传发布文件（ECS 未安装 `rsync` 时通过 SSH 上传压缩包），然后生成 `.env`、初始化商城数据库表、创建管理员账号、重启 PM2 服务并重载 Nginx。
+> push 到 `main` / `feat/v4` 会自动构建前端、NestJS 后端和管理后台，增量上传发布文件，然后生成 `.env`、初始化商城数据库表、创建管理员账号、重启 PM2 服务并重载 Nginx。ECS 未安装 `rsync` 时，工作流会通过 SSH 比较文件校验和，仅上传有变化的文件。同一发布包传输中断后可以续传。
 >
 > **需要在 GitHub 仓库 Settings → Secrets 配置:**
 >

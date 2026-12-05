@@ -63,49 +63,13 @@ jobs:
           cp "$(command -v uv)" python-agent/.deploy-bin/uv
 
       - name: Deploy to ECS
-        timeout-minutes: 10
+        timeout-minutes: 30
         shell: bash
         env:
           ECS_HOST: ${{ secrets.ECS_HOST }}
           ECS_USER: ${{ secrets.ECS_USER }}
           SSHPASS: ${{ secrets.ECS_PASSWORD }}
-        run: |
-          release_files=(
-            dist server/dist server/package.json server/pnpm-lock.yaml server/sql admin/dist
-            python-agent/src python-agent/README.md python-agent/pyproject.toml
-            python-agent/uv.lock python-agent/.python-version python-agent/.deploy-bin/uv
-            wv-agent/bin wv-agent/src wv-agent/package.json wv-agent/README.md wv-agent/SKILL.md
-            ecosystem.config.cjs deploy/nginx.conf
-          )
-          ssh_target="$ECS_USER@$ECS_HOST"
-          ssh_command=(sshpass -e ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30
-            -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
-          transport=$("${ssh_command[@]}" -- "$ssh_target" '
-            mkdir -p /home/deploy/fe || exit 1
-            if command -v rsync >/dev/null 2>&1; then printf rsync; else printf tar; fi
-          ')
-          if [[ "$transport" == rsync ]]; then
-            # CI 每次重新构建，按内容比较才能跳过时间戳变化的文件。
-            rsync -rltz --relative --executability --omit-dir-times --checksum --delay-updates --stats --timeout=120 \
-              --exclude='*.tsbuildinfo' -e "${ssh_command[*]}" \
-              "${release_files[@]}" "$ssh_target:/home/deploy/fe/"
-          elif [[ "$transport" == tar ]]; then
-            echo 'ECS has no rsync; uploading a compressed release over SSH.'
-            release_archive=$(mktemp)
-            trap 'rm -f -- "$release_archive"' EXIT
-            tar --exclude='*.tsbuildinfo' -czf "$release_archive" "${release_files[@]}"
-            "${ssh_command[@]}" -- "$ssh_target" '
-              set -eu
-              archive=$(mktemp /tmp/fe-release.XXXXXX)
-              trap "rm -f -- \"\$archive\"" EXIT
-              cat > "$archive"
-              gzip -t "$archive"
-              tar -xzf "$archive" -C /home/deploy/fe
-            ' < "$release_archive"
-          else
-            echo 'Unable to determine the ECS upload method.' >&2
-            exit 1
-          fi
+        run: bash deploy/upload-ecs.sh
 
       - name: Post-deployment
         uses: appleboy/ssh-action@v1

@@ -1,6 +1,7 @@
 // Fixed exploratory rule, discovered using history through 2026-275.
 // Historical replay is causal; model selection on that history is not independent validation.
 export const VECTOR_VERSION = 'number-cosine-spaced-v1';
+export const MID20_NO_SPEC_RULE = {version: 'mid20-nospec-vec-miss-p05-v1', window: 20, specialPenalty: 0.5} as const;
 export const VECTOR_SWAP_WARMUP = 120;
 export const VECTOR_NEIGHBOR_WARMUP = 40;
 export const VECTOR_NEIGHBOR_SPACING = 5;
@@ -83,7 +84,28 @@ export function predictFromVector(context: number[], order: number[], state: Vec
     effectiveNeighbors: weights.length ? neighbors.length ** 2 / weights.reduce((s, w) => s + w * w, 0) : 0,
     neighbors: neighbors.slice(0, 10).map((n, at) => ({year: n.record.year, No: n.record.No, similarity: n.similarity, weight: weights[at], special: n.record.special})),
     swaps, guardActive, meanGain, standardError};
-  return {context, picks, guardedPicks: guardActive ? [...picks] : order.slice(0, 32), details};
+  return {context, picks, guardedPicks: guardActive ? [...picks] : order.slice(0, 32), scores: score, ready: i >= VECTOR_SWAP_WARMUP, details};
+}
+
+export function mid20NoSpecPrediction(history: Draw[], items: Pick<Item, 'n' | 'miss'>[], vectorScores: number[], vectorReady: boolean) {
+  const slice = history.slice(-MID20_NO_SPEC_RULE.window);
+  const freq = Array<number>(49).fill(0);
+  const special = Array<number>(49).fill(0);
+  for (const row of slice) {
+    for (const n of row.numbers) freq[n - 1]++;
+    special[row.numbers[6] - 1]++;
+  }
+  const mean = slice.length * 7 / 49;
+  const distance = (n: number) => Math.abs(freq[n - 1] - mean) + MID20_NO_SPEC_RULE.specialPenalty * special[n - 1];
+  return Array.from({length: 49}, (_, i) => i + 1).sort((a, b) => {
+    const d = distance(a) - distance(b);
+    if (Math.abs(d) > 1e-12) return d;
+    if (vectorReady) {
+      const vd = vectorScores[b - 1] - vectorScores[a - 1];
+      if (Math.abs(vd) > 1e-12) return vd;
+    }
+    return items[b - 1].miss - items[a - 1].miss || a - b;
+  }).slice(0, 32);
 }
 
 export function updateVectorState(state: VectorState, context: number[], actual: Draw, original: number[], rawPicks: number[]) {

@@ -11,6 +11,7 @@ const WORKER_URL = new URL(trackerWorkerUrl, import.meta.url);
 const schemes = [
   {key: 'vectorLearn', name: '向量历史学习', label: '前100期学习', description: '根据此前100期的替换表现，决定本期启用哪些向量候选。'},
   {key: 'vector', name: '原向量方案', label: '向量间隔近邻', description: '匹配相似历史状态，按固定规则选择最多4个候选替换。'},
+  {key: 'mid20NoSpec', name: '中频特码去重', label: '前20期 · p=0.5', description: '按近20期出现次数离均值距离＋0.5×特码次数排序，边界用向量近邻与遗漏破平。'},
 ] as const;
 const issue = (row: {year: number; No: number}) => `${row.year}-${String(row.No).padStart(3, '0')}`;
 const numberText = (n: number) => String(n).padStart(2, '0');
@@ -329,7 +330,7 @@ export default function Likely32VectorTracker() {
   }])), [result]);
   return <main className="v32-page">
     <header className="v32-header">
-      <div><h1>32 码向量追踪</h1><p>查看下一期方案、两套向量对照和预测留档。</p></div>
+      <div><h1>32 码向量追踪</h1><p>查看下一期方案、多套方案对照和预测留档。</p></div>
       <nav aria-label="页面操作"><Link to="/kill/likely32-optimization-lab">优化实验室 ↗</Link><button onClick={() => setRefresh(r => ({tick: r.tick + 1, force: false}))} disabled={loading || reportState.loading}>{loading || reportState.loading ? '检查中…' : '刷新开奖与报告'}</button><button disabled={loading} onClick={() => setRefresh(r => ({tick: r.tick + 1, force: true}))}>重算本地方案</button></nav>
     </header>
     <div className="v32-status" role="status">{result ? <span>开奖截至 <b>{issue(result.latest)}</b> · {loading ? '正在检查更新' : error ? `上次成功检查 ${checkedAt}` : `最近检查 ${checkedAt}`}</span> : loading ? '正在读取开奖并计算本地方案…' : null}<span>页面可见时每 60 秒检查开奖与报告</span></div>

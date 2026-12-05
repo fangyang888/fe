@@ -1,14 +1,14 @@
 import {DEFAULT_CONFIG, LAB_VERSION, parseLabHistory} from './likely32Lab';
-import {VECTOR_VERSION} from './likely32Vector';
+import {MID20_NO_SPEC_RULE, VECTOR_VERSION} from './likely32Vector';
 import {VECTOR_LEARNING_RULE} from './likely32VectorLearning';
 import type {TrackerResult} from './likely32Tracker';
 import {TRACKER_MODELS} from './likely32Tracker';
 export const TRACKER_CACHE_KEY = 'likely32-vector-tracker:cache:v1';
-const SCHEMA = 2;
+const SCHEMA = 3;
 export async function trackerFingerprint(input: unknown, engineUrl: string) {
   const history = parseLabHistory(input);
   if (history.length < 11) throw new Error('至少需要11期连续历史才能开始实验');
-  const text = JSON.stringify([SCHEMA, LAB_VERSION, VECTOR_VERSION, VECTOR_LEARNING_RULE.version, DEFAULT_CONFIG, engineUrl, history]);
+  const text = JSON.stringify([SCHEMA, LAB_VERSION, VECTOR_VERSION, VECTOR_LEARNING_RULE.version, MID20_NO_SPEC_RULE.version, DEFAULT_CONFIG, engineUrl, history]);
   if (globalThis.crypto?.subtle) {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
     return {fingerprint: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join(''), history};

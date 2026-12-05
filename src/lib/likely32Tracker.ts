@@ -1,6 +1,6 @@
 import type {LabResult} from './likely32Lab';
-export type TrackerModel = 'vectorLearn' | 'vector';
-export const TRACKER_MODELS: TrackerModel[] = ['vectorLearn', 'vector'];
+export type TrackerModel = 'vectorLearn' | 'vector' | 'mid20NoSpec';
+export const TRACKER_MODELS: TrackerModel[] = ['vectorLearn', 'vector', 'mid20NoSpec'];
 type Issue = {year: number; No: number};
 export type TrackerRow = Issue & {
   special: number; picks: Record<TrackerModel, number[]>; hits: Record<TrackerModel, boolean>;
@@ -13,11 +13,11 @@ export type TrackerResult = {
 export const issueKey = (r: Issue) => `${r.year}-${r.No}`;
 const issue = (r: Issue) => ({year: r.year, No: r.No});
 export function compactTracker(result: LabResult): TrackerResult {
-  const picks = (p: LabResult['current']['picks']) => ({vectorLearn: p.vectorLearn, vector: p.vector});
+  const picks = (p: LabResult['current']['picks']) => ({vectorLearn: p.vectorLearn, vector: p.vector, mid20NoSpec: p.mid20NoSpec});
   return {latest: issue(result.latest), historyDigest: result.historyDigest, current: {picks: picks(result.current.picks),
     vectorLearning: {ready: result.current.vectorLearning.ready, trainingCount: result.current.vectorLearning.trainingCount}},
     rows: result.rows.map(r => ({...issue(r), special: r.special, picks: picks(r.picks),
-      hits: {vectorLearn: r.hits.vectorLearn, vector: r.hits.vector}, vectorLearning: {ready: r.vectorLearning.ready}}))};
+      hits: {vectorLearn: r.hits.vectorLearn, vector: r.hits.vector, mid20NoSpec: r.hits.mid20NoSpec}, vectorLearning: {ready: r.vectorLearning.ready}}))};
 }
 export function trackerStats(rows: TrackerRow[], model: TrackerModel) {
   const eligible = rows.filter(r => model !== 'vectorLearn' || r.vectorLearning.ready);

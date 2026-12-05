@@ -1,9 +1,15 @@
 import {describe, expect, it, vi} from 'vitest';
-import {compactTracker, hitStreaks, missStreaks, trackerStats} from './likely32Tracker';
+import {compactTracker, hitStreaks, missStreaks, TRACKER_MODELS, trackerStats} from './likely32Tracker';
 import type {TrackerRow} from './likely32Tracker';
 import {parseTrackerCache, serializeTrackerCache, trackerFingerprint} from './likely32TrackerCache';
 import {buildLikely32Lab} from './likely32Lab';
-const row = (No: number, hit: boolean, ready = true, year = 2026): TrackerRow => ({year, No, special: 1, picks: {vector: [], vectorLearn: []}, hits: {vector: hit, vectorLearn: hit}, vectorLearning: {ready}});
+import {mid20NoSpecPrediction} from './likely32Vector';
+const row = (No: number, hit: boolean, ready = true, year = 2026): TrackerRow => ({
+  year, No, special: 1,
+  picks: {vector: [], vectorLearn: [], mid20NoSpec: []},
+  hits: {vector: hit, vectorLearn: hit, mid20NoSpec: hit},
+  vectorLearning: {ready},
+});
 function fixture(count: number) {
   let seed = 94173;
   return Array.from({length: count}, (_, i) => {
@@ -62,7 +68,7 @@ describe('compact versioned tracker cache', () => {
     const serialized = serializeTrackerCache(fingerprint, compact);
     expect(serialized.length).toBeLessThan(JSON.stringify(lab).length / 2);
     expect(parseTrackerCache(serialized,fingerprint,history)).toEqual(compact);
-    for (const m of ['vector','vectorLearn'] as const) {
+    for (const m of TRACKER_MODELS) {
       expect(compact.current.picks[m]).toEqual(lab.current.picks[m]);
       expect(compact.rows.map(r=>r.picks[m])).toEqual(lab.rows.map(r=>r.picks[m]));
     }
@@ -86,5 +92,33 @@ describe('compact versioned tracker cache', () => {
       expect((await trackerFingerprint(raw,'engine')).fingerprint).toBe(first.fingerprint);
       await expect(trackerFingerprint([],'engine')).rejects.toThrow('至少需要11期');
     } finally {vi.unstubAllGlobals();}
+  });
+});
+
+describe('mid20NoSpec (p=0.5) prediction', () => {
+  it('penalizes recent special appearances by 0.5 and breaks boundary ties with vector then miss', () => {
+    const history = Array.from({length: 20}, (_, i) => ({
+      year: 2026, No: i + 1,
+      numbers: i < 3 ? [1, 2, 3, 4, 5, 6, i === 0 ? 10 : 11] : [20, 21, 22, 23, 24, 25, 49],
+    }));
+    // Make numbers 1..6 appear 3 times (spec=0 -> dist=0.143), 10 appear 1 time (spec=1 -> dist=1.857+0.5=2.357),
+    // and 30..48 appear 0 times (spec=0 -> dist=2.857).
+    const items = Array.from({length: 49}, (_, i) => ({n: i + 1, miss: i + 1}));
+    const vecScores = Array<number>(49).fill(1 / 89);
+    vecScores[30 - 1] = 5 / 89; // boost 30 inside the freq=0 tie bucket
+    const picks = mid20NoSpecPrediction(history, items, vecScores, true);
+    expect(picks).toHaveLength(32);
+    expect(new Set(picks).size).toBe(32);
+    // Mid-freq numbers 1..6 (freq=3, spec=0) are always selected first
+    for (const n of [1, 2, 3, 4, 5, 6]) expect(picks).toContain(n);
+    // Inside the freq=0 tie bucket, vector-boosted 30 and highest-miss 48 beat lowest-miss 7
+    expect(picks).toContain(30);
+    expect(picks).toContain(48);
+    expect(picks).not.toContain(7);
+    // When vector is not ready, miss fallback still works and excludes vector boost
+    const picksNoVec = mid20NoSpecPrediction(history, items, vecScores, false);
+    expect(picksNoVec).toHaveLength(32);
+    expect(picksNoVec).toContain(48);
+    expect(picksNoVec).not.toContain(7);
   });
 });

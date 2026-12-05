@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from 'vitest';
-import {compactTracker, missStreaks, trackerStats} from './likely32Tracker';
+import {compactTracker, hitStreaks, missStreaks, trackerStats} from './likely32Tracker';
 import type {TrackerRow} from './likely32Tracker';
 import {parseTrackerCache, serializeTrackerCache, trackerFingerprint} from './likely32TrackerCache';
 import {buildLikely32Lab} from './likely32Lab';
@@ -33,6 +33,25 @@ describe('tracker consecutive misses', () => {
     expect(missStreaks(rows,'vector').byIssue['2026-6']).toBe(6);
     expect(missStreaks(rows.slice(-20),'vector').longest).toBe(20);
     expect(missStreaks(rows,'vector').longest).toBe(25);
+  });
+});
+
+describe('tracker consecutive hits', () => {
+  it('marks closed and ongoing hit runs and resets on a miss', () => {
+    const s = hitStreaks([row(1,true),row(2,true),row(3,false),row(4,true),row(5,true),row(6,true)], 'vector');
+    expect(s.current).toBe(3); expect(s.longest).toBe(3);
+    expect(s.runs.map(r => [r.from.No,r.through.No,r.length,r.ongoing])).toEqual([[1,2,2,false],[4,6,3,true]]);
+    expect(s.byIssue['2026-5']).toBe(2); expect(s.byIssue['2026-3']).toBe(0);
+    expect(hitStreaks([row(1,true),row(2,false)], 'vector').runs).toHaveLength(0);
+  });
+  it('excludes warmup, breaks on missing periods, and handles year and 20-period boundaries', () => {
+    const rows = [row(1,true,false),row(2,true,false),row(3,true),row(4,false),row(6,true),row(7,true)];
+    expect(hitStreaks(rows,'vectorLearn').runs.map(r => r.from.No)).toEqual([6]);
+    expect(hitStreaks([row(1,true),row(3,true)],'vector').longest).toBe(1);
+    expect(hitStreaks([row(365,true,true,2025),row(1,true)],'vector').current).toBe(2);
+    const allHits = Array.from({length:25},(_,i)=>row(i+1,true));
+    expect(hitStreaks(allHits.slice(-20),'vector').longest).toBe(20);
+    expect(hitStreaks(allHits,'vector').longest).toBe(25);
   });
 });
 

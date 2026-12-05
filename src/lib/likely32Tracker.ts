@@ -26,8 +26,11 @@ export function trackerStats(rows: TrackerRow[], model: TrackerModel) {
 export function missStreaks(rows: TrackerRow[], model: TrackerModel) {
   return summarizeMissStreaks(rows, row => row.hits[model], row => model !== 'vectorLearn' || row.vectorLearning.ready);
 }
+export function hitStreaks(rows: TrackerRow[], model: TrackerModel) {
+  return summarizeHitStreaks(rows, row => row.hits[model], row => model !== 'vectorLearn' || row.vectorLearning.ready);
+}
 
-export function summarizeMissStreaks<T extends Issue>(rows: T[], hit: (row: T) => boolean, eligible: (row: T) => boolean = () => true) {
+function summarizeStreaks<T extends Issue>(rows: T[], matches: (row: T) => boolean, eligible: (row: T) => boolean) {
   const runs: {from: Issue; through: Issue; length: number; ongoing: boolean}[] = [];
   const byIssue: Record<string, number> = {};
   let current = 0, longest = 0, eligibleCount = 0, from: Issue | null = null, previous: T | null = null;
@@ -42,12 +45,20 @@ export function summarizeMissStreaks<T extends Issue>(rows: T[], hit: (row: T) =
     }
     if (rowEligible) {
       eligibleCount++;
-      if (hit(row)) {finish(false); current = 0; from = null;}
-      else {if (!current) from = issue(row); current++; longest = Math.max(longest, current);}
+      if (matches(row)) {if (!current) from = issue(row); current++; longest = Math.max(longest, current);}
+      else {finish(false); current = 0; from = null;}
     }
     byIssue[issueKey(row)] = current;
     previous = row;
   }
   finish(true);
   return {current, longest, eligibleCount, runs, byIssue};
+}
+
+export function summarizeMissStreaks<T extends Issue>(rows: T[], hit: (row: T) => boolean, eligible: (row: T) => boolean = () => true) {
+  return summarizeStreaks(rows, row => !hit(row), eligible);
+}
+
+export function summarizeHitStreaks<T extends Issue>(rows: T[], hit: (row: T) => boolean, eligible: (row: T) => boolean = () => true) {
+  return summarizeStreaks(rows, hit, eligible);
 }

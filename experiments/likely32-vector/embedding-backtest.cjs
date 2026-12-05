@@ -9,7 +9,7 @@ const {
 } = require('../../src/lib/likely32Vector.ts');
 const {learnVectorSwaps, rememberVectorSwaps} = require('../../src/lib/likely32VectorLearning.ts');
 const {FUSION_GATE_RULE, replayFusionGate} = require('../../src/lib/likely32FusionGate.ts');
-const {summarizeMissStreaks} = require('../../src/lib/likely32Tracker.ts');
+const {summarizeHitStreaks, summarizeMissStreaks} = require('../../src/lib/likely32Tracker.ts');
 const {updateFusionJournal} = require('./fusion-journal.cjs');
 
 const runtimeDir = process.env.LIKELY32_EMBED_DATA_DIR;
@@ -285,7 +285,12 @@ async function evaluateGate(rows, fusion, vectors, contexts, history, lab) {
   const streakMetrics = hit => {
     const all = summarizeMissStreaks(replay.rows, hit);
     const recent = summarizeMissStreaks(replay.rows.slice(-20), hit);
-    return {current: all.current, recentLongest: recent.longest, allLongest: all.longest};
+    const hitAll = summarizeHitStreaks(replay.rows, hit);
+    const hitRecent = summarizeHitStreaks(replay.rows.slice(-20), hit);
+    return {
+      current: all.current, recentLongest: recent.longest, allLongest: all.longest,
+      hitCurrent: hitAll.current, hitRecentLongest: hitRecent.longest, hitAllLongest: hitAll.longest,
+    };
   };
   const streaks = {gated: streakMetrics(row => row.hit), fusion: streakMetrics(row => row.fusion)};
   const {after} = rule;

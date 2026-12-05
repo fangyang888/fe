@@ -1,6 +1,6 @@
 import {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {issueKey, missStreaks, trackerStats} from './lib/likely32Tracker';
+import {hitStreaks, issueKey, missStreaks, trackerStats} from './lib/likely32Tracker';
 import type {Ref} from 'react';
 import type {TrackerResult} from './lib/likely32Tracker';
 import {parseTrackerCache, serializeTrackerCache, trackerFingerprint, TRACKER_CACHE_KEY} from './lib/likely32TrackerCache';
@@ -21,7 +21,10 @@ type EmbeddingComparison = {
   windows: Array<{label: string; count: number}>;
   rows: Array<{name: string; hits: number[]}>;
 };
-type StreakSummary = {current: number | null; recentLongest: number | null; allLongest: number | null};
+type StreakSummary = {
+  current: number | null; recentLongest: number | null; allLongest: number | null;
+  hitCurrent?: number | null; hitRecentLongest?: number | null; hitAllLongest?: number | null;
+};
 type FusionGateReport = {
   rule: {after: {year: number; No: number}; qwenWeight: number; window: number; minimumDecisions: number; support: number};
   current: {after: {year: number; No: number}; enabled: boolean; count: number; gains: number; losses: number;
@@ -223,12 +226,18 @@ function Numbers({picks, special, label = '选中的32个号码'}: {picks: numbe
   )}</div>;
 }
 
-function StreakMetrics({stats, label = '连续未命中统计'}: {stats: StreakSummary; label?: string}) {
-  const display = (value: number | null) => value === null ? '—' : `${value} 期`;
+function StreakMetrics({stats, label = '连错与连对统计'}: {stats: StreakSummary; label?: string}) {
+  const display = (value: number | null | undefined) => value === null || value === undefined ? '—' : `${value} 期`;
+  const hasHitStats = stats.hitCurrent !== undefined || stats.hitRecentLongest !== undefined || stats.hitAllLongest !== undefined;
   return <div className="v32-streak-metrics" role="group" aria-label={label}>
     <span>当前连错 <b>{display(stats.current)}</b></span>
-    <span>近 20 期内最长 <b>{display(stats.recentLongest)}</b></span>
-    <span>全历史最长 <b>{display(stats.allLongest)}</b></span>
+    <span>近 20 期最长连错 <b>{display(stats.recentLongest)}</b></span>
+    <span>全历史最长连错 <b>{display(stats.allLongest)}</b></span>
+    {hasHitStats ? <>
+      <span className="is-hit">当前连对 <b>{display(stats.hitCurrent)}</b></span>
+      <span className="is-hit">近 20 期最长连对 <b>{display(stats.hitRecentLongest)}</b></span>
+      <span className="is-hit">全历史最长连对 <b>{display(stats.hitAllLongest)}</b></span>
+    </> : null}
   </div>;
 }
 
@@ -312,7 +321,12 @@ export default function Likely32VectorTracker() {
   }, [refresh]);
 
   const recent = result?.rows.slice(-20) ?? [];
-  const streaks = useMemo(() => Object.fromEntries(schemes.map(s => [s.key, {all: missStreaks(result?.rows ?? [], s.key), recent: missStreaks(result?.rows.slice(-20) ?? [], s.key)}])), [result]);
+  const streaks = useMemo(() => Object.fromEntries(schemes.map(s => [s.key, {
+    all: missStreaks(result?.rows ?? [], s.key),
+    recent: missStreaks(result?.rows.slice(-20) ?? [], s.key),
+    hitAll: hitStreaks(result?.rows ?? [], s.key),
+    hitRecent: hitStreaks(result?.rows.slice(-20) ?? [], s.key),
+  }])), [result]);
   return <main className="v32-page">
     <header className="v32-header">
       <div><h1>32 码向量追踪</h1><p>查看下一期方案、两套向量对照和预测留档。</p></div>
@@ -335,6 +349,9 @@ export default function Likely32VectorTracker() {
               current: streak.all.eligibleCount ? streak.all.current : null,
               recentLongest: streak.recent.eligibleCount ? streak.recent.longest : null,
               allLongest: streak.all.eligibleCount ? streak.all.longest : null,
+              hitCurrent: streak.hitAll.eligibleCount ? streak.hitAll.current : null,
+              hitRecentLongest: streak.hitRecent.eligibleCount ? streak.hitRecent.longest : null,
+              hitAllLongest: streak.hitAll.eligibleCount ? streak.hitAll.longest : null,
             }}/>
             <Numbers picks={result.current.picks[scheme.key]}/>
             <div className="v32-card-footer">{ready ? '32个号码 · 等待开奖' : `学习预热 ${result.current.vectorLearning.trainingCount}/100期 · 号码仅供预览`}</div>

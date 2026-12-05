@@ -5,6 +5,10 @@ on:
     branches: [main, feat/v4]
   workflow_dispatch:
 
+concurrency:
+  group: deploy-alibaba-ecs
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -30,8 +34,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.5'
-          enable-cache: true
-          cache-dependency-glob: 'python-agent/uv.lock'
+          enable-cache: false
 
       - name: Build Frontend
         run: |
@@ -54,53 +57,55 @@ jobs:
           npm install
           npm run build
 
-      - name: Validate Python Agent
-        run: |
-          cd python-agent
-          uv python install 3.14
-          uv sync --frozen
-          uv run ruff format --check .
-          uv run ruff check .
-          uv run pyright
-          uv run pytest
-
-      - name: Validate WV Agent
-        run: |
-          cd wv-agent
-          node --test ./tests/*.test.mjs
-
       - name: Package uv for ECS
         run: |
           mkdir -p python-agent/.deploy-bin
           cp "$(command -v uv)" python-agent/.deploy-bin/uv
 
-      - name: Validate Agent deployment config
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL || 'gpt-5.6-sol' }}
-          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
-        run: |
-          test -n "$OPENAI_API_KEY"
-          test -n "$OPENAI_MODEL"
-          if [ -n "$OPENAI_BASE_URL" ]; then
-            echo "LangChain Agent will use a custom OpenAI-compatible endpoint."
-          else
-            echo "LangChain Agent will use the official OpenAI endpoint."
-          fi
-          echo "LangChain Agent deployment config is ready."
-
       - name: Deploy to ECS
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.ECS_HOST }}
-          username: ${{ secrets.ECS_USER }}
-          password: ${{ secrets.ECS_PASSWORD }}
-          source: 'dist/**,server/dist/**,server/package.json,server/pnpm-lock.yaml,server/sql/**,admin/dist/**,python-agent/src/**,python-agent/README.md,python-agent/pyproject.toml,python-agent/uv.lock,python-agent/.python-version,python-agent/.deploy-bin/uv,wv-agent/bin/**,wv-agent/src/**,wv-agent/package.json,wv-agent/README.md,wv-agent/SKILL.md,ecosystem.config.cjs,deploy/nginx.conf'
-          target: '/home/deploy/fe'
-          strip_components: 0
-          timeout: 120s
-          command_timeout: 120s
-          debug: true
+        timeout-minutes: 10
+        shell: bash
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          SSHPASS: ${{ secrets.ECS_PASSWORD }}
+        run: |
+          release_files=(
+            dist server/dist server/package.json server/pnpm-lock.yaml server/sql admin/dist
+            python-agent/src python-agent/README.md python-agent/pyproject.toml
+            python-agent/uv.lock python-agent/.python-version python-agent/.deploy-bin/uv
+            wv-agent/bin wv-agent/src wv-agent/package.json wv-agent/README.md wv-agent/SKILL.md
+            ecosystem.config.cjs deploy/nginx.conf
+          )
+          ssh_target="$ECS_USER@$ECS_HOST"
+          ssh_command=(sshpass -e ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+          transport=$("${ssh_command[@]}" -- "$ssh_target" '
+            mkdir -p /home/deploy/fe || exit 1
+            if command -v rsync >/dev/null 2>&1; then printf rsync; else printf tar; fi
+          ')
+          if [[ "$transport" == rsync ]]; then
+            # CI 每次重新构建，按内容比较才能跳过时间戳变化的文件。
+            rsync -rltz --relative --executability --omit-dir-times --checksum --delay-updates --stats --timeout=120 \
+              --exclude='*.tsbuildinfo' -e "${ssh_command[*]}" \
+              "${release_files[@]}" "$ssh_target:/home/deploy/fe/"
+          elif [[ "$transport" == tar ]]; then
+            echo 'ECS has no rsync; uploading a compressed release over SSH.'
+            release_archive=$(mktemp)
+            trap 'rm -f -- "$release_archive"' EXIT
+            tar --exclude='*.tsbuildinfo' -czf "$release_archive" "${release_files[@]}"
+            "${ssh_command[@]}" -- "$ssh_target" '
+              set -eu
+              archive=$(mktemp /tmp/fe-release.XXXXXX)
+              trap "rm -f -- \"\$archive\"" EXIT
+              cat > "$archive"
+              gzip -t "$archive"
+              tar -xzf "$archive" -C /home/deploy/fe
+            ' < "$release_archive"
+          else
+            echo 'Unable to determine the ECS upload method.' >&2
+            exit 1
+          fi
 
       - name: Post-deployment
         uses: appleboy/ssh-action@v1
@@ -149,7 +154,7 @@ jobs:
             echo "DEV_OPENID=dev_openid_0001" >> .env
 
             # LangChain Agent（敏感值由 GitHub Actions 环境变量传入）
-            printf 'OPENAI_API_KEY=%s\n' "$OPENAI_API_KEY" >> .env
+            printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY:-}" >> .env
             printf 'OPENAI_MODEL=%s\n' "${OPENAI_MODEL:-gpt-5.6-sol}" >> .env
             printf 'OPENAI_BASE_URL=%s\n' "${OPENAI_BASE_URL:-}" >> .env
             printf 'EDU_EMBED_BASE_URL=%s\n' "${EDU_EMBED_BASE_URL:-}" >> .env

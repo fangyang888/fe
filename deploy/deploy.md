@@ -2,7 +2,7 @@
 
 > ## 一键发布（GitHub Actions）
 >
-> push 到 `main` / `feat/v4` 会自动：构建前端 + NestJS 后端 + **Python Agent** + **admin 后台** → scp 上传 → 生成 `.env` → **初始化商城数据库表** → 创建管理员账号 → 重启 PM2 + reload Nginx。
+> push 到 `main` / `feat/v4` 会自动构建前端、NestJS 后端和管理后台，通过 `rsync` 增量上传发布文件（ECS 未安装 `rsync` 时通过 SSH 上传压缩包），然后生成 `.env`、初始化商城数据库表、创建管理员账号、重启 PM2 服务并重载 Nginx。
 >
 > **需要在 GitHub 仓库 Settings → Secrets 配置:**
 >
@@ -14,7 +14,7 @@
 > | `JWT_SECRET` | **必填**,后台/小程序登录签名密钥,换成随机长字符串 |
 > | `WX_APPID` / `WX_SECRET` | 小程序真实登录(没有可留空,走 dev 兜底) |
 > | `ADMIN_USER` / `ADMIN_PASSWORD` | 后台管理员账号密码,部署时自动创建/更新 |
-> | `OPENAI_API_KEY` | **必填**，LangChain Agent 使用的模型 API Key |
+> | `OPENAI_API_KEY` | LangChain Agent 调用模型时需要 |
 >
 > `OPENAI_MODEL` 和 `OPENAI_BASE_URL` 可以像下表放在 Variables，也可以放在 Secrets。部署工作流会优先读取 Secrets，再回退到 Variables：
 >

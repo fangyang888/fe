@@ -22,7 +22,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .schemas import StructuredDocument
+from .schemas import Chunk, StructuredDocument
 
 
 def compute_file_sha256(file_path: str | Path) -> str:
@@ -117,6 +117,31 @@ class SQLiteDocStore:
                 "CREATE INDEX IF NOT EXISTS idx_kb_docs_kb_id ON kb_documents (kb_id)"
             )
 
+            # 表 3：切片原文表（存全部 Chunk 的 index_text 与元数据，用于免费本地 BM25 混合检索！）
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kb_chunks (
+                    chunk_id TEXT PRIMARY KEY,
+                    kb_id TEXT NOT NULL,
+                    file_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    parent_doc_id TEXT,
+                    node_type TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL DEFAULT 0,
+                    breadcrumbs_json TEXT NOT NULL,
+                    index_text TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    referenced_doc_ids_json TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb_id ON kb_chunks (kb_id)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kb_chunks_file_id ON kb_chunks (file_id)"
+            )
+
     # -----------------------------------------------------------------
     # DocStore 核心接口（与 LocalDocStore 100% 兼容）
     # -----------------------------------------------------------------
@@ -158,17 +183,92 @@ class SQLiteDocStore:
         return StructuredDocument.model_validate_json(row["doc_json"])
 
     def delete_by_file(self, file_id: str) -> int:
-        """按 file_id 精准删除该文件的全部父子卡片，返回删除条数。"""
+        """按 file_id 精准删除该文件的全部父子卡片及 BM25 切片，返回删除卡片条数。"""
         with self._conn:
+            self._conn.execute("DELETE FROM kb_chunks WHERE file_id = ?", (file_id,))
             cur = self._conn.execute(
                 "DELETE FROM kb_documents WHERE file_id = ?",
                 (file_id,),
             )
         return cur.rowcount
 
-    def clear(self) -> None:
-        """清空所有文档卡片和文件台账（仅在重建全库时使用）。"""
+    def put_chunks(self, chunks: list[Chunk]) -> None:
+        """批量写入切片原文（供本地免费 BM25 关键词检索使用）。"""
+        if not chunks:
+            return
+        rows = [
+            (
+                c.chunk_id,
+                c.kb_id,
+                c.file_id,
+                c.doc_id,
+                c.parent_doc_id or "",
+                c.node_type.value,
+                c.chunk_index,
+                json.dumps(c.breadcrumbs, ensure_ascii=False),
+                c.index_text,
+                c.content,
+                json.dumps(c.referenced_doc_ids, ensure_ascii=False),
+            )
+            for c in chunks
+        ]
         with self._conn:
+            self._conn.executemany(
+                """
+                INSERT OR REPLACE INTO kb_chunks
+                    (chunk_id, kb_id, file_id, doc_id, parent_doc_id, node_type,
+                     chunk_index, breadcrumbs_json, index_text, content, referenced_doc_ids_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    def load_chunks(
+        self,
+        kb_id: str | None = None,
+        file_id: str | None = None,
+        node_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """按过滤条件读取切片记录（供 BM25 检索引擎计算关键词相关度）。"""
+        conds: list[str] = []
+        params: list[Any] = []
+        if kb_id:
+            conds.append("kb_id = ?")
+            params.append(kb_id)
+        if file_id:
+            conds.append("file_id = ?")
+            params.append(file_id)
+        if node_type:
+            conds.append("node_type = ?")
+            params.append(node_type)
+
+        where_sql = f" WHERE {' AND '.join(conds)}" if conds else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM kb_chunks{where_sql}",
+            params,
+        ).fetchall()
+
+        return [
+            {
+                "chunk_id": r["chunk_id"],
+                "kb_id": r["kb_id"],
+                "file_id": r["file_id"],
+                "doc_id": r["doc_id"],
+                "parent_doc_id": r["parent_doc_id"] or None,
+                "node_type": r["node_type"],
+                "chunk_index": int(r["chunk_index"]),
+                "breadcrumbs": json.loads(r["breadcrumbs_json"]),
+                "index_text": r["index_text"],
+                "content": r["content"],
+                "referenced_doc_ids": json.loads(r["referenced_doc_ids_json"]),
+            }
+            for r in rows
+        ]
+
+    def clear(self) -> None:
+        """清空所有文档卡片、切片与文件台账（仅在重建全库时使用）。"""
+        with self._conn:
+            self._conn.execute("DELETE FROM kb_chunks")
             self._conn.execute("DELETE FROM kb_documents")
             self._conn.execute("DELETE FROM kb_files")
 

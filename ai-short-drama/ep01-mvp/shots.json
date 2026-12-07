@@ -1,0 +1,122 @@
+{
+  "title": "顶楼的模范生",
+  "episode": "EP01",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "voices": {
+    "narrator": {
+      "voice": "zh-TW-HsiaoChenNeural",
+      "rate": "+4%",
+      "pitch": "+0Hz",
+      "label": "旁白"
+    },
+    "lin": {
+      "voice": "zh-TW-HsiaoChenNeural",
+      "rate": "+6%",
+      "pitch": "+3Hz",
+      "label": "林晓晴"
+    },
+    "chen": {
+      "voice": "zh-TW-YunJheNeural",
+      "rate": "+2%",
+      "pitch": "-2Hz",
+      "label": "陈屿"
+    },
+    "teacher": {
+      "voice": "zh-TW-YunJheNeural",
+      "rate": "+6%",
+      "pitch": "-10Hz",
+      "label": "周老师"
+    },
+    "mom": {
+      "voice": "zh-TW-HsiaoYuNeural",
+      "rate": "-2%",
+      "pitch": "-4Hz",
+      "label": "陈母"
+    }
+  },
+  "shots": [
+    {
+      "id": "S01",
+      "mode": "i2v",
+      "motion": "zoom_in_fast",
+      "speaker": "teacher",
+      "scene_summary": "教务处午后，班导把顶楼共吃便当照片甩在桌上",
+      "subtitle": "林晓晴，学测只剩九十天，你不要把全校第一拖下水！",
+      "pad_after": 0.3
+    },
+    {
+      "id": "S02",
+      "mode": "static",
+      "motion": "zoom_in",
+      "speaker": "lin",
+      "scene_summary": "林晓晴强装镇定微笑背锅，眼眶微红护着陈屿",
+      "subtitle": "老师，是我硬拉他去顶楼讲数学的，要记过就记我一个人吧。",
+      "pad_after": 0.25
+    },
+    {
+      "id": "S03",
+      "mode": "static",
+      "motion": "pan_right",
+      "speaker": "narrator",
+      "scene_summary": "【暖光闪回】夕阳顶楼铁丝网前，两人并肩分吃夜市卤味便当",
+      "subtitle": "其实连我自己都怕耽误他，毕竟他是全校仰望的模范生，而我家只是在夜市摆摊的。",
+      "pad_after": 0.3
+    },
+    {
+      "id": "S04",
+      "mode": "static",
+      "motion": "zoom_in",
+      "speaker": "teacher",
+      "scene_summary": "切回冷色调教务处，周老师推眼镜递出保证书，点出陈母已来校",
+      "subtitle": "不用你替他扛。陈屿妈妈已经来学校了，说两个世界的人，早点切干净比较好。",
+      "pad_after": 0.3
+    },
+    {
+      "id": "S05",
+      "mode": "static",
+      "motion": "zoom_in",
+      "speaker": "narrator",
+      "scene_summary": "透过走廊磨砂玻璃窗，优雅冷漠的陈母正居高临下盯着室内",
+      "subtitle": "顺着老师的眼神看过去，走廊玻璃窗外，陈屿妈妈正冷冷看着我。",
+      "pad_after": 0.25
+    },
+    {
+      "id": "S06",
+      "mode": "static",
+      "motion": "zoom_out",
+      "speaker": "narrator",
+      "scene_summary": "林晓晴低头紧攥发白裙角忍泪，背景陈屿一直安静低着头",
+      "subtitle": "我突然觉得自己好丢脸，我以为向来最听话的陈屿，这次也会乖乖低头。",
+      "pad_after": 0.35
+    },
+    {
+      "id": "S07",
+      "mode": "i2v",
+      "motion": "zoom_in_fast",
+      "speaker": "chen",
+      "scene_summary": "陈屿跨步上前，当众拿起桌上的保证书，干脆利落撕成两半！",
+      "subtitle": "老师，不用找她麻烦。是我每天求她去顶楼陪我吃便当的。",
+      "pad_after": 0.3
+    },
+    {
+      "id": "S08",
+      "mode": "static",
+      "motion": "zoom_in",
+      "speaker": "chen",
+      "scene_summary": "陈屿侧身挡在林晓晴身前，逆光眼底泛红却无比坚定；晓晴震惊抬头",
+      "subtitle": "你们只在乎我考不考得上台大，可没有她，我上个月就撑不下去了。",
+      "pad_after": 0.35
+    },
+    {
+      "id": "S09",
+      "mode": "i2v",
+      "motion": "zoom_in_fast",
+      "speaker": "mom",
+      "scene_summary": "大门推开！陈母脸色铁青一把扣住陈屿手腕露出红痕，甩出夜市摊位威胁",
+      "subtitle": "陈屿，你今天敢踏出这扇门，我就让她妈妈夜市那个摊位，明天彻底收摊！",
+      "pad_after": 0.6
+    }
+  ]
+}

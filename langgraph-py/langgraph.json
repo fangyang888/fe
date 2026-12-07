@@ -8,7 +8,8 @@
     "loop_graph": "langgraph_py.dev:loop_graph",
     "file_human_in_the_loop": "langgraph_py.file_human_in_the_loop:graph",
     "memory_graph": "langgraph_py.projects.deepagent_memory.demo:memory_graph",
-    "pixso_component_match": "langgraph_py.pixso_component_match.match:graph"
+    "pixso_component_match": "langgraph_py.pixso_component_match.match:graph",
+    "doc_kb_agent": "langgraph_py.doc_chunking.agent_graph:graph"
   },
   "env": ".env"
 }

@@ -18,17 +18,20 @@
 5. 【with 自动释放锁】：用 `with KnowledgeBaseManager(...) as kb:` 结束自动关闭连接，告别 Milvus Lite 文件锁报错！
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
 from .config import ChunkingConfig
-from .parsers import AliyunDocMindParser, BaseDocumentParser
+from .hybrid import BaseReranker
+from .parsers import BaseDocumentParser, create_parser
 from .pipeline import DocumentChunkingPipeline
+from .qa import QAResult, RAGAnswerer
 from .retriever import OpenAIEmbedder, RetrievalResult, StructuredRetriever
-from .schemas import generate_file_id
-from .storage import FileRecord, SQLiteDocStore, SQLiteEmbeddingCache, compute_file_sha256
+from .schemas import TreeNode, generate_file_id
+from .storage import FileRecord, SQLiteDocStore, SQLiteEmbeddingCache, compute_file_sha256, compute_text_sha256
 
 
 class FileIngestReport(BaseModel):
@@ -65,7 +68,11 @@ class KnowledgeBaseManager:
         storage_dir: str | Path = "./kb_storage",
         config: ChunkingConfig | None = None,
         parser: BaseDocumentParser | None = None,
+        parser_provider: str | None = None,
+        parser_kwargs: dict[str, Any] | None = None,
         embedder: Any = None,
+        reranker: BaseReranker | None = None,
+        answerer: RAGAnswerer | None = None,
         collection_name: str = "doc_chunks",
     ) -> None:
         self.storage_dir = Path(storage_dir)
@@ -74,18 +81,21 @@ class KnowledgeBaseManager:
         self.meta_db_path = self.storage_dir / "kb_meta.db"
         self.milvus_db_path = self.storage_dir / "kb_milvus.db"
 
-        # 1) SQLite 单文件托管 3 张表：kb_files、kb_documents、embedding_cache
+        # 1) SQLite 单文件托管 4 张表：kb_files、kb_documents、kb_chunks(BM25)、embedding_cache
         self.docstore = SQLiteDocStore(self.meta_db_path)
         self.embed_cache = SQLiteEmbeddingCache(self.meta_db_path)
 
-        # 2) 解析与切片流水线（默认用万能多格式 AliyunDocMindParser：.md/.txt 本地 0 费用，PDF/Word 走云端）
+        # 2) 解析与切片流水线：支持 3 种方式自由切换解析器（显式 parser > parser_provider > .env DOC_PARSER_PROVIDER > 默认 docling）
+        resolved_parser = parser or create_parser(parser_provider, **(parser_kwargs or {}))
         self.pipeline = DocumentChunkingPipeline(
             config=config,
-            parser=parser or AliyunDocMindParser(),
+            parser=resolved_parser,
         )
 
-        # 3) 带本地向量缓存的 Embedder + Milvus 检索器
+        # 3) 带本地向量缓存的 Embedder + Milvus/BM25 混合检索器 + 可选 Reranker + 懒加载大模型问答器
         self.embedder = embedder if embedder is not None else OpenAIEmbedder(cache=self.embed_cache)
+        self.reranker = reranker
+        self._answerer = answerer
         self.retriever = StructuredRetriever(
             db_path=self.milvus_db_path,
             docstore=self.docstore,
@@ -93,6 +103,27 @@ class KnowledgeBaseManager:
             embedder=self.embedder,
             token_counter=self.pipeline.token_counter,
         )
+
+    @property
+    def parser_name(self) -> str:
+        """返回当前正在使用的解析器类名（如 'DoclingParser' 或 'AliyunDocMindParser'）。"""
+        return type(self.pipeline.parser).__name__
+
+    def switch_parser(
+        self,
+        provider: str | BaseDocumentParser,
+        **kwargs: Any,
+    ) -> str:
+        """运行时一键热切换文档解析器！
+
+        示例：
+            kb.switch_parser("aliyun")                 # 随时切回阿里云文档解析（大模型版）
+            kb.switch_parser("docling", enable_ocr=False)  # 切回本地免费 Docling（纯电子版提速）
+            kb.switch_parser("markdown")               # 切回纯本地 Markdown
+        """
+        new_parser = provider if isinstance(provider, BaseDocumentParser) else create_parser(provider, **kwargs)
+        self.pipeline.parser = new_parser
+        return self.parser_name
 
     def add_file(
         self,
@@ -196,6 +227,103 @@ class KnowledgeBaseManager:
             )
             raise
 
+    def add_tree(
+        self,
+        kb_id: str,
+        tree: TreeNode,
+        file_name: str,
+        content_hash: str | None = None,
+        file_path: str = "",
+        force: bool = False,
+    ) -> FileIngestReport:
+        """幂等导入已解析好的标准结构树 TreeNode（专为飞书云文档等远程结构化数据源设计）。
+
+        与 `add_file` 共享完全相同的三级隔离、指纹幂等跳过、旧版自动清理与本地向量缓存机制：
+        - 同 `kb_id` + `file_name` 且 `content_hash` 未变且状态 ready（且 force=False） -> 0 费用秒跳过；
+        - `content_hash` 变更（或 force=True）                                        -> 先删旧版再入新版；
+        - 全新文档                                                                    -> 分配唯一 `file_id` 入库。
+        """
+        resolved_hash = content_hash or compute_text_sha256(tree.model_dump_json())
+        existing = self.docstore.get_file_by_name(kb_id=kb_id, file_name=file_name)
+
+        if existing and existing.status == "ready" and existing.content_hash == resolved_hash and not force:
+            return FileIngestReport(
+                action="skipped",
+                kb_id=kb_id,
+                file_id=existing.file_id,
+                file_name=file_name,
+                content_hash=resolved_hash,
+                doc_count=existing.doc_count,
+                chunk_count=existing.chunk_count,
+                cache_hits=0,
+                api_embedded=0,
+            )
+
+        action = "added"
+        if existing:
+            self.delete_file(existing.file_id)
+            action = "updated"
+
+        new_file_id = generate_file_id()
+        self.docstore.upsert_file_record(
+            FileRecord(
+                file_id=new_file_id,
+                kb_id=kb_id,
+                file_name=file_name,
+                file_path=file_path or file_name,
+                content_hash=resolved_hash,
+                status="indexing",
+            )
+        )
+
+        try:
+            result = self.pipeline.process_tree(
+                tree=tree,
+                source_id=file_name,
+                kb_id=kb_id,
+                file_id=new_file_id,
+            )
+            indexed_chunks = self.retriever.index_result(result)
+            cache_hits = getattr(self.embedder, "last_cache_hits", 0)
+            api_embedded = getattr(self.embedder, "last_api_embedded", indexed_chunks)
+
+            self.docstore.upsert_file_record(
+                FileRecord(
+                    file_id=new_file_id,
+                    kb_id=kb_id,
+                    file_name=file_name,
+                    file_path=file_path or file_name,
+                    content_hash=resolved_hash,
+                    status="ready",
+                    doc_count=len(result.documents),
+                    chunk_count=indexed_chunks,
+                )
+            )
+            return FileIngestReport(
+                action=action,
+                kb_id=kb_id,
+                file_id=new_file_id,
+                file_name=file_name,
+                content_hash=resolved_hash,
+                doc_count=len(result.documents),
+                chunk_count=indexed_chunks,
+                cache_hits=cache_hits,
+                api_embedded=api_embedded,
+            )
+        except Exception as exc:
+            self.docstore.upsert_file_record(
+                FileRecord(
+                    file_id=new_file_id,
+                    kb_id=kb_id,
+                    file_name=file_name,
+                    file_path=file_path or file_name,
+                    content_hash=resolved_hash,
+                    status="failed",
+                    error_msg=f"{type(exc).__name__}: {exc}",
+                )
+            )
+            raise
+
     def add_folder(
         self,
         kb_id: str,
@@ -234,21 +362,69 @@ class KnowledgeBaseManager:
         top_k: int = 3,
         file_id: str | None = None,
         node_type: str | None = None,
+        search_mode: str = "hybrid",
         expand_parent: bool = True,
         expand_children: bool = True,
         max_context_tokens: int = 2500,
     ) -> RetrievalResult:
-        """按知识库隔离检索 + 父子展开，返回可直接调用 `ans.show()` 的 RetrievalResult。"""
+        """按知识库隔离检索（默认开启 向量 + 免费本地 BM25 混合检索）+ 父子展开。"""
         return self.retriever.search(
             query=query,
             top_k=top_k,
             kb_id=kb_id,
             file_id=file_id,
             node_type=node_type,
+            search_mode=search_mode,
+            reranker=self.reranker,
             expand_parent=expand_parent,
             expand_children=expand_children,
             max_context_tokens=max_context_tokens,
         )
+
+    def _get_answerer(self) -> RAGAnswerer:
+        if self._answerer is None:
+            self._answerer = RAGAnswerer()
+        return self._answerer
+
+    def ask(
+        self,
+        kb_id: str | None,
+        question: str,
+        top_k: int = 5,
+        file_id: str | None = None,
+        search_mode: str = "hybrid",
+        max_context_tokens: int = 3000,
+    ) -> QAResult:
+        """完整 RAG 问答闭环：混合检索 -> 可选 Rerank -> 父子展开 -> 大模型生成带出处的最终回答！"""
+        retrieval = self.search(
+            kb_id=kb_id,
+            query=question,
+            top_k=top_k,
+            file_id=file_id,
+            search_mode=search_mode,
+            max_context_tokens=max_context_tokens,
+        )
+        return self._get_answerer().answer(question=question, retrieval=retrieval)
+
+    def ask_stream(
+        self,
+        kb_id: str | None,
+        question: str,
+        top_k: int = 5,
+        file_id: str | None = None,
+        search_mode: str = "hybrid",
+        max_context_tokens: int = 3000,
+    ) -> tuple[RetrievalResult, Iterator[str]]:
+        """流式问答闭环：返回 `(检索结果, 流式文字生成器)`，方便前端打字机效果或终端实时打印。"""
+        retrieval = self.search(
+            kb_id=kb_id,
+            query=question,
+            top_k=top_k,
+            file_id=file_id,
+            search_mode=search_mode,
+            max_context_tokens=max_context_tokens,
+        )
+        return retrieval, self._get_answerer().stream_answer(question=question, retrieval=retrieval)
 
     def cache_stats(self) -> dict[str, Any]:
         """查看本地 SQLite 向量缓存统计。"""

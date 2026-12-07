@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
 
 from .chunkers.base import REF_PLACEHOLDER_PATTERN
+from .hybrid import BM25Retriever, BaseReranker, rrf_fuse_ranked_lists
 from .pipeline import PipelineResult
 from .schemas import NodeType, StructuredDocument
 from .storage import SQLiteDocStore, SQLiteEmbeddingCache
@@ -47,6 +48,7 @@ class RetrievalHit(BaseModel):
     breadcrumbs: list[str] = Field(default_factory=list)
     content: str
     referenced_doc_ids: list[str] = Field(default_factory=list)
+    retrieval_channel: str = "vector"  # 记录召回来源通道：vector / bm25 / vector+bm25 / ->rerank
 
 
 class RetrievalResult(BaseModel):
@@ -281,8 +283,10 @@ class StructuredRetriever:
             if self.client.has_collection(self.collection_name):
                 self.client.drop_collection(self.collection_name)
 
-        # 1) 完整父子逻辑文档全部写入 DocStore（包括空壳标题，保证树链条完整）
+        # 1) 完整父子逻辑文档全部写入 DocStore（若为 SQLiteDocStore，同时把切片原文写入 kb_chunks 供免费 BM25 检索！）
         self.docstore.put_many(result.documents)
+        if isinstance(self.docstore, SQLiteDocStore):
+            self.docstore.put_chunks(result.chunks)
 
         if not result.chunks:
             return 0
@@ -346,62 +350,113 @@ class StructuredRetriever:
         kb_id: str | None = None,
         file_id: str | None = None,
         node_type: str | None = None,
+        search_mode: str = "hybrid",
+        reranker: BaseReranker | None = None,
         expand_parent: bool = True,
         expand_children: bool = True,
         max_context_tokens: int = 2500,
     ) -> RetrievalResult:
-        """执行真实向量检索（支持按 kb_id / file_id / node_type 过滤）+ 父子双向展开 + 去重。"""
-        if not self.client.has_collection(self.collection_name):
-            return RetrievalResult(query=query)
+        """执行混合检索（向量 + 免费本地 BM25 RRF 融合 + 可选 Rerank）+ 父子双向展开 + 去重。
 
-        # 重新打开已存在的本地 .db 文件时，Collection 默认处于 released 状态，
-        # 搜索前先自动 load_collection 确保已加载到内存（已加载时调用无副作用）
-        self.client.load_collection(self.collection_name)
+        参数 search_mode 可选值：
+        - "hybrid"（默认，最推荐！）：向量语义 + SQLite 本地 BM25 关键词双路召回，用 RRF 融合；
+          （若使用的是旧 JSON DocStore 无 BM25 表，会自动优雅降级为纯向量）
+        - "vector"：仅 Milvus 向量语义检索
+        - "bm25"  ：仅本地免费 BM25 关键词检索（0 API 费用，断网也能搜！）
+        """
+        mode = (search_mode or "hybrid").strip().lower()
+        if mode not in ("hybrid", "vector", "bm25"):
+            raise ValueError(f"search_mode 必须为 'hybrid' / 'vector' / 'bm25'，收到: {search_mode!r}")
 
-        # 构造 Milvus Metadata Filtering 过滤表达式（实现多知识库共用 1 张表但完全隔离！）
-        filter_expr = self._build_filter_expr(kb_id=kb_id, file_id=file_id, node_type=node_type)
+        # 候选池放大（混合融合或 Rerank 前先各捞更多候选，避免漏掉真正的高分项）
+        recall_k = max(top_k * 3, 12) if (mode == "hybrid" or reranker is not None) else top_k
 
-        # 1) 把用户问题向量化，在 Milvus Lite 里检索 Top-K 切片
-        query_vec = self.embedder.embed_query(query)
-        search_kwargs: dict[str, Any] = {
-            "collection_name": self.collection_name,
-            "data": [query_vec],
-            "limit": top_k,
-            "output_fields": [
-                "kb_id",
-                "file_id",
-                "doc_id",
-                "parent_doc_id",
-                "node_type",
-                "chunk_index",
-                "breadcrumbs",
-                "content",
-                "referenced_doc_ids",
-            ],
-        }
-        if filter_expr:
-            search_kwargs["filter"] = filter_expr
+        vector_hits: list[RetrievalHit] = []
+        bm25_hits: list[RetrievalHit] = []
 
-        raw_res = self.client.search(**search_kwargs)
+        # 路 1：Milvus 向量语义检索
+        if mode in ("hybrid", "vector") and self.client.has_collection(self.collection_name):
+            self.client.load_collection(self.collection_name)
+            filter_expr = self._build_filter_expr(kb_id=kb_id, file_id=file_id, node_type=node_type)
+            query_vec = self.embedder.embed_query(query)
+            search_kwargs: dict[str, Any] = {
+                "collection_name": self.collection_name,
+                "data": [query_vec],
+                "limit": recall_k,
+                "output_fields": [
+                    "kb_id",
+                    "file_id",
+                    "doc_id",
+                    "parent_doc_id",
+                    "node_type",
+                    "chunk_index",
+                    "breadcrumbs",
+                    "content",
+                    "referenced_doc_ids",
+                ],
+            }
+            if filter_expr:
+                search_kwargs["filter"] = filter_expr
 
-        hits: list[RetrievalHit] = []
-        for item in raw_res[0] if raw_res else []:
-            ent = item.get("entity", {})
-            hits.append(
-                RetrievalHit(
-                    chunk_id=str(item["id"]),
-                    doc_id=str(ent.get("doc_id", "")),
-                    kb_id=str(ent.get("kb_id", "default")),
-                    file_id=str(ent.get("file_id", "")),
-                    parent_doc_id=ent.get("parent_doc_id") or None,
-                    node_type=str(ent.get("node_type", "")),
-                    chunk_index=int(ent.get("chunk_index", 0)),
-                    score=round(float(item.get("distance", 0.0)), 4),
-                    breadcrumbs=list(ent.get("breadcrumbs") or []),
-                    content=str(ent.get("content", "")),
-                    referenced_doc_ids=list(ent.get("referenced_doc_ids") or []),
+            raw_res = self.client.search(**search_kwargs)
+            for item in raw_res[0] if raw_res else []:
+                ent = item.get("entity", {})
+                vector_hits.append(
+                    RetrievalHit(
+                        chunk_id=str(item["id"]),
+                        doc_id=str(ent.get("doc_id", "")),
+                        kb_id=str(ent.get("kb_id", "default")),
+                        file_id=str(ent.get("file_id", "")),
+                        parent_doc_id=ent.get("parent_doc_id") or None,
+                        node_type=str(ent.get("node_type", "")),
+                        chunk_index=int(ent.get("chunk_index", 0)),
+                        score=round(float(item.get("distance", 0.0)), 4),
+                        breadcrumbs=list(ent.get("breadcrumbs") or []),
+                        content=str(ent.get("content", "")),
+                        referenced_doc_ids=list(ent.get("referenced_doc_ids") or []),
+                        retrieval_channel="vector",
+                    )
                 )
+
+        # 路 2：SQLite 本地免费 BM25 关键词检索
+        if mode in ("hybrid", "bm25") and isinstance(self.docstore, SQLiteDocStore):
+            candidates = self.docstore.load_chunks(kb_id=kb_id, file_id=file_id, node_type=node_type)
+            bm25_raw = BM25Retriever().search(query=query, candidates=candidates, top_k=recall_k)
+            for cand, b_score in bm25_raw:
+                bm25_hits.append(
+                    RetrievalHit(
+                        chunk_id=cand["chunk_id"],
+                        doc_id=cand["doc_id"],
+                        kb_id=cand["kb_id"],
+                        file_id=cand["file_id"],
+                        parent_doc_id=cand["parent_doc_id"],
+                        node_type=cand["node_type"],
+                        chunk_index=cand["chunk_index"],
+                        score=b_score,
+                        breadcrumbs=cand["breadcrumbs"],
+                        content=cand["content"],
+                        referenced_doc_ids=cand["referenced_doc_ids"],
+                        retrieval_channel="bm25",
+                    )
+                )
+
+        # 合并与精排
+        if mode == "bm25":
+            hits = bm25_hits[: recall_k if reranker else top_k]
+        elif mode == "vector" or not bm25_hits:
+            hits = vector_hits[: recall_k if reranker else top_k]
+        else:
+            hits = rrf_fuse_ranked_lists(
+                vector_hits=vector_hits,
+                bm25_hits=bm25_hits,
+                top_k=recall_k if reranker else top_k,
             )
+
+        # 可选重排器（如开启硅基流动/百炼 Rerank）
+        if reranker is not None and hits:
+            hits = reranker.rerank(query=query, hits=hits, top_k=top_k)
+        else:
+            hits = hits[:top_k]
 
         # 2) 父子双向展开与上下文组装（核心！）
         assembled, trace = self._assemble_context(

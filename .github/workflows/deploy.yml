@@ -2,7 +2,7 @@ name: Deploy to Alibaba Cloud ECS
 
 on:
   push:
-    branches: [main, feat/v4]
+    branches: [main, feat/v4, feat/v6]
   workflow_dispatch:
 
 concurrency:

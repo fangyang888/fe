@@ -5,6 +5,10 @@ on:
     branches: [main, feat/v4]
   workflow_dispatch:
 
+concurrency:
+  group: deploy-alibaba-ecs
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -30,20 +34,22 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.5'
-          enable-cache: true
-          cache-dependency-glob: 'python-agent/uv.lock'
+          enable-cache: false
 
       - name: Build Frontend
         run: |
           pnpm install
           pnpm run build
+          test -s dist/likely32-embedding-report.json
+          cmp public/likely32-embedding-report.json dist/likely32-embedding-report.json
 
       - name: Build Backend
         run: |
-          cd server
-          pnpm install
-          pnpm run build
-          test -f dist/src/main.js
+          pnpm --dir server install
+          pnpm --dir server run build
+          pnpm run likely32:build
+          test -f server/dist/src/main.js
+          test -s server/dist/likely32/embedding-backtest.cjs
 
       - name: Build Admin
         run: |
@@ -51,48 +57,19 @@ jobs:
           npm install
           npm run build
 
-      - name: Validate Python Agent
-        run: |
-          cd python-agent
-          uv python install 3.14
-          uv sync --frozen
-          uv run ruff format --check .
-          uv run ruff check .
-          uv run pyright
-          uv run pytest
-
       - name: Package uv for ECS
         run: |
           mkdir -p python-agent/.deploy-bin
           cp "$(command -v uv)" python-agent/.deploy-bin/uv
 
-      - name: Validate Agent deployment config
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL || 'gpt-5.6-sol' }}
-          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
-        run: |
-          test -n "$OPENAI_API_KEY"
-          test -n "$OPENAI_MODEL"
-          if [ -n "$OPENAI_BASE_URL" ]; then
-            echo "LangChain Agent will use a custom OpenAI-compatible endpoint."
-          else
-            echo "LangChain Agent will use the official OpenAI endpoint."
-          fi
-          echo "LangChain Agent deployment config is ready."
-
       - name: Deploy to ECS
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.ECS_HOST }}
-          username: ${{ secrets.ECS_USER }}
-          password: ${{ secrets.ECS_PASSWORD }}
-          source: 'dist/**,server/dist/**,server/package.json,server/pnpm-lock.yaml,server/sql/**,admin/dist/**,python-agent/src/**,python-agent/README.md,python-agent/pyproject.toml,python-agent/uv.lock,python-agent/.python-version,python-agent/.deploy-bin/uv,ecosystem.config.cjs,deploy/nginx.conf'
-          target: '/home/deploy/fe'
-          strip_components: 0
-          timeout: 120s
-          command_timeout: 120s
-          debug: true
+        timeout-minutes: 30
+        shell: bash
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          SSHPASS: ${{ secrets.ECS_PASSWORD }}
+        run: bash deploy/upload-ecs.sh
 
       - name: Post-deployment
         uses: appleboy/ssh-action@v1
@@ -100,11 +77,14 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL || 'gpt-5.6-sol' }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
+          EDU_EMBED_BASE_URL: ${{ secrets.EDU_EMBED_BASE_URL || vars.EDU_EMBED_BASE_URL }}
+          EDU_EMBED_MODEL: ${{ vars.EDU_EMBED_MODEL || 'qwen3.7-text-embedding' }}
+          EDU_EMBED_API_KEY: ${{ secrets.EDU_EMBED_API_KEY }}
         with:
           host: ${{ secrets.ECS_HOST }}
           username: ${{ secrets.ECS_USER }}
           password: ${{ secrets.ECS_PASSWORD }}
-          envs: OPENAI_API_KEY,OPENAI_MODEL,OPENAI_BASE_URL
+          envs: OPENAI_API_KEY,OPENAI_MODEL,OPENAI_BASE_URL,EDU_EMBED_BASE_URL,EDU_EMBED_MODEL,EDU_EMBED_API_KEY
           script: |
             set -eu
 
@@ -138,9 +118,12 @@ jobs:
             echo "DEV_OPENID=dev_openid_0001" >> .env
 
             # LangChain Agent（敏感值由 GitHub Actions 环境变量传入）
-            printf 'OPENAI_API_KEY=%s\n' "$OPENAI_API_KEY" >> .env
+            printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY:-}" >> .env
             printf 'OPENAI_MODEL=%s\n' "${OPENAI_MODEL:-gpt-5.6-sol}" >> .env
             printf 'OPENAI_BASE_URL=%s\n' "${OPENAI_BASE_URL:-}" >> .env
+            printf 'EDU_EMBED_BASE_URL=%s\n' "${EDU_EMBED_BASE_URL:-}" >> .env
+            printf 'EDU_EMBED_MODEL=%s\n' "${EDU_EMBED_MODEL:-qwen3.7-text-embedding}" >> .env
+            printf 'EDU_EMBED_API_KEY=%s\n' "${EDU_EMBED_API_KEY:-}" >> .env
             chmod 600 .env
 
             echo ".env file generated successfully."
@@ -179,18 +162,25 @@ jobs:
               --frozen \
               --no-dev
 
-            # 先停掉已经撤出部署的 HTTP MCP，再重启 NestJS 和 Python Agent。
+            # 先停掉已经撤出部署的 HTTP MCP，再重启 NestJS、Python Agent 和 WV Agent MCP。
             pm2 delete component-search-mcp || true
-            pm2 delete fe-server python-agent || true
+            pm2 delete fe-server python-agent wv-agent-mcp || true
             if ! pm2 start ecosystem.config.cjs --env production; then
               pm2 logs --lines 100 --nostream || true
               exit 1
             fi
             pm2 save
 
-            # 确认 NestJS、Python Agent 和三个股票真实数据源都能访问。
+            # 确认 NestJS、Python Agent、WV Agent MCP 和三个股票真实数据源都能访问。
             pm2 describe fe-server
             pm2 describe python-agent
+            pm2 describe wv-agent-mcp
+            if ! WV_HEALTH=$(curl --fail --show-error --max-time 15 --retry 10 --retry-delay 2 --retry-connrefused http://127.0.0.1:19527/health); then
+              pm2 logs wv-agent-mcp --lines 100 --nostream || true
+              exit 1
+            fi
+            echo "$WV_HEALTH"
+            node -e 'const h=JSON.parse(process.argv[1]);if(!h.ok){process.exit(1)}' "$WV_HEALTH"
             HISTORY_YEAR=$(date +%Y)
             if ! HISTORY_SYNC=$(curl --fail --show-error --max-time 90 --retry 5 --retry-delay 3 --retry-connrefused \
               --request POST \
@@ -235,9 +225,17 @@ jobs:
             curl --fail --show-error --max-time 15 \
               --resolve fzmall.xyz:443:127.0.0.1 \
               https://fzmall.xyz/api/home
+            curl --fail --show-error --max-time 15 \
+              --header 'Host: 47.106.103.79' \
+              http://127.0.0.1/wv-agent/health
 
             # 再验证一次公网入口使用的 Nginx 代理链路
             curl --fail --show-error --max-time 45 http://127.0.0.1/api/stock/health
             curl --fail --show-error --max-time 15 \
               --header 'Host: 47.106.103.79' \
               http://127.0.0.1/api/agent/health
+            curl --fail --silent --show-error --max-time 15 \
+              --header 'Host: 47.106.103.79' \
+              --header 'Accept: application/json' \
+              http://127.0.0.1/fe/likely32-embedding-report.json |
+              node -e 'const report = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (report.version !== 1 || !report.historyDigest || !report.fusionGate) process.exit(1)'

@@ -2,7 +2,7 @@
 
 > ## 一键发布（GitHub Actions）
 >
-> push 到 `main` / `feat/v4` 会自动：构建前端 + NestJS 后端 + **Python Agent** + **admin 后台** → scp 上传 → 生成 `.env` → **初始化商城数据库表** → 创建管理员账号 → 重启 PM2 + reload Nginx。
+> push 到 `main` / `feat/v4` 会自动构建前端、NestJS 后端和管理后台，增量上传发布文件，然后生成 `.env`、初始化商城数据库表、创建管理员账号、重启 PM2 服务并重载 Nginx。ECS 未安装 `rsync` 时，工作流会通过 SSH 比较文件校验和，仅上传有变化的文件。同一发布包传输中断后可以续传。
 >
 > **需要在 GitHub 仓库 Settings → Secrets 配置:**
 >
@@ -14,7 +14,7 @@
 > | `JWT_SECRET` | **必填**,后台/小程序登录签名密钥,换成随机长字符串 |
 > | `WX_APPID` / `WX_SECRET` | 小程序真实登录(没有可留空,走 dev 兜底) |
 > | `ADMIN_USER` / `ADMIN_PASSWORD` | 后台管理员账号密码,部署时自动创建/更新 |
-> | `OPENAI_API_KEY` | **必填**，LangChain Agent 使用的模型 API Key |
+> | `OPENAI_API_KEY` | LangChain Agent 调用模型时需要 |
 >
 > `OPENAI_MODEL` 和 `OPENAI_BASE_URL` 可以像下表放在 Variables，也可以放在 Secrets。部署工作流会优先读取 Secrets，再回退到 Variables：
 >
@@ -30,6 +30,16 @@
 > Python Agent 当前只上线健康检查。`/api/agent/chat`、`/api/agent/intent` 和 `/api/agent/chat/stream` 仍由 NestJS 提供，等 Python 迁移和契约测试完成后再灰度切流。
 >
 > 注:数据库建表用 `server/sql/init-tables.sql`(幂等),首批演示数据可登录服务器手动跑 `seed-test-data.sql`。
+
+## 32 码追踪页的 Qwen 报告
+
+访问 `/fe/kill/likely32-vector-tracker`。线上报告地址是 `/fe/likely32-embedding-report.json`，优先读取服务器生成的报告，初次发布时可读取包内快照。
+
+首次启用时，在 GitHub 仓库的 Actions Secrets 配置 `EDU_EMBED_API_KEY`，在 Variables 配置 `EDU_EMBED_BASE_URL`（也支持放在 Secrets）。`EDU_EMBED_MODEL` 可选，默认 `qwen3.7-text-embedding`。部署会把这些配置传入 ECS 上的服务端 `.env`。
+
+部署后，在线上历史管理页点「同步最后一期」或「同步全年」即可触发后台生成。同步成功后可以直接离开该页，追踪页打开时会定时读取报告。更新失败时可重新同步重试。服务器在 `/home/deploy/fe/data/likely32-embedding/` 保留报告、向量缓存和留档，常规部署会继续使用这批数据。
+
+如需沿用本地已有的向量和留档，可在首次启用前将 `experiments/likely32-vector/.cache/` 的内容迁到该数据目录的 `cache/`，将 `data/likely32-fusion-journal/` 的内容迁到 `journal/`。首次从空缓存生成需要对历史数据做向量化。
 
 
 ## 1. 购买 ECS

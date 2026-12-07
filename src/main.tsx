@@ -117,6 +117,7 @@ import AdaptiveAnchorSuite from './AdaptiveAnchorSuite.jsx';
 import PeakShapeObservation from './PeakShapeObservation';
 import ThreePathObservation from './ThreePathObservation';
 import AdaptiveZodiacObservation from './AdaptiveZodiacObservation';
+import ColorParityObservation from './ColorParityObservation';
 import Likely32Lab from './Likely32Lab';
 import Likely32VectorTracker from './Likely32VectorTracker';
 import OnlineRiskRanking from './OnlineRiskRanking.jsx';
@@ -433,6 +434,12 @@ const routes = [
     element: <AdaptiveZodiacObservation />,
   },
   {
+    path: '/kill/color-parity-observation',
+    label: '第7码波色单双排除',
+    section: '杀码',
+    element: <ColorParityObservation />,
+  },
+  {
     path: '/kill/online-risk-ranking',
     label: '动态号码排序',
     section: '杀码',
@@ -507,6 +514,14 @@ const routes = [
   { path: '/history', label: '历史数据管理', section: '管理', element: <HistoryManager /> },
 ];
 
+function hasAccess(search: string) {
+  return new URLSearchParams(search).get('name') === 'fy';
+}
+
+function BlankWhitePage() {
+  return <div style={{ position: 'fixed', inset: 0, backgroundColor: '#ffffff' }} />;
+}
+
 function MenuIcon() {
   return (
     <span className="app-menu-icon" aria-hidden="true">
@@ -520,16 +535,21 @@ function MenuIcon() {
 function AppShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const location = useLocation();
+  const allowed = hasAccess(location.search);
   const sections = [...new Set(routes.map((route) => route.section))];
 
   useEffect(() => {
     setOpen(false);
-  }, [location.pathname]);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
-    document.body.classList.toggle('app-drawer-open', open);
+    document.body.classList.toggle('app-drawer-open', open && allowed);
     return () => document.body.classList.remove('app-drawer-open');
-  }, [open]);
+  }, [open, allowed]);
+
+  if (!allowed) {
+    return <BlankWhitePage />;
+  }
 
   return (
     <>
@@ -575,7 +595,7 @@ function AppShell({ children }: { children: ReactNode }) {
                 .map((route) => (
                   <NavLink
                     key={route.path}
-                    to={route.path}
+                    to={{ pathname: route.path, search: '?name=fy' }}
                     end={route.path === '/'}
                     className={({ isActive }) => `app-drawer-link ${isActive ? 'is-active' : ''}`}
                   >

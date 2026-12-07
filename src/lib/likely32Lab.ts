@@ -2,17 +2,18 @@ import {learnVectorSwaps, rememberVectorSwaps} from './likely32VectorLearning';
 import type {VectorLearningDetails, VectorLearningRecord} from './likely32VectorLearning';
 import {rolling100Prediction} from './likely32Rolling100';
 import type {Rolling100Details} from './likely32Rolling100';
-import {createVectorState, vectorPrediction, updateVectorState} from './likely32Vector';
+import {createVectorState, mid20NoSpecPrediction, vectorPrediction, updateVectorState} from './likely32Vector';
 import type {VectorDetails} from './likely32Vector';
 // An isolated snapshot of the original ranking. Do not import this into the legacy service.
 export const LAB_VERSION = 'likely32-lab-v2';
 export const BASELINE = 32 / 49;
-export const MODELS = ['vectorLearn', 'rolling100', 'vector', 'vectorGuard', 'adaptive', 'original', 'smooth', 'learned', 'balanced'] as const;
+export const MODELS = ['vectorLearn', 'rolling100', 'vector', 'mid20NoSpec', 'vectorGuard', 'adaptive', 'original', 'smooth', 'learned', 'balanced'] as const;
 export type Model = typeof MODELS[number];
 export const MODEL_INFO: Record<Model, {name: string; description: string}> = {
   vectorLearn: {name: '向量历史学习', description: '保留向量近邻，每期用前100期学习四个替换位置的救回与损失，只启用历史证据达标的替换。'},
   rolling100: {name: '前100期滚动学习', description: '只用当前开奖前100期，构造状态并匹配20个近邻。固定学习规则，每次新开奖自动滚动，直接选32码。'},
   vector: {name: '向量间隔近邻', description: '343维号码状态，匹配40个有时间间隔的近邻；每期最多替换4码。历史探索方案，等待后续验证。'},
+  mid20NoSpec: {name: '中频特码去重', description: '按前20期出现次数离均值距离加0.5倍特码次数排序，边界依次用向量近邻和当前遗漏破平。'},
   vectorGuard: {name: '向量收益门槛', description: '跟踪向量换码相对原规则的收益；只有过去的净收益超过门槛，下一期才启用换码。'},
   adaptive: {name: '动态阶段适应', description: '每期开奖后更新三类状态的表现，校正候选数量，只替换估计更有优势的号码，每期最多4个。'},
   original: {name: '原规则对照', description: '复现原页面32码排序，作为固定对照。'},
@@ -74,7 +75,7 @@ export function parseLabHistory(input: unknown): Draw[] {
 const groupFor = (miss: number) => miss <= 1 ? 0 : miss <= 5 ? 1 : 2;
 const bucketFor = (miss: number) => miss <= 5 ? miss : miss <= 10 ? 6 : 7;
 
-function features(history: Draw[]): Features[] {
+export function features(history: Draw[]): Features[] {
   const hist = history.map(r => r.numbers);
   const lastRow = new Set(hist.at(-1) ?? []);
   return Array.from({length: 49}, (_, index) => {
@@ -154,7 +155,7 @@ export function updateAdaptiveState(state: AdaptiveState, items: Features[], ori
   state.recentHits[category(actual)]++; state.longHits[category(actual)]++; state.samples++;
 }
 
-function predictions(items: Features[], config: Config, exposures: number[], successes: number[], adaptiveState: AdaptiveState, vector: ReturnType<typeof vectorPrediction>, rolling100: ReturnType<typeof rolling100Prediction>, vectorHistory: VectorLearningRecord[]) {
+function predictions(past: Draw[], items: Features[], config: Config, exposures: number[], successes: number[], adaptiveState: AdaptiveState, vector: ReturnType<typeof vectorPrediction>, rolling100: ReturnType<typeof rolling100Prediction>, vectorHistory: VectorLearningRecord[]) {
   const original = [...items].sort((a, b) => b.score - a.score || a.n - b.n);
   const smoothScore = (x: Features) => x.score + config.smoothWeight * (Math.min(3, x.ratio) - x.overdue);
   const learnedScore = (x: Features) => (successes[x.bucket] + config.prior / 49) / (exposures[x.bucket] + config.prior);
@@ -168,7 +169,9 @@ function predictions(items: Features[], config: Config, exposures: number[], suc
   const picks: Record<Model, number[]> = {
     vectorLearn: vectorLearning.picks,
     rolling100: rolling100.picks,
-    vector: vector.picks, vectorGuard: vector.guardedPicks,
+    vector: vector.picks,
+    mid20NoSpec: mid20NoSpecPrediction(past, items, vector.scores, vector.ready),
+    vectorGuard: vector.guardedPicks,
     adaptive: adaptive.picks,
     original: original.slice(0, 32).map(x => x.n),
     smooth: [...items].sort((a, b) => smoothScore(b) - smoothScore(a) || a.n - b.n).slice(0, 32).map(x => x.n),
@@ -176,6 +179,15 @@ function predictions(items: Features[], config: Config, exposures: number[], suc
     balanced: pools.flatMap((p, i) => p.slice(0, quota[i]).map(x => x.n)),
   };
   return {picks, vectorLearning: vectorLearning.details, rolling100: rolling100.details, vector: vector.details, adaptive: adaptive.adaptive, pools: pools.map(p => p.length), selectedGroups: Object.fromEntries(MODELS.map(m => [m, GROUPS.map((_, g) => items.filter(x => x.group === g && picks[m].includes(x.n)).length)])) as Record<Model, number[]>};
+}
+
+export function labHistoryDigest(history: Draw[]) {
+  // Diagnostic digest only: local snapshots are not a tamper-proof server ledger.
+  let digest = 14695981039346656037n;
+  for (const char of history.map(r => `${r.year}:${r.No}:${r.numbers.join(',')}`).join('|')) {
+    digest = BigInt.asUintN(64, (digest ^ BigInt(char.charCodeAt(0))) * 1099511628211n);
+  }
+  return digest.toString(16);
 }
 
 export function buildLikely32Lab(input: unknown, config: Config = DEFAULT_CONFIG) {
@@ -190,7 +202,7 @@ export function buildLikely32Lab(input: unknown, config: Config = DEFAULT_CONFIG
     const past = history.slice(0, t), items = features(past);
     const vector = vectorPrediction(past, items, [...items].sort((a, b) => b.score - a.score || a.n - b.n).map(x => x.n), vectorState);
     // Predict first, then reveal the outcome and update the training window.
-    const result = predictions(items, config, exposures, successes, adaptiveState, vector, rolling100Prediction(past), vectorHistory);
+    const result = predictions(past, items, config, exposures, successes, adaptiveState, vector, rolling100Prediction(past), vectorHistory);
     const actual = history[t], special = actual.numbers[6], item = items[special - 1];
     const order = [...items].sort((a, b) => b.score - a.score || a.n - b.n);
     rows.push({year: actual.year, No: actual.No, special, miss: item.miss, group: item.group,
@@ -210,15 +222,10 @@ export function buildLikely32Lab(input: unknown, config: Config = DEFAULT_CONFIG
       successes[oldest.bucket]--;
     }
   }
-  // Diagnostic digest only: local snapshots are not a tamper-proof server ledger.
-  let digest = 14695981039346656037n;
-  for (const char of history.map(r => `${r.year}:${r.No}:${r.numbers.join(',')}`).join('|')) {
-    digest = BigInt.asUintN(64, (digest ^ BigInt(char.charCodeAt(0))) * 1099511628211n);
-  }
   const currentItems = features(history);
   const currentVector = vectorPrediction(history, currentItems, [...currentItems].sort((a, b) => b.score - a.score || a.n - b.n).map(x => x.n), vectorState);
-  return {version: LAB_VERSION, config, historyDigest: digest.toString(16), historyCount: history.length, latest: history[history.length - 1], rows,
-    current: predictions(currentItems, config, exposures, successes, adaptiveState, currentVector, rolling100Prediction(history), vectorHistory), learnedSamples: training.length};
+  return {version: LAB_VERSION, config, historyDigest: labHistoryDigest(history), historyCount: history.length, latest: history[history.length - 1], rows,
+    current: predictions(history, currentItems, config, exposures, successes, adaptiveState, currentVector, rolling100Prediction(history), vectorHistory), learnedSamples: training.length};
 }
 export type LabResult = ReturnType<typeof buildLikely32Lab>;
 

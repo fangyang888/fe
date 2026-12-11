@@ -26,6 +26,19 @@ from pydantic import BaseModel, Field
 
 from langgraph_py.doc_chunking import KnowledgeBaseManager
 
+from .english_knowledge_map import (
+    ENGLISH_CONCEPTS_KB_ID,
+    ENGLISH_TEXTBOOK_KB_ID,
+    PrimaryEnglishKnowledgeMap,
+    get_default_english_knowledge_map,
+)
+from .english_verifier import (
+    detect_common_english_grammar_pitfalls,
+    extract_word_tokens,
+    normalize_quotes_and_spaces,
+    verify_english_sentence,
+    verify_english_spelling,
+)
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map, normalize_grade_semester
 from .llm import BaseK12LLM, ModelTier
 from .math_verifier import normalize_unit, units_equivalent, verify_choice_answer, verify_math_answer
@@ -114,6 +127,34 @@ _GRADE_CN = {1: "一年级", 2: "二年级", 3: "三年级", 4: "四年级", 5: 
 _FORMULA_HINT_RE = re.compile(r"\d+\s*[+\-×÷*/]\s*\d+")
 
 
+_MISTAKE_LABEL_CN_EN_SUBJECT: dict[str, str] = {
+    K12MistakeType.CONCEPT_GAP.value: "词汇/语法规则掌握不牢",
+    K12MistakeType.PREREQUISITE_WEAK.value: "前置拼读/基础薄弱",
+    K12MistakeType.CARELESS_CALCULATION.value: "近形拼写笔误/漏字母",
+    K12MistakeType.MISREAD_CONDITION.value: "听漏关键词/审题偏差",
+    K12MistakeType.STRATEGY_STUCK.value: "思路卡壳/未作答",
+    K12MistakeType.FORMAT_INCOMPLETE.value: "书写规范扣分（大小写/标点）",
+}
+
+
+def build_default_english_writing_rubric(question: ExamQuestion) -> list[RubricStep]:
+    """小学英语阅读理解简答/看图写话/小作文 4 步采分 Rubric（E1~E4）。"""
+    if question.rubric_steps:
+        return list(question.rubric_steps)
+
+    total = question.max_score
+    e1 = round(total * 0.4, 2)
+    e2 = round(total * 0.25, 2)
+    e3 = round(total * 0.25, 2)
+    e4 = round(max(0.01, total - e1 - e2 - e3), 2)
+    return [
+        RubricStep(step_id="E1_CONTENT", description="切题与关键信息完整", max_score=e1, rule_hint="准确回应题目问题、关键信息完整得满分"),
+        RubricStep(step_id="E2_VOCAB", description="词汇选用与拼写准确", max_score=e2, rule_hint="核心词拼写准确得满分，个别小拼写笔误给部分分"),
+        RubricStep(step_id="E3_GRAMMAR", description="句型语序与基础语法正确", max_score=e3, rule_hint="主谓搭配、冠词、单复数或时态正确得满分"),
+        RubricStep(step_id="E4_FORMAT", description="大小写与句尾标点规范", max_score=e4, rule_hint="句首及专有名词大写、句尾有正确标点得满分"),
+    ]
+
+
 def build_default_word_problem_rubric(question: ExamQuestion) -> list[RubricStep]:
     """若应用题未显式配置分步采分标准，自动生成 K12 经典 4 步采分 Rubric（P1~P4）。"""
     if question.rubric_steps:
@@ -144,6 +185,7 @@ class K12PaperGrader:
         llm: BaseK12LLM | None = None,
         store: K12StudyStore | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
+        english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
         use_vector_kb: bool = False,
         search_mode: str = "hybrid",
     ) -> None:
@@ -164,8 +206,33 @@ class K12PaperGrader:
         self.llm = llm
         self.store = store
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
+        self.english_knowledge_map = english_knowledge_map or get_default_english_knowledge_map()
         self.use_vector_kb = use_vector_kb
         self.search_mode = search_mode
+
+    @staticmethod
+    def _is_english_context(question: ExamQuestion | None = None, subject: str = "数学") -> bool:
+        subj = (subject or "").strip().lower()
+        if "英语" in subj or "english" in subj:
+            return True
+        if question is not None:
+            if question.question_type in (
+                K12QuestionType.LISTENING_CHOICE,
+                K12QuestionType.DICTATION,
+                K12QuestionType.SENTENCE_ORDER,
+            ):
+                return True
+            if any(k.startswith("en_") for k in question.knowledge_keys):
+                return True
+        return False
+
+    def _get_topic_title(self, key: str, *, is_english: bool = False) -> str:
+        if is_english or key.startswith("en_"):
+            t = self.english_knowledge_map.get_topic(key)
+            if t:
+                return t.title
+        t = self.knowledge_map.get_topic(key)
+        return t.title if t else key
 
     # ------------------------------------------------------------------
     # 1. 双库证据检索（优先 KnowledgeBaseManager 单实例，自动兼容离线 SQLite 直查）
@@ -175,11 +242,17 @@ class K12PaperGrader:
         question: ExamQuestion,
         grade: str,
         *,
+        subject: str = "数学",
         top_k: int = 3,
     ) -> EvidenceBundle:
+        is_en = self._is_english_context(question, subject)
+        active_km = self.english_knowledge_map if is_en else self.knowledge_map
+        concepts_kb = ENGLISH_CONCEPTS_KB_ID if is_en else CONCEPTS_KB_ID
+        textbook_kb = ENGLISH_TEXTBOOK_KB_ID if is_en else TEXTBOOK_KB_ID
+
         query_parts = [question.prompt]
         for k in question.knowledge_keys:
-            topic = self.knowledge_map.get_topic(k)
+            topic = active_km.get_topic(k)
             query_parts.append(topic.title if topic else k)
         query = " ".join(p for p in query_parts if p).strip()
 
@@ -193,7 +266,7 @@ class K12PaperGrader:
                 with lock:
                     res = mgr.search(
                         kb_id=None,
-                        kb_ids=[CONCEPTS_KB_ID, TEXTBOOK_KB_ID],
+                        kb_ids=[concepts_kb, textbook_kb],
                         query=query,
                         top_k=top_k,
                         search_mode=self.search_mode,
@@ -220,18 +293,29 @@ class K12PaperGrader:
                 pass
 
         # 路径 B：零 API 费用、零 Milvus 锁的 `kb_meta.db` 只读直查
-        return self._lookup_offline_meta_evidence(question=question, grade=grade, top_k=top_k)
+        return self._lookup_offline_meta_evidence(
+            question=question,
+            grade=grade,
+            subject=subject,
+            top_k=top_k,
+        )
 
     def _lookup_offline_meta_evidence(
         self,
         question: ExamQuestion,
         grade: str,
         *,
+        subject: str = "数学",
         top_k: int = 3,
     ) -> EvidenceBundle:
         meta_db = self.kb_dir / "kb_meta.db"
         if not meta_db.exists():
             return EvidenceBundle()
+
+        is_en = self._is_english_context(question, subject)
+        active_km = self.english_knowledge_map if is_en else self.knowledge_map
+        concepts_kb = ENGLISH_CONCEPTS_KB_ID if is_en else CONCEPTS_KB_ID
+        textbook_kb = ENGLISH_TEXTBOOK_KB_ID if is_en else TEXTBOOK_KB_ID
 
         doc_ids: list[str] = []
         paths: list[str] = []
@@ -262,7 +346,7 @@ class K12PaperGrader:
                     if body:
                         snippets.append(f"【{path}】\n{body[:400]}")
 
-            # 2) 按 knowledge_keys 精准命中概念卡库（k12_primary_math_concepts）
+            # 2) 按 knowledge_keys 精准命中概念卡库
             for k in question.knowledge_keys:
                 f_row = cur.execute(
                     """
@@ -270,7 +354,7 @@ class K12PaperGrader:
                     WHERE kb_id = ? AND file_name LIKE ?
                     LIMIT 1
                     """,
-                    (CONCEPTS_KB_ID, f"{k}%"),
+                    (concepts_kb, f"{k}%"),
                 ).fetchone()
                 if f_row:
                     c_rows = cur.execute(
@@ -291,14 +375,14 @@ class K12PaperGrader:
                             paths.append(path)
                         snippets.append(f"【概念卡：{path}】\n{(cr['content'] or '')[:450]}")
 
-            # 3) 按年级 + 知识点关键词匹配人教版课本库（k12_primary_math_renjiao）
+            # 3) 按年级 + 知识点关键词匹配教材库
             search_terms: list[str] = []
             for k in question.knowledge_keys:
-                meta = self.knowledge_map.get_topic(k)
+                meta = active_km.get_topic(k)
                 if meta:
                     search_terms.extend(meta.keywords[:4])
                 else:
-                    clean_k = re.sub(r"^\d+_", "", k)
+                    clean_k = re.sub(r"^(?:en_)?\d+_", "", k)
                     if clean_k:
                         search_terms.append(clean_k)
 
@@ -308,7 +392,7 @@ class K12PaperGrader:
                     SELECT file_id FROM kb_files
                     WHERE kb_id = ? AND file_name LIKE ?
                     """,
-                    (TEXTBOOK_KB_ID, f"%{grade_cn}%"),
+                    (textbook_kb, f"%{grade_cn}%"),
                 ).fetchall()
                 tb_file_ids = [r["file_id"] for r in tb_files]
                 for term in search_terms:
@@ -323,7 +407,7 @@ class K12PaperGrader:
                               AND (breadcrumbs_json LIKE ? OR content LIKE ?)
                             LIMIT 2
                             """,
-                            [TEXTBOOK_KB_ID, *tb_file_ids, f"%{term}%", f"%{term}%"],
+                            [textbook_kb, *tb_file_ids, f"%{term}%", f"%{term}%"],
                         ).fetchall()
                     else:
                         rows = cur.execute(
@@ -332,7 +416,7 @@ class K12PaperGrader:
                             WHERE kb_id = ? AND (breadcrumbs_json LIKE ? OR content LIKE ?)
                             LIMIT 2
                             """,
-                            (TEXTBOOK_KB_ID, f"%{term}%", f"%{term}%"),
+                            (textbook_kb, f"%{term}%", f"%{term}%"),
                         ).fetchall()
                     for r in rows:
                         bc = json.loads(r["breadcrumbs_json"] or "[]")
@@ -353,7 +437,7 @@ class K12PaperGrader:
         )
 
     # ------------------------------------------------------------------
-    # 2. 单题判分分流（确定性验算 vs 4 步 Rubric 混合判分）
+    # 2. 单题判分分流（数学/英语确定性验算 vs 4 步 Rubric 混合判分）
     # ------------------------------------------------------------------
     def grade_question(
         self,
@@ -361,25 +445,94 @@ class K12PaperGrader:
         student_answer: str,
         *,
         grade: str = "小学三年级",
+        subject: str = "数学",
     ) -> QuestionGradingResult:
-        """批改单道题目：客观/计算走确定性验算，应用/主观走双库查证 + 4 步采分 Rubric + Python 钳制汇总。"""
+        """批改单道题目：按学科与题型分流至确定性验算或双库查证 + 4 步采分 Rubric + Python 钳制汇总。"""
         ans = (student_answer or "").strip()
+        is_en = self._is_english_context(question, subject)
+
+        if is_en:
+            if question.question_type in (K12QuestionType.CHOICE, K12QuestionType.LISTENING_CHOICE):
+                return self._grade_choice(question, ans, grade=grade, subject="英语")
+            if question.question_type in (K12QuestionType.DICTATION, K12QuestionType.FILL_BLANK):
+                return self._grade_english_spelling(question, ans, grade=grade)
+            if question.question_type == K12QuestionType.SENTENCE_ORDER:
+                return self._grade_english_sentence(question, ans, grade=grade)
+            return self._grade_english_rubric_question(question, ans, grade=grade)
 
         if question.question_type == K12QuestionType.CHOICE:
-            return self._grade_choice(question, ans, grade=grade)
+            return self._grade_choice(question, ans, grade=grade, subject=subject)
 
         if question.question_type in (K12QuestionType.CALCULATION, K12QuestionType.FILL_BLANK):
             return self._grade_deterministic_math(question, ans, grade=grade)
 
         return self._grade_rubric_question(question, ans, grade=grade)
 
-    def _grade_choice(self, question: ExamQuestion, ans: str, *, grade: str) -> QuestionGradingResult:
+    def _grade_choice(
+        self,
+        question: ExamQuestion,
+        ans: str,
+        *,
+        grade: str,
+        subject: str = "数学",
+    ) -> QuestionGradingResult:
         outcome = verify_choice_answer(
             student_answer=ans,
             expected_answer=question.exact_answer or "",
             max_score=question.max_score,
         )
-        evidence = EvidenceBundle() if outcome.is_full_score else self._retrieve_evidence(question, grade)
+        evidence = EvidenceBundle() if outcome.is_full_score else self._retrieve_evidence(
+            question, grade, subject=subject
+        )
+        feedback = outcome.feedback
+        rewrite = "" if outcome.is_full_score else (question.reference_solution or f"正确答案：{question.exact_answer}")
+        if not outcome.is_full_score and question.audio_script:
+            feedback = f"{feedback} 建议点击 0.75x 慢速再听一遍录音，抓住关键英文词哦！"
+            transcript_note = f"🎧 听力原文：{question.audio_script}"
+            rewrite = f"{transcript_note}\n{rewrite}" if rewrite else transcript_note
+
+        return QuestionGradingResult(
+            question_id=question.question_id,
+            seq_no=question.seq_no,
+            question_type=question.question_type,
+            prompt=question.prompt,
+            student_answer=ans,
+            awarded_score=outcome.awarded_score,
+            max_score=question.max_score,
+            is_full_score=outcome.is_full_score,
+            grading_method="deterministic",
+            needs_human_review=False,
+            mistake_types=outcome.mistake_types,
+            knowledge_keys=list(question.knowledge_keys),
+            evidence_doc_ids=evidence.doc_ids,
+            evidence_paths=evidence.paths,
+            kid_friendly_feedback=feedback,
+            rewrite_demo=rewrite,
+        )
+
+    def _grade_english_spelling(
+        self,
+        question: ExamQuestion,
+        ans: str,
+        *,
+        grade: str,
+    ) -> QuestionGradingResult:
+        outcome = verify_english_spelling(
+            student_answer=ans,
+            expected_answer=question.exact_answer or "",
+            max_score=question.max_score,
+            accepted_answers=question.accepted_answers,
+        )
+        evidence = EvidenceBundle() if outcome.is_full_score else self._retrieve_evidence(
+            question, grade, subject="英语"
+        )
+        rewrite = ""
+        if not outcome.is_full_score:
+            parts: list[str] = []
+            if question.audio_script:
+                parts.append(f"🎧 听写原文：{question.audio_script}")
+            parts.append(question.reference_solution or f"规范拼写：{question.exact_answer}")
+            rewrite = "\n".join(p for p in parts if p)
         return QuestionGradingResult(
             question_id=question.question_id,
             seq_no=question.seq_no,
@@ -396,7 +549,281 @@ class K12PaperGrader:
             evidence_doc_ids=evidence.doc_ids,
             evidence_paths=evidence.paths,
             kid_friendly_feedback=outcome.feedback,
-            rewrite_demo="" if outcome.is_full_score else (question.reference_solution or f"正确答案：{question.exact_answer}"),
+            rewrite_demo=rewrite,
+        )
+
+    def _grade_english_sentence(
+        self,
+        question: ExamQuestion,
+        ans: str,
+        *,
+        grade: str,
+    ) -> QuestionGradingResult:
+        outcome = verify_english_sentence(
+            student_answer=ans,
+            expected_answer=question.exact_answer or "",
+            max_score=question.max_score,
+            accepted_answers=question.accepted_answers,
+        )
+        evidence = EvidenceBundle() if outcome.is_full_score else self._retrieve_evidence(
+            question, grade, subject="英语"
+        )
+        rewrite = "" if outcome.is_full_score else (question.reference_solution or f"规范句型：{question.exact_answer}")
+        return QuestionGradingResult(
+            question_id=question.question_id,
+            seq_no=question.seq_no,
+            question_type=question.question_type,
+            prompt=question.prompt,
+            student_answer=ans,
+            awarded_score=outcome.awarded_score,
+            max_score=question.max_score,
+            is_full_score=outcome.is_full_score,
+            grading_method="deterministic",
+            needs_human_review=False,
+            mistake_types=outcome.mistake_types,
+            knowledge_keys=list(question.knowledge_keys),
+            evidence_doc_ids=evidence.doc_ids,
+            evidence_paths=evidence.paths,
+            kid_friendly_feedback=outcome.feedback,
+            rewrite_demo=rewrite,
+        )
+
+    def _grade_english_rubric_question(
+        self,
+        question: ExamQuestion,
+        ans: str,
+        *,
+        grade: str,
+    ) -> QuestionGradingResult:
+        """批改小学英语阅读简答 / 看图写话 / 小作文（4 步英语 Rubric + LLM 或离线确定性评分 + Python 钳制汇总）。"""
+        rubric_steps = build_default_english_writing_rubric(question)
+        evidence = self._retrieve_evidence(question, grade, subject="英语")
+
+        if not ans:
+            zero_steps = [
+                StepEvaluation(
+                    step_id=s.step_id,
+                    description=s.description,
+                    max_score=s.max_score,
+                    awarded_score=0.0,
+                    status="missing",
+                    student_quote="",
+                    comment="未作答",
+                )
+                for s in rubric_steps
+            ]
+            return QuestionGradingResult(
+                question_id=question.question_id,
+                seq_no=question.seq_no,
+                question_type=question.question_type,
+                prompt=question.prompt,
+                student_answer="",
+                awarded_score=0.0,
+                max_score=question.max_score,
+                is_full_score=False,
+                grading_method="deterministic",
+                needs_human_review=False,
+                step_evaluations=zero_steps,
+                mistake_types=[K12MistakeType.STRATEGY_STUCK],
+                knowledge_keys=list(question.knowledge_keys),
+                evidence_doc_ids=evidence.doc_ids,
+                evidence_paths=evidence.paths,
+                kid_friendly_feedback="这道英语读写题还没有作答哦！试着用本单元学过的核心句型写 1~2 句简单完整的英文吧。",
+                rewrite_demo=question.reference_solution or (f"参考范文：{question.exact_answer}" if question.exact_answer else ""),
+            )
+
+        # 若配有标准句型答案，先跑英语确定性句子锚点
+        sent_anchor = (
+            verify_english_sentence(
+                student_answer=ans,
+                expected_answer=question.exact_answer,
+                max_score=question.max_score,
+                accepted_answers=question.accepted_answers,
+            )
+            if question.exact_answer
+            else None
+        )
+
+        if self.llm is not None:
+            rubric_lines = "\n".join(
+                f"- {s.step_id}（满分 {s.max_score:g} 分）：{s.description} | 判定规则：{s.rule_hint}"
+                for s in rubric_steps
+            )
+            mistake_enum_vals = ", ".join(m.value for m in K12MistakeType)
+            pitfalls = detect_common_english_grammar_pitfalls(ans, question.exact_answer or "")
+            pitfall_block = f"\n【Python 确定性语法预检提示】\n- " + "\n- ".join(pitfalls) if pitfalls else ""
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"你是一位温和、专业、熟悉中国{grade}人教版 PEP 小学英语教学大纲的英语老师，按 4 步 Rubric 批改英语阅读简答/写话。\n"
+                        "严格要求：\n"
+                        "1. 逐个采分点（step_id）打分，并引用学生英文原话 `student_quote`；\n"
+                        "2. 鼓励合理等价表达（如缩写与完整形式等价）；\n"
+                        "3. 仅返回纯 JSON 对象，字段：`step_evaluations`、`mistake_types`"
+                        f"（从 [{mistake_enum_vals}] 中选择，满分时为空数组）、`kid_friendly_feedback`、`rewrite_demo`。"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"【题目】\n{question.prompt}\n\n"
+                        f"【参考答案/范文】\n{question.reference_solution or question.exact_answer or '无'}\n\n"
+                        f"【学生作答】\n{ans}\n\n"
+                        f"【分步采分标准】\n{rubric_lines}{pitfall_block}\n\n"
+                        f"【PEP 教材与英语概念卡依据】\n{evidence.context_text or '无'}"
+                    ),
+                },
+            ]
+            call_res = self.llm.complete_structured(
+                messages,
+                _LLMRubricGradingPayload,
+                tier=ModelTier.STRONG,
+                max_retries=2,
+                temperature=0.1,
+            )
+            if call_res.ok and call_res.parsed is not None:
+                return self._finalize_llm_rubric_result(
+                    question=question,
+                    student_answer=ans,
+                    rubric_steps=rubric_steps,
+                    payload=call_res.parsed,
+                    evidence=evidence,
+                    grading_method="hybrid_rubric" if sent_anchor is not None else "llm_rubric",
+                )
+            return self._grade_english_rubric_offline(
+                question=question,
+                student_answer=ans,
+                rubric_steps=rubric_steps,
+                evidence=evidence,
+                sent_anchor=sent_anchor,
+                needs_human_review=True,
+                fallback_reason=call_res.error,
+            )
+
+        return self._grade_english_rubric_offline(
+            question=question,
+            student_answer=ans,
+            rubric_steps=rubric_steps,
+            evidence=evidence,
+            sent_anchor=sent_anchor,
+            needs_human_review=sent_anchor is None,
+        )
+
+    def _grade_english_rubric_offline(
+        self,
+        *,
+        question: ExamQuestion,
+        student_answer: str,
+        rubric_steps: list[RubricStep],
+        evidence: EvidenceBundle,
+        sent_anchor: Any | None,
+        needs_human_review: bool,
+        fallback_reason: str = "",
+    ) -> QuestionGradingResult:
+        """离线 0 API 费用英语读写 Rubric 启发式判分。"""
+        norm = normalize_quotes_and_spaces(student_answer)
+        pitfalls = detect_common_english_grammar_pitfalls(norm, question.exact_answer or "")
+        s_toks = extract_word_tokens(norm)
+        ref_toks = extract_word_tokens(question.exact_answer or question.reference_solution or "")
+        overlap_ratio = (
+            len(set(s_toks) & set(ref_toks)) / max(1, len(set(ref_toks)))
+            if ref_toks
+            else (1.0 if len(s_toks) >= 3 else 0.5)
+        )
+        exact_ok = bool(sent_anchor and sent_anchor.is_full_score)
+        has_cap = bool(norm) and norm[0].isupper()
+        has_punct = bool(norm) and norm[-1] in ".?!"
+
+        mistakes: list[K12MistakeType] = []
+        step_evals: list[StepEvaluation] = []
+        for r_step in rubric_steps:
+            sid = r_step.step_id.upper()
+            if "CONTENT" in sid:
+                if exact_ok or overlap_ratio >= 0.7:
+                    sc, st, cmt = r_step.max_score, "full", "切题且核心信息表达完整"
+                elif overlap_ratio >= 0.35:
+                    sc, st, cmt = round(r_step.max_score * 0.6, 2), "partial", "答出部分关键信息，可补充更完整"
+                    mistakes.append(K12MistakeType.MISREAD_CONDITION)
+                else:
+                    sc, st, cmt = 0.0, "incorrect", "核心信息偏离题目要求"
+                    mistakes.append(K12MistakeType.CONCEPT_GAP)
+            elif "VOCAB" in sid:
+                if exact_ok or overlap_ratio >= 0.65:
+                    sc, st, cmt = r_step.max_score, "full", "核心英文词汇选用恰当"
+                elif len(s_toks) >= 2:
+                    sc, st, cmt = round(r_step.max_score * 0.6, 2), "partial", "使用了部分英文词汇，注意核心词拼写"
+                    mistakes.append(K12MistakeType.CARELESS_CALCULATION)
+                else:
+                    sc, st, cmt = 0.0, "incorrect", "有效英文词汇不足"
+                    mistakes.append(K12MistakeType.CONCEPT_GAP)
+            elif "GRAMMAR" in sid:
+                if exact_ok or (not pitfalls and len(s_toks) >= 2):
+                    sc, st, cmt = r_step.max_score, "full", "基础语法与语序通顺"
+                else:
+                    sc = round(r_step.max_score * (0.5 if len(pitfalls) == 1 else 0.0), 2)
+                    st = "partial" if sc > 0 else "incorrect"
+                    cmt = pitfalls[0] if pitfalls else "句型语法待订正"
+                    mistakes.append(K12MistakeType.CONCEPT_GAP)
+            elif "FORMAT" in sid:
+                if has_cap and has_punct:
+                    sc, st, cmt = r_step.max_score, "full", "首字母大写与句尾标点规范"
+                else:
+                    issues = []
+                    if not has_cap:
+                        issues.append("句首漏大写")
+                    if not has_punct:
+                        issues.append("句尾漏标点")
+                    sc, st, cmt = 0.0, "missing", "、".join(issues)
+                    mistakes.append(K12MistakeType.FORMAT_INCOMPLETE)
+            else:
+                sc = r_step.max_score if exact_ok else round(r_step.max_score * overlap_ratio, 2)
+                st = "full" if exact_ok else "partial"
+                cmt = "通过校验" if exact_ok else "待结合范文复核"
+
+            step_evals.append(
+                StepEvaluation(
+                    step_id=r_step.step_id,
+                    description=r_step.description,
+                    max_score=r_step.max_score,
+                    awarded_score=round(max(0.0, min(r_step.max_score, sc)), 2),
+                    status=st,
+                    student_quote=student_answer[:80],
+                    comment=cmt,
+                )
+            )
+
+        total_awarded = round(min(question.max_score, sum(s.awarded_score for s in step_evals)), 2)
+        is_full = abs(total_awarded - question.max_score) < 1e-6 and not needs_human_review
+        dedup_mistakes = list(dict.fromkeys(mistakes))
+        if is_full:
+            feedback = "英语表达切题自然，词汇、语法和大小写标点都很规范，太棒了！"
+        else:
+            missed = [s.comment for s in step_evals if s.awarded_score < s.max_score]
+            feedback = "；".join(missed) + "。"
+            if needs_human_review:
+                feedback += "（开放式英语读写题已标记人工复核，建议老师或家长结合范文再确认一次）"
+            if fallback_reason:
+                feedback = f"{feedback} [降级原因：{fallback_reason[:80]}]"
+
+        return QuestionGradingResult(
+            question_id=question.question_id,
+            seq_no=question.seq_no,
+            question_type=question.question_type,
+            prompt=question.prompt,
+            student_answer=student_answer,
+            awarded_score=question.max_score if is_full else total_awarded,
+            max_score=question.max_score,
+            is_full_score=is_full,
+            grading_method="hybrid_rubric",
+            needs_human_review=needs_human_review,
+            step_evaluations=step_evals,
+            mistake_types=[] if is_full else dedup_mistakes,
+            knowledge_keys=list(question.knowledge_keys),
+            evidence_doc_ids=[] if is_full else evidence.doc_ids,
+            evidence_paths=[] if is_full else evidence.paths,
+            kid_friendly_feedback=feedback,
+            rewrite_demo="" if is_full else (question.reference_solution or f"参考表达：{question.exact_answer or ''}"),
         )
 
     def _grade_deterministic_math(self, question: ExamQuestion, ans: str, *, grade: str) -> QuestionGradingResult:
@@ -806,7 +1233,7 @@ class K12PaperGrader:
         results: list[QuestionGradingResult] = []
         for q in sorted(paper.questions, key=lambda item: item.seq_no):
             ans = paper.student_answers.get(q.question_id, "")
-            results.append(self.grade_question(q, ans, grade=paper.grade))
+            results.append(self.grade_question(q, ans, grade=paper.grade, subject=paper.subject))
 
         # Python 精确汇总整卷总分与得分率
         total_score = round(sum(r.awarded_score for r in results), 2)
@@ -828,7 +1255,9 @@ class K12PaperGrader:
         weak_keys = [
             k for k, m_sc in topic_max.items() if m_sc > 0 and (topic_earned.get(k, 0.0) / m_sc) < 1.0 - 1e-6
         ]
-        weak_ranking = self.knowledge_map.topological_weakness_order(weak_keys)
+        is_en_paper = self._is_english_context(None, paper.subject) or any(k.startswith("en_") for k in weak_keys)
+        active_km = self.english_knowledge_map if is_en_paper else self.knowledge_map
+        weak_ranking = active_km.topological_weakness_order(weak_keys)
 
         full_count = sum(1 for r in results if r.is_full_score)
         non_full_count = len(results) - full_count
@@ -891,9 +1320,11 @@ class K12PaperGrader:
         else:
             praise = f"认真完成整套《{paper.title}》就已经很值得表扬！本次得分 {total_score:g}/{max_score:g} 分（{pct}%），我们已经精准找到了最容易提分的小关卡！"
 
+        is_en = self._is_english_context(None, paper.subject)
+        label_map = _MISTAKE_LABEL_CN_EN_SUBJECT if is_en else _MISTAKE_LABEL_CN
+
         if weak_ranking:
-            first_topic = self.knowledge_map.get_topic(weak_ranking[0])
-            first_name = first_topic.title if first_topic else weak_ranking[0]
+            first_name = self._get_topic_title(weak_ranking[0], is_english=is_en)
             student_action = f"接下来只要先集中攻克「{first_name}」这几个小错题，下次分数一定会明显往上跳！"
         else:
             student_action = "全部知识点都稳稳过关，可以挑战一下思维拓展题啦！"
@@ -905,16 +1336,16 @@ class K12PaperGrader:
         ]
         if mistake_dist:
             top_m = sorted(mistake_dist.items(), key=lambda x: x[1], reverse=True)
-            top_desc = "、".join(f"{_MISTAKE_LABEL_CN.get(k, k)}（{v}次）" for k, v in top_m[:3])
+            top_desc = "、".join(f"{label_map.get(k, k)}（{v}次）" for k, v in top_m[:3])
             parent_parts.append(f"主要失分类型集中在：{top_desc}。")
         if weak_ranking:
-            ordered_names = [
-                (self.knowledge_map.get_topic(k).title if self.knowledge_map.get_topic(k) else k)
-                for k in weak_ranking
-            ]
+            ordered_names = [self._get_topic_title(k, is_english=is_en) for k in weak_ranking]
             parent_parts.append(f"按前置知识依赖排序，建议补弱顺序为：**{' → '.join(ordered_names)}**。")
         if K12MistakeType.FORMAT_INCOMPLETE.value in mistake_dist:
-            parent_parts.append("家庭陪练建议：交卷前做 1 分钟“约分 + 单位 + 答句”三查清单，可立刻挽回规范失分。")
+            if is_en:
+                parent_parts.append("家庭陪练建议：交卷前做 1 分钟“句首大写 + 专有名词大写 + 句尾标点”三查清单，可立刻挽回规范失分。")
+            else:
+                parent_parts.append("家庭陪练建议：交卷前做 1 分钟“约分 + 单位 + 答句”三查清单，可立刻挽回规范失分。")
         if review_count > 0:
             parent_parts.append(f"注意：有 {review_count} 道主观/特殊题触发了 `needs_human_review`，请家长或老师抽查确认。")
 

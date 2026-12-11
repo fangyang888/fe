@@ -34,6 +34,14 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 import uvicorn
 
+from .english_knowledge_map import (
+    PRIMARY_ENGLISH_TOPICS,
+    PrimaryEnglishKnowledgeMap,
+    get_default_english_knowledge_map,
+)
+from .english_lesson_tutor import EnglishLessonTutor
+from .english_question_gen import EnglishQuestionGenMode, EnglishQuestionGenerator
+from .english_verifier import verify_english_sentence, verify_english_spelling
 from .expander import KnowledgeExpander
 from .knowledge_map import PRIMARY_MATH_TOPICS, PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .lesson_tutor import LessonTutor
@@ -42,9 +50,18 @@ from .math_verifier import verify_choice_answer, verify_math_answer
 from .mistake_coach import MistakeCoach
 from .paper_grader import CONCEPTS_KB_ID, DEFAULT_K12_KB_DIR, TEXTBOOK_KB_ID, K12PaperGrader
 from .plan_generator import StudyPlanGenerator, render_study_plan_md
-from .question_gen import QuestionGenMode, QuestionGenerator, render_student_paper_md
+from .question_gen import QuestionGenMode, QuestionGenerator, build_question_visual, render_student_paper_md
 from .schemas import ExamPaper, ExamQuestion, K12QuestionType, RubricStep
 from .store import DEFAULT_STUDY_DB_PATH, K12StudyStore
+from .tts import (
+    DEFAULT_AUDIO_CACHE_DIR,
+    DashScopeCosyVoiceTTS,
+    DialogueTurn,
+    K12TTSService,
+    build_default_tts,
+    mime_type_for_format,
+)
+from .vocab_trainer import VocabTrainer
 
 _UI_HTML_PATH = Path(__file__).with_name("web_ui.html")
 
@@ -148,6 +165,9 @@ def _build_grade3_demo_preset(student_id: str) -> tuple[ExamPaper, dict[str, str
             ),
         ],
     )
+    for q in paper.questions:
+        if not q.visual_diagram:
+            q.visual_diagram = build_question_visual(q)
     sample_answers = {
         "q1": "B",
         "q2": "4/16",
@@ -344,14 +364,18 @@ def create_k12_web_app(
     store: K12StudyStore | None = None,
     llm: BaseK12LLM | None = None,
     use_env_llm: bool = False,
+    tts: K12TTSService | None = None,
+    use_env_tts: bool = False,
+    audio_cache_dir: str | Path = DEFAULT_AUDIO_CACHE_DIR,
     host: str = "0.0.0.0",
     port: int = 8090,
 ) -> Starlette:
-    """构建 `k12_tutor` 局域网演示 Web 应用（Starlette ASGI）。"""
+    """构建 `k12_tutor` 局域网演示 Web 应用（Starlette ASGI，支持小学数学与 PEP 小学英语+语音）。"""
     resolved_kb_dir = Path(kb_dir)
     owns_store = store is None
     active_store = store if store is not None else K12StudyStore(study_db_path)
     km: PrimaryMathKnowledgeMap = get_default_knowledge_map()
+    ekm: PrimaryEnglishKnowledgeMap = get_default_english_knowledge_map()
 
     resolved_llm = llm
     if resolved_llm is None and use_env_llm:
@@ -363,13 +387,43 @@ def create_k12_web_app(
     elif resolved_llm is not None:
         llm_label = f"自定义 LLM（{type(resolved_llm).__name__}）"
 
+    owns_tts = tts is None
+    active_tts = (
+        tts
+        if tts is not None
+        else build_default_tts(
+            use_env_tts=use_env_tts,
+            cache_dir=audio_cache_dir,
+            store=active_store,
+        )
+    )
+    if isinstance(active_tts.provider, DashScopeCosyVoiceTTS):
+        tts_label = f"阿里云百炼（{active_tts.provider.model_name}）"
+    else:
+        tts_label = f"离线模式（{active_tts.provider.provider_name}，前端可用 Web Speech 朗读）"
+
     tutor = LessonTutor(kb_dir=resolved_kb_dir, llm=resolved_llm, store=active_store, knowledge_map=km)
+    en_tutor = EnglishLessonTutor(
+        kb_dir=resolved_kb_dir,
+        llm=resolved_llm,
+        store=active_store,
+        tts=active_tts,
+        knowledge_map=ekm,
+    )
     qgen = QuestionGenerator(llm=resolved_llm, knowledge_map=km)
+    en_qgen = EnglishQuestionGenerator(
+        llm=resolved_llm,
+        tts=active_tts,
+        lesson_tutor=en_tutor,
+        knowledge_map=ekm,
+    )
+    vocab_trainer = VocabTrainer(store=active_store, lesson_tutor=en_tutor, tts=active_tts)
     grader = K12PaperGrader(
         kb_dir=resolved_kb_dir,
         llm=resolved_llm,
         store=active_store,
         knowledge_map=km,
+        english_knowledge_map=ekm,
         use_vector_kb=False,
     )
     coach = MistakeCoach(
@@ -380,9 +434,22 @@ def create_k12_web_app(
         question_gen=qgen,
         grader=grader,
         knowledge_map=km,
+        english_knowledge_map=ekm,
+        english_tutor=en_tutor,
+        english_question_gen=en_qgen,
     )
-    expander = KnowledgeExpander(kb_dir=resolved_kb_dir, llm=resolved_llm, knowledge_map=km)
-    planner = StudyPlanGenerator(store=active_store, llm=resolved_llm, knowledge_map=km)
+    expander = KnowledgeExpander(
+        kb_dir=resolved_kb_dir,
+        llm=resolved_llm,
+        knowledge_map=km,
+        english_knowledge_map=ekm,
+    )
+    planner = StudyPlanGenerator(
+        store=active_store,
+        llm=resolved_llm,
+        knowledge_map=km,
+        english_knowledge_map=ekm,
+    )
 
     lan_ip = detect_lan_ip() if host in ("0.0.0.0", "::", "") else host
     lan_url = f"http://{lan_ip}:{port}"
@@ -390,11 +457,17 @@ def create_k12_web_app(
     op_lock = threading.RLock()
     page_renderer = _TextbookPageRenderer(resolved_kb_dir)
 
+    def _is_en_subj(raw: Any) -> bool:
+        s = str(raw or "").strip().lower()
+        return "英语" in s or "english" in s
+
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            if owns_tts:
+                active_tts.close()
             if owns_store:
                 active_store.close()
 
@@ -406,6 +479,8 @@ def create_k12_web_app(
         with op_lock:
             due = active_store.get_due_mistakes(student_id)
             mastery = active_store.get_student_mastery(student_id)
+            due_vocab = active_store.get_due_vocab(student_id)
+            audio_stats = active_tts.get_stats()
             kb_stats = _read_kb_stats(resolved_kb_dir)
         topics = [
             {
@@ -417,16 +492,31 @@ def create_k12_web_app(
             }
             for m in PRIMARY_MATH_TOPICS.values()
         ]
+        english_topics = [
+            {
+                "key": m.key,
+                "title": m.title,
+                "domain": m.domain,
+                "intro_grade": m.intro_grade,
+                "intro_semester": m.intro_semester,
+            }
+            for m in PRIMARY_ENGLISH_TOPICS.values()
+        ]
         return JSONResponse(
             {
                 "lan_url": lan_url,
                 "llm_mode": llm_label,
+                "tts_mode": tts_label,
+                "tts_live": isinstance(active_tts.provider, DashScopeCosyVoiceTTS),
+                "audio_stats": audio_stats.model_dump(mode="json"),
                 "kb_stats": kb_stats,
                 "student_id": student_id,
                 "due_mistake_count": len(due),
+                "due_vocab_count": len(due_vocab),
                 "mastered_topic_count": sum(1 for m in mastery if m.mastery_score >= 0.85),
                 "tracked_topic_count": len(mastery),
                 "topics": topics,
+                "english_topics": english_topics,
             }
         )
 
@@ -438,20 +528,33 @@ def create_k12_web_app(
         return JSONResponse(detail)
 
     async def api_syllabus(request: Request) -> JSONResponse:
+        subject = request.query_params.get("subject") or "数学"
         grade = request.query_params.get("grade") or "三年级"
         semester = request.query_params.get("semester") or "上册"
         include_ex = (request.query_params.get("include_exercises") or "true").lower() != "false"
         unit_filter = request.query_params.get("unit_filter") or None
         with op_lock:
-            lessons = tutor.build_syllabus(
-                grade=grade,
-                semester=semester,
-                include_exercises=include_ex,
-                unit_filter=unit_filter,
-            )
-            allowed = km.get_grade_allowed_keys(grade, semester)
+            if _is_en_subj(subject):
+                lessons = en_tutor.build_syllabus(
+                    grade=grade,
+                    semester=semester,
+                    include_exercises=include_ex,
+                )
+                if unit_filter:
+                    uf = unit_filter.strip().lower()
+                    lessons = [it for it in lessons if uf in it.unit_title.lower()]
+                allowed = ekm.get_grade_allowed_keys(grade, semester)
+            else:
+                lessons = tutor.build_syllabus(
+                    grade=grade,
+                    semester=semester,
+                    include_exercises=include_ex,
+                    unit_filter=unit_filter,
+                )
+                allowed = km.get_grade_allowed_keys(grade, semester)
         return JSONResponse(
             {
+                "subject": "英语" if _is_en_subj(subject) else "数学",
                 "grade": grade,
                 "semester": semester,
                 "count": len(lessons),
@@ -477,13 +580,39 @@ def create_k12_web_app(
 
     async def api_lesson_teach(request: Request) -> JSONResponse:
         body = await request.json()
+        subject = str(body.get("subject") or "数学")
         student_id = str(body.get("student_id") or "demo_xiaoming").strip()
         grade = str(body.get("grade") or "三年级")
         semester = str(body.get("semester") or "上册")
         lesson_id = body.get("lesson_id")
         show_answers = bool(body.get("show_answers", False))
+        synthesize_audio = bool(body.get("synthesize_audio", False))
         try:
             with op_lock:
+                if _is_en_subj(subject) or (isinstance(lesson_id, str) and lesson_id.startswith("en_")):
+                    en_pack = en_tutor.teach_lesson(
+                        student_id=student_id,
+                        lesson_or_id=lesson_id or "en_g3_s1_u01_s01",
+                        grade=grade,
+                        semester=semester,
+                        synthesize_audio=synthesize_audio,
+                    )
+                    page_urls_en = [
+                        {
+                            "page_no": p,
+                            "url": f"/api/textbook/page/{en_pack.source_file_id}/{p}",
+                            "label": f"PEP 英语课本 第 {p} 页",
+                        }
+                        for p in en_pack.textbook_pages
+                    ] if en_pack.source_file_id else []
+                    return JSONResponse(
+                        {
+                            "subject": "英语",
+                            "pack": en_pack.model_dump(mode="json"),
+                            "markdown": en_pack.to_markdown(show_answers=show_answers),
+                            "textbook_pages": page_urls_en,
+                        }
+                    )
                 pack = tutor.teach_lesson(
                     student_id=student_id,
                     lesson_id=lesson_id,
@@ -521,13 +650,20 @@ def create_k12_web_app(
 
     async def api_lesson_check_quiz(request: Request) -> JSONResponse:
         body = await request.json()
+        subject = str(body.get("subject") or "数学")
+        q_type = str(body.get("question_type") or "")
         question = str(body.get("question") or "")
         student_answer = str(body.get("student_answer") or "")
         expected_answer = str(body.get("expected_answer") or "")
         if not expected_answer:
             return JSONResponse({"passed": bool(student_answer.strip()), "feedback": "回答很棒！已记录你的思考。"})
         if expected_answer.strip().upper() in ("A", "B", "C", "D", "对", "错"):
-            outcome = verify_choice_answer(student_answer, expected_answer, 10.0)
+            outcome: Any = verify_choice_answer(student_answer, expected_answer, 10.0)
+        elif _is_en_subj(subject) or q_type in ("dictation", "sentence_order", "listening_choice"):
+            if q_type == "sentence_order" or len(expected_answer.split()) >= 3:
+                outcome = verify_english_sentence(student_answer, expected_answer, max_score=10.0)
+            else:
+                outcome = verify_english_spelling(student_answer, expected_answer, max_score=10.0)
         else:
             outcome = verify_math_answer(question, student_answer, expected_answer, 10.0)
         return JSONResponse(
@@ -542,9 +678,26 @@ def create_k12_web_app(
 
     async def api_lesson_hint(request: Request) -> JSONResponse:
         body = await request.json()
+        subject = str(body.get("subject") or "数学")
         question = str(body.get("question") or "").strip()
         if not question:
             return JSONResponse({"error": "question 不能为空"}, status_code=400)
+        if _is_en_subj(subject) or str(body.get("knowledge_key") or "").startswith("en_"):
+            raw_qt = str(body.get("question_type") or K12QuestionType.DICTATION.value)
+            try:
+                qt_enum = K12QuestionType(raw_qt)
+            except ValueError:
+                qt_enum = K12QuestionType.DICTATION
+            hint = en_tutor.give_hint(
+                question_prompt=question,
+                expected_answer=str(body.get("expected_answer") or ""),
+                student_attempt=str(body.get("student_attempt") or ""),
+                hint_level=int(body.get("hint_level") or 1),
+                question_type=qt_enum,
+                knowledge_key=str(body.get("knowledge_key") or ""),
+            )
+            return JSONResponse(hint.model_dump(mode="json"))
+
         hint = tutor.give_hint(
             question=question,
             student_attempt=str(body.get("student_attempt") or ""),
@@ -557,6 +710,7 @@ def create_k12_web_app(
 
     async def api_exam_generate(request: Request) -> JSONResponse:
         body = await request.json()
+        subject = str(body.get("subject") or "数学")
         student_id = str(body.get("student_id") or "demo_xiaoming").strip()
         preset = body.get("preset")
         if preset == "grade3_demo":
@@ -568,6 +722,49 @@ def create_k12_web_app(
                     "verification_audit": [],
                     "rejected_out_of_syllabus": 0,
                     "sample_answers": sample_answers,
+                }
+            )
+
+        if _is_en_subj(subject) or preset == "english_g3_demo":
+            en_mode_raw = str(body.get("mode") or EnglishQuestionGenMode.UNIT_EXAM.value)
+            if en_mode_raw not in {m.value for m in EnglishQuestionGenMode}:
+                en_mode_raw = EnglishQuestionGenMode.UNIT_EXAM.value
+            grade = str(body.get("grade") or "三年级")
+            semester = str(body.get("semester") or "上册")
+            unit_hint = str(body.get("unit_hint") or "Unit 1")
+            count = int(body.get("num_questions") or 5) if body.get("num_questions") else None
+            synthesize_audio = bool(body.get("synthesize_audio", False))
+            with op_lock:
+                en_bundle = en_qgen.generate_paper(
+                    mode=en_mode_raw,
+                    student_id=student_id,
+                    grade=grade,
+                    semester=semester,
+                    unit_hint=unit_hint,
+                    count=count,
+                    synthesize_audio=synthesize_audio,
+                )
+            sample_ans = {}
+            if preset == "english_g3_demo":
+                for q in en_bundle.paper.questions:
+                    if q.question_type == K12QuestionType.DICTATION:
+                        sample_ans[q.question_id] = (q.exact_answer or "ruler")[:-1]
+                    elif q.question_type == K12QuestionType.SENTENCE_ORDER:
+                        sample_ans[q.question_id] = (q.exact_answer or "").lower().rstrip(".?!")
+                    else:
+                        sample_ans[q.question_id] = q.exact_answer or ""
+            return JSONResponse(
+                {
+                    "subject": "英语",
+                    "paper": en_bundle.paper.model_dump(mode="json"),
+                    "student_paper_md": en_bundle.student_markdown,
+                    "teacher_key_md": en_bundle.teacher_markdown,
+                    "verification_audit": [a.model_dump(mode="json") for a in en_bundle.audits],
+                    "rejected_out_of_syllabus": en_bundle.rejected_count,
+                    "audio_urls": {
+                        qid: f"/api/audio/{asset.cache_key}" for qid, asset in en_bundle.audio_assets.items()
+                    },
+                    "sample_answers": sample_ans,
                 }
             )
 
@@ -707,20 +904,23 @@ def create_k12_web_app(
 
     async def api_expand(request: Request) -> JSONResponse:
         body = await request.json()
-        topic = str(body.get("topic") or "08_分数加减法").strip()
+        subject = str(body.get("subject") or "数学")
+        default_topic = "en_16_there_be_sentence" if _is_en_subj(subject) else "08_分数加减法"
+        topic = str(body.get("topic") or default_topic).strip()
         mode = str(body.get("mode") or "expand")
         direction = str(body.get("direction") or "all")
         grade = str(body.get("grade") or "小学三年级")
         semester = str(body.get("semester") or "上册")
         with op_lock:
             if mode == "deep_dive":
-                rep = expander.deep_dive(topic, grade=grade, semester=semester)
+                rep = expander.deep_dive(topic, grade=grade, semester=semester, subject=subject)
             else:
-                rep = expander.expand(topic, direction=direction, grade=grade, semester=semester)
+                rep = expander.expand(topic, direction=direction, grade=grade, semester=semester, subject=subject)
         return JSONResponse({"report": rep.model_dump(mode="json"), "markdown": rep.to_markdown()})
 
     async def api_plan_generate(request: Request) -> JSONResponse:
         body = await request.json()
+        subject = str(body.get("subject") or "数学")
         student_id = str(body.get("student_id") or "demo_xiaoming").strip()
         horizon_days = int(body.get("horizon_days") or 7)
         daily_minutes = int(body.get("daily_minutes") or 25)
@@ -733,14 +933,145 @@ def create_k12_web_app(
                 daily_minutes=daily_minutes,
                 grade=grade,
                 semester=semester,
+                subject=subject,
                 auto_save=True,
             )
         return JSONResponse(
             {
+                "subject": "英语" if _is_en_subj(subject) else "数学",
                 "plan": plan.model_dump(mode="json"),
-                "markdown": render_study_plan_md(plan, knowledge_map=km),
+                "markdown": render_study_plan_md(plan, knowledge_map=km, english_knowledge_map=ekm),
             }
         )
+
+    # ------------------------------------------------------------------
+    # E5 新增：英语 TTS 音频合成、缓存流播放、云盘同步与艾宾浩斯单词听写本 API
+    # ------------------------------------------------------------------
+    async def api_tts_synthesize(request: Request) -> JSONResponse:
+        body = await request.json()
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "text 不能为空"}, status_code=400)
+        voice = str(body.get("voice") or "teacher_bilingual").strip()
+        rate = float(body.get("rate") or 1.0)
+        fmt = str(body.get("fmt") or "mp3").strip()
+        repeat = int(body.get("repeat") or 1)
+        with op_lock:
+            asset = active_tts.synthesize(text, voice=voice, rate=rate, fmt=fmt, repeat=repeat)
+        return JSONResponse(
+            {
+                "asset": asset.model_dump(mode="json"),
+                "audio_url": f"/api/audio/{asset.cache_key}",
+            }
+        )
+
+    async def api_tts_dialogue(request: Request) -> JSONResponse:
+        body = await request.json()
+        raw_turns = body.get("turns") or []
+        if not isinstance(raw_turns, list) or not raw_turns:
+            return JSONResponse({"error": "turns 不能为空"}, status_code=400)
+        turns = [DialogueTurn.model_validate(t) for t in raw_turns]
+        rate = float(body.get("rate") or 1.0)
+        merge_wav = bool(body.get("merge_wav", False))
+        with op_lock:
+            bundle = active_tts.synthesize_dialogue(turns, rate=rate, merge_wav=merge_wav)
+        return JSONResponse(
+            {
+                "turns": [t.model_dump(mode="json") for t in bundle.turns],
+                "items": [
+                    {**item.model_dump(mode="json"), "audio_url": f"/api/audio/{item.cache_key}"}
+                    for item in bundle.items
+                ],
+                "merged_audio_url": (
+                    f"/api/audio/{bundle.merged_audio.cache_key}" if bundle.merged_audio else None
+                ),
+                "total_duration_ms": bundle.total_duration_ms,
+            }
+        )
+
+    async def api_audio_serve(request: Request) -> Response:
+        cache_key = request.path_params["cache_key"].strip()
+        with op_lock:
+            found = active_tts.get_cached_audio_path(cache_key)
+        if found is None:
+            return JSONResponse({"error": f"未找到音频缓存: {cache_key}"}, status_code=404)
+        file_path, ext = found
+        raw = file_path.read_bytes()
+        return Response(
+            content=raw,
+            media_type=mime_type_for_format(ext),
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "Accept-Ranges": "bytes",
+            },
+        )
+
+    async def api_audio_stats(_request: Request) -> JSONResponse:
+        with op_lock:
+            stats = active_tts.get_stats()
+        return JSONResponse(stats.model_dump(mode="json"))
+
+    async def api_audio_sync(_request: Request) -> JSONResponse:
+        with op_lock:
+            rep = active_tts.sync_remote()
+        return JSONResponse(rep.model_dump(mode="json"))
+
+    async def api_vocab_seed(request: Request) -> JSONResponse:
+        body = await request.json()
+        student_id = str(body.get("student_id") or "demo_xiaoming").strip()
+        grade = str(body.get("grade") or "三年级")
+        semester = str(body.get("semester") or "上册")
+        unit_hint = str(body.get("unit_hint") or "Unit 1")
+        with op_lock:
+            recs = vocab_trainer.seed_unit_vocab(
+                student_id=student_id,
+                grade=grade,
+                semester=semester,
+                unit_hint=unit_hint,
+            )
+        return JSONResponse({"count": len(recs), "words": [r.model_dump(mode="json") for r in recs]})
+
+    async def api_vocab_due(request: Request) -> JSONResponse:
+        student_id = (request.query_params.get("student_id") or "demo_xiaoming").strip()
+        limit = int(request.query_params.get("limit") or 8)
+        synth = (request.query_params.get("synthesize_audio") or "false").lower() == "true"
+        with op_lock:
+            items = vocab_trainer.build_due_dictation_pack(
+                student_id=student_id,
+                limit=limit,
+                synthesize_audio=synth,
+            )
+        return JSONResponse(
+            {
+                "student_id": student_id,
+                "count": len(items),
+                "items": [
+                    {
+                        **it.model_dump(mode="json"),
+                        "audio_url_normal": f"/api/audio/{it.audio_key_normal}" if it.audio_key_normal else "",
+                        "audio_url_slow": f"/api/audio/{it.audio_key_slow}" if it.audio_key_slow else "",
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    async def api_vocab_review(request: Request) -> JSONResponse:
+        body = await request.json()
+        student_id = str(body.get("student_id") or "demo_xiaoming").strip()
+        word = str(body.get("word") or "").strip()
+        student_spelling = str(body.get("student_spelling") or "")
+        if not word:
+            return JSONResponse({"error": "word 不能为空"}, status_code=400)
+        with op_lock:
+            out = vocab_trainer.submit_dictation_attempt(
+                student_id=student_id,
+                word=word,
+                student_spelling=student_spelling,
+                meaning_cn=str(body.get("meaning_cn") or ""),
+                unit_key=str(body.get("unit_key") or ""),
+            )
+        return JSONResponse(out.model_dump(mode="json"))
 
     routes = [
         Route("/", index, methods=["GET"]),
@@ -759,6 +1090,15 @@ def create_k12_web_app(
         Route("/api/mistakes/variant/verify", api_mistake_variant_verify, methods=["POST"]),
         Route("/api/expand", api_expand, methods=["POST"]),
         Route("/api/plan/generate", api_plan_generate, methods=["POST"]),
+        # E5 英语音频与听写本路由
+        Route("/api/tts/synthesize", api_tts_synthesize, methods=["POST"]),
+        Route("/api/tts/dialogue", api_tts_dialogue, methods=["POST"]),
+        Route("/api/audio/stats", api_audio_stats, methods=["GET"]),
+        Route("/api/audio/sync", api_audio_sync, methods=["POST"]),
+        Route("/api/audio/{cache_key}", api_audio_serve, methods=["GET"]),
+        Route("/api/english/vocab/seed", api_vocab_seed, methods=["POST"]),
+        Route("/api/english/vocab/due", api_vocab_due, methods=["GET"]),
+        Route("/api/english/vocab/review", api_vocab_review, methods=["POST"]),
     ]
 
     return Starlette(debug=False, routes=routes, lifespan=lifespan)
@@ -775,6 +1115,11 @@ def main() -> None:
         action="store_true",
         help="启用 .env 中的真实大模型（默认离线确定性模式，0 API 费用秒级响应）",
     )
+    parser.add_argument(
+        "--use-tts",
+        action="store_true",
+        help="启用 .env 中的阿里云百炼真实 TTS 语音合成（默认离线模式，前端自动支持浏览器朗读）",
+    )
     args = parser.parse_args()
 
     lan_ip = detect_lan_ip() if args.host in ("0.0.0.0", "::", "") else args.host
@@ -782,13 +1127,15 @@ def main() -> None:
     print("🎓 k12_tutor 中小学智能学习辅导系统 · 局域网演示 Web 已启动")
     print(f"   本机访问：http://127.0.0.1:{args.port}")
     print(f"   局域网直连：http://{lan_ip}:{args.port}")
-    print(f"   运行模式：{'真实大模型 (.env)' if args.use_llm else '离线确定性引擎 (0 API 费用)'}")
+    print(f"   大模型模式：{'真实大模型 (.env)' if args.use_llm else '离线确定性引擎 (0 API 费用)'}")
+    print(f"   英语语音：{'阿里云百炼 TTS (.env)' if args.use_tts else '离线缓存 / 浏览器 Web Speech 兜底'}")
     print("=" * 64)
 
     app = create_k12_web_app(
         kb_dir=args.kb_dir,
         study_db_path=args.study_db,
         use_env_llm=args.use_llm,
+        use_env_tts=args.use_tts,
         host=args.host,
         port=args.port,
     )

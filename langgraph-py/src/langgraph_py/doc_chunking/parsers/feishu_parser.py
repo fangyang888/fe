@@ -98,10 +98,11 @@ class FeishuAPIError(RuntimeError):
                 "\n👉 原因：当前应用所属账号触发了飞书平台策略拦截（例如个人版/豆包账号）。"
                 "\n👉 解决：请切换到标准飞书企业/团队下的自建应用并更新 .env 中的 FEISHU_APP_ID / FEISHU_APP_SECRET。"
             )
-        elif code in (131006, 131008, 1770032):
+        elif code in (131006, 131008, 1770032, 1061004):
             hint = (
-                "\n👉 原因：自建应用还没有进入目标知识库的成员/协作者名单（门禁未开）。"
-                "\n👉 解决：打开该飞书知识库 -> 知识库设置 -> 成员设置 -> 添加成员，把你的自建应用加为「可阅读」。"
+                "\n👉 原因：自建应用还没有进入目标知识库/云盘文件夹的协作者名单，或缺少对应读写权限。"
+                "\n👉 解决：在飞书云盘/知识库中把该自建应用加为目标目录的「可阅读/可编辑」协作者，"
+                "并在开放平台确认已开通并发布 drive:drive 等权限。"
             )
 
         extra = f" (log_id={log_id})" if log_id else ""
@@ -343,6 +344,77 @@ class FeishuClient:
                     if chunk:
                         f.write(chunk)
         return out_path
+
+    def list_drive_folder_files(
+        self,
+        folder_token: str,
+        *,
+        page_size: int = 200,
+    ) -> list[dict[str, Any]]:
+        """分页列出飞书云盘指定文件夹下的所有文件清单（用于音频/附件云端缓存索引）。"""
+        items: list[dict[str, Any]] = []
+        page_token: str | None = None
+        while True:
+            params: dict[str, Any] = {
+                "folder_token": folder_token,
+                "page_size": min(max(1, page_size), 200),
+            }
+            if page_token:
+                params["page_token"] = page_token
+            data = self._request_json("GET", "/drive/v1/files", params=params)
+            items.extend(data.get("files") or [])
+            if not data.get("has_more"):
+                break
+            page_token = data.get("next_page_token") or data.get("page_token")
+            if not page_token:
+                break
+        return items
+
+    def upload_drive_file(
+        self,
+        file_path: str | Path,
+        parent_folder_token: str,
+        *,
+        file_name: str | None = None,
+    ) -> dict[str, Any]:
+        """上传单个文件（≤20MB）至飞书云盘指定文件夹（POST /drive/v1/files/upload_all）。
+
+        需在飞书开放平台开通应用身份权限 `drive:drive`（或 `drive:file:upload`），
+        并将自建应用设为目标文件夹的「可编辑」协作者。
+        """
+        src = Path(file_path)
+        if not src.exists() or not src.is_file():
+            raise FileNotFoundError(f"待上传文件不存在：{src}")
+        raw_bytes = src.read_bytes()
+        if not raw_bytes:
+            raise ValueError(f"飞书云盘不支持上传空文件：{src}")
+        if len(raw_bytes) > 20 * 1024 * 1024:
+            raise ValueError(f"单文件直传不得超过 20MB，当前大小：{len(raw_bytes)} bytes")
+
+        upload_name = (file_name or src.name).strip() or src.name
+        token = self.get_tenant_access_token()
+        path = "/drive/v1/files/upload_all"
+        resp = self._client.post(
+            f"{self.base_url}{path}",
+            headers={"Authorization": f"Bearer {token}"},
+            data={
+                "file_name": upload_name,
+                "parent_type": "explorer",
+                "parent_node": parent_folder_token,
+                "size": str(len(raw_bytes)),
+            },
+            files={"file": (upload_name, raw_bytes, "application/octet-stream")},
+        )
+        payload = resp.json()
+        code = int(payload.get("code", -1))
+        if code != 0:
+            raise FeishuAPIError(
+                code=code,
+                msg=str(payload.get("msg", "")),
+                path=path,
+                log_id=resp.headers.get("x-tt-logid", ""),
+            )
+        return payload.get("data") or {}
 
 
 def _extract_elements_text(elements: list[dict[str, Any]] | None) -> str:

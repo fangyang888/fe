@@ -189,6 +189,131 @@ def _format_verified_answer(exact_str: str, require_unit: str | None) -> str:
     return f"{exact_str}{unit}" if unit else exact_str
 
 
+def build_question_visual(question: ExamQuestion) -> dict[str, Any]:
+    """根据题干数字与知识点自动生成【无剧透】矢量配图规格，帮助小学生直观理解题意。"""
+    if question.visual_diagram:
+        return dict(question.visual_diagram)
+
+    prompt = question.prompt or ""
+    keys = set(question.knowledge_keys)
+
+    # 1) 同分母分数相加/应用题（如 1/8 + 3/8 或 第一天 2/7、第二天 3/7）
+    fracs = re.findall(r"(\d+)\s*/\s*(\d+)", prompt)
+    if len(fracs) >= 2 and ("+" in prompt or "一共" in prompt or "合起来" in prompt or "08_分数加减法" in keys):
+        n1, d1 = int(fracs[0][0]), int(fracs[0][1])
+        n2, d2 = int(fracs[1][0]), int(fracs[1][1])
+        if d1 == d2 and 2 <= d1 <= 12 and n1 + n2 <= d1:
+            theme = "book" if any(w in prompt for w in ("书", "绘本", "页")) else ("garden" if "菜地" in prompt else "bar")
+            return {
+                "kind": "q_fraction_add",
+                "theme": theme,
+                "denominator": d1,
+                "part_a": n1,
+                "part_b": n2,
+                "label_a": f"{n1}/{d1}",
+                "label_b": f"{n2}/{d1}",
+            }
+
+    # 2) 分数初步认识（平均分成 N 份，取 M 份：月饼/蛋糕/彩带/巧克力）
+    m_avg = re.search(r"平均(?:分成|剪成|折成|切成)\s*(\d+)\s*(?:份|段|小块|块)", prompt)
+    if m_avg:
+        den = int(m_avg.group(1))
+        if 2 <= den <= 12:
+            m_take = re.search(r"(?:其中(?:的)?|吃了(?:其中的)?|涂色(?:其中)?)\s*(\d+)\s*(?:份|段|小块|块)", prompt)
+            filled = int(m_take.group(1)) if m_take else 1
+            filled = max(1, min(den - 1, filled))
+            shape = "ribbon" if any(w in prompt for w in ("彩带", "绳子", "纸条")) else (
+                "chocolate" if any(w in prompt for w in ("巧克力", "长方形", "方格")) else "mooncake"
+            )
+            return {
+                "kind": "q_fraction_part",
+                "shape": shape,
+                "denominator": den,
+                "filled": filled,
+            }
+
+    # 3) 正方形周长/面积（兼容“正方形边长 15 厘米”与“边长 15 厘米的正方形”两种语序）
+    if "正方形" in prompt:
+        m_sq = re.search(r"边长(?:是|为)?\s*(\d+(?:\.\d+)?)\s*(厘米|分米|米|毫米)?", prompt)
+        if m_sq:
+            side = m_sq.group(1)
+            unit = m_sq.group(2) or question.require_unit or "厘米"
+            is_area = "面积" in prompt
+            is_lace = any(w in prompt for w in ("花边", "蕾丝", "手帕", "桌布", "篱笆"))
+            return {
+                "kind": "q_square",
+                "side": side,
+                "unit": unit,
+                "ask": "area" if is_area else "perimeter",
+                "decorative": is_lace,
+            }
+
+    # 4) 长方形周长/面积（长 L 厘米、宽 W 厘米）
+    m_rect = re.search(r"长(?:是)?\s*(\d+(?:\.\d+)?)\s*(厘米|分米|米|毫米)?[，、,\s]*宽(?:是)?\s*(\d+(?:\.\d+)?)", prompt)
+    if m_rect:
+        length = m_rect.group(1)
+        unit = m_rect.group(2) or question.require_unit or "厘米"
+        width = m_rect.group(3)
+        is_area = "面积" in prompt
+        return {
+            "kind": "q_rect",
+            "length": length,
+            "width": width,
+            "unit": unit,
+            "ask": "area" if is_area else "perimeter",
+        }
+
+    # 5) 圆的周长/面积（半径 r 或 直径 d）
+    m_circle = re.search(r"(半径|直径)(?:是|为)?\s*(\d+(?:\.\d+)?)\s*(厘米|分米|米)?", prompt)
+    if m_circle:
+        return {
+            "kind": "q_circle",
+            "measure_type": m_circle.group(1),
+            "value": m_circle.group(2),
+            "unit": m_circle.group(3) or question.require_unit or "厘米",
+        }
+
+    # 6) 时间加减（如 一节课 40 分钟 + 课间 25 分钟）
+    mins = re.findall(r"(\d+)\s*分钟", prompt)
+    if len(mins) >= 2 or "16_时间与时刻" in keys:
+        return {
+            "kind": "q_timeline",
+            "seg_a": int(mins[0]) if len(mins) >= 1 else 40,
+            "seg_b": int(mins[1]) if len(mins) >= 2 else 20,
+            "unit": "分钟",
+        }
+
+    # 7) 整数加减法（如 18 + 7 =）
+    m_add = re.search(r"(\d+)\s*([+\-])\s*(\d+)", prompt)
+    if m_add:
+        return {
+            "kind": "q_number_bond",
+            "a": int(m_add.group(1)),
+            "op": m_add.group(2),
+            "b": int(m_add.group(3)),
+        }
+
+    # 8) 带余除法 / 乘除法（如 17 ÷ 3）
+    m_div = re.search(r"(\d+)\s*[÷×]\s*(\d+)", prompt)
+    if m_div:
+        op = "÷" if "÷" in prompt else "×"
+        return {
+            "kind": "q_group_model",
+            "a": int(m_div.group(1)),
+            "op": op,
+            "b": int(m_div.group(2)),
+        }
+
+    # 9) 思维说理/兜底趣味小图标提示图
+    if question.question_type == K12QuestionType.READING_WRITING:
+        return {
+            "kind": "q_thinking_badge",
+            "label": "动脑想一想 · 举例说理由",
+        }
+
+    return {}
+
+
 class QuestionGenerator:
     """中小学防超纲 + Python 确定性验算自动出题引擎。"""
 
@@ -451,6 +576,9 @@ class QuestionGenerator:
         # 应用题自动补齐 4 步采分标准，保证可直接传给 M1 K12PaperGrader
         if q.question_type == K12QuestionType.WORD_PROBLEM and not q.rubric_steps:
             q.rubric_steps = build_default_word_problem_rubric(q)
+        # 自动挂载无剧透题目配图规格（严禁泄露答案）
+        if not q.visual_diagram:
+            q.visual_diagram = build_question_visual(q)
 
         return q, audit
 

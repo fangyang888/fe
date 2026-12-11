@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "alibabacloud-docmind-api20220711>=1.4.15",
+    "dashscope>=2.1.5",
     "deepagents>=0.7.29",
     "docling>=2.156.0",
     "e2b==2.50.0",

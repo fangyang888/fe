@@ -169,6 +169,44 @@ class K12StudyStore:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (student_id, lesson_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS audio_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    voice TEXT NOT NULL,
+                    rate REAL NOT NULL,
+                    fmt TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    file_path TEXT NOT NULL,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    remote_token TEXT NOT NULL DEFAULT '',
+                    remote_provider TEXT NOT NULL DEFAULT '',
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    synced_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_audio_cache_remote
+                    ON audio_cache (remote_provider, remote_token);
+
+                CREATE TABLE IF NOT EXISTS vocab_mastery (
+                    student_id TEXT NOT NULL,
+                    word TEXT NOT NULL,
+                    unit_key TEXT NOT NULL DEFAULT '',
+                    meaning_cn TEXT NOT NULL DEFAULT '',
+                    familiarity REAL NOT NULL DEFAULT 0.0,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    wrong_count INTEGER NOT NULL DEFAULT 0,
+                    review_stage INTEGER NOT NULL DEFAULT 0,
+                    last_wrong_spelling TEXT NOT NULL DEFAULT '',
+                    next_review_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (student_id, word)
+                );
+                CREATE INDEX IF NOT EXISTS idx_vocab_student_due
+                    ON vocab_mastery (student_id, next_review_at);
                 """
             )
             self._conn.commit()
@@ -636,5 +674,304 @@ class K12StudyStore:
             rows = self._conn.execute(
                 "SELECT * FROM lesson_progress WHERE student_id = ? ORDER BY updated_at DESC",
                 (student_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # 7. 音频缓存索引（audio_cache：L1 本地 + L2 飞书云盘元数据）
+    # ------------------------------------------------------------------
+    def get_audio_cache(self, cache_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM audio_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_audio_cache(
+        self,
+        *,
+        cache_key: str,
+        provider: str,
+        model: str,
+        voice: str,
+        rate: float,
+        fmt: str,
+        text: str,
+        char_count: int,
+        file_path: str,
+        file_size: int = 0,
+        duration_ms: int = 0,
+        remote_token: str = "",
+        remote_provider: str = "",
+        now: datetime | None = None,
+    ) -> None:
+        ts = _iso(_utc_now(now))
+        synced_at = ts if remote_token else ""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO audio_cache (
+                    cache_key, provider, model, voice, rate, fmt, text, char_count,
+                    file_path, file_size, duration_ms, remote_token, remote_provider,
+                    hit_count, created_at, synced_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    file_path = excluded.file_path,
+                    file_size = excluded.file_size,
+                    duration_ms = excluded.duration_ms,
+                    remote_token = CASE
+                        WHEN excluded.remote_token != '' THEN excluded.remote_token
+                        ELSE audio_cache.remote_token
+                    END,
+                    remote_provider = CASE
+                        WHEN excluded.remote_provider != '' THEN excluded.remote_provider
+                        ELSE audio_cache.remote_provider
+                    END,
+                    synced_at = CASE
+                        WHEN excluded.synced_at != '' THEN excluded.synced_at
+                        ELSE audio_cache.synced_at
+                    END
+                """,
+                (
+                    cache_key,
+                    provider,
+                    model,
+                    voice,
+                    float(rate),
+                    fmt,
+                    text,
+                    int(char_count),
+                    file_path,
+                    int(file_size),
+                    int(duration_ms),
+                    remote_token,
+                    remote_provider,
+                    ts,
+                    synced_at,
+                ),
+            )
+
+    def record_audio_cache_hit(self, cache_key: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE audio_cache SET hit_count = hit_count + 1 WHERE cache_key = ?",
+                (cache_key,),
+            )
+
+    def update_audio_remote_token(
+        self,
+        cache_key: str,
+        *,
+        remote_token: str,
+        remote_provider: str = "feishu_drive",
+        now: datetime | None = None,
+    ) -> None:
+        ts = _iso(_utc_now(now))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE audio_cache
+                SET remote_token = ?, remote_provider = ?, synced_at = ?
+                WHERE cache_key = ?
+                """,
+                (remote_token, remote_provider, ts, cache_key),
+            )
+
+    def list_audio_cache(self, *, only_unsynced: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            if only_unsynced:
+                rows = self._conn.execute(
+                    "SELECT * FROM audio_cache WHERE remote_token = '' ORDER BY created_at DESC"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM audio_cache ORDER BY created_at DESC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_audio_cache_stats(self) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_entries,
+                    COALESCE(SUM(char_count), 0) AS total_chars,
+                    COALESCE(SUM(hit_count), 0) AS total_hits,
+                    COALESCE(SUM(file_size), 0) AS total_bytes,
+                    SUM(CASE WHEN remote_token != '' THEN 1 ELSE 0 END) AS synced_remote_count
+                FROM audio_cache
+                """
+            ).fetchone()
+        return {
+            "total_entries": int(row["total_entries"] or 0),
+            "total_chars": int(row["total_chars"] or 0),
+            "total_hits": int(row["total_hits"] or 0),
+            "total_bytes": int(row["total_bytes"] or 0),
+            "synced_remote_count": int(row["synced_remote_count"] or 0),
+        }
+
+    # ------------------------------------------------------------------
+    # 8. 英语单词艾宾浩斯记忆本（vocab_mastery）
+    # ------------------------------------------------------------------
+    def upsert_vocab_word(
+        self,
+        student_id: str,
+        word: str,
+        *,
+        unit_key: str = "",
+        meaning_cn: str = "",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """幂等录入单词到学生的艾宾浩斯记忆本（新词默认立即到期可练）。"""
+        clean_word = (word or "").strip()
+        if not clean_word:
+            raise ValueError("word 不能为空")
+        ts = _iso(_utc_now(now))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO vocab_mastery (
+                    student_id, word, unit_key, meaning_cn, familiarity,
+                    attempt_count, wrong_count, review_stage, last_wrong_spelling,
+                    next_review_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, 0.0, 0, 0, 0, '', ?, ?)
+                ON CONFLICT(student_id, word) DO UPDATE SET
+                    unit_key = CASE WHEN excluded.unit_key != '' THEN excluded.unit_key ELSE vocab_mastery.unit_key END,
+                    meaning_cn = CASE WHEN excluded.meaning_cn != '' THEN excluded.meaning_cn ELSE vocab_mastery.meaning_cn END
+                """,
+                (student_id, clean_word, unit_key, meaning_cn, ts, ts),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM vocab_mastery WHERE student_id = ? AND word = ?",
+                (student_id, clean_word),
+            ).fetchone()
+        return dict(row)
+
+    def record_vocab_attempt(
+        self,
+        student_id: str,
+        word: str,
+        *,
+        correct: bool,
+        wrong_spelling: str = "",
+        unit_key: str = "",
+        meaning_cn: str = "",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """记录一次英语听写结果并按艾宾浩斯遗忘曲线 `[1, 3, 7, 14]` 天推进复测排期。"""
+        clean_word = (word or "").strip()
+        if not clean_word:
+            raise ValueError("word 不能为空")
+        ts_dt = _utc_now(now)
+        ts = _iso(ts_dt)
+
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM vocab_mastery WHERE student_id = ? AND word = ?",
+                (student_id, clean_word),
+            ).fetchone()
+            if row is None:
+                old_fam = 0.0
+                old_attempts = 0
+                old_wrong = 0
+                old_stage = 0
+                eff_unit = unit_key
+                eff_meaning = meaning_cn
+            else:
+                old_fam = float(row["familiarity"])
+                old_attempts = int(row["attempt_count"])
+                old_wrong = int(row["wrong_count"])
+                old_stage = int(row["review_stage"])
+                eff_unit = unit_key or str(row["unit_key"])
+                eff_meaning = meaning_cn or str(row["meaning_cn"])
+
+            score_val = 1.0 if correct else 0.0
+            new_fam = round(score_val if old_attempts == 0 else (EMA_ALPHA_NEW * score_val + EMA_ALPHA_OLD * old_fam), 4)
+            new_attempts = old_attempts + 1
+            new_wrong = old_wrong if correct else (old_wrong + 1)
+            if correct:
+                days_idx = min(old_stage, len(FORGETTING_CURVE_DAYS) - 1)
+                next_dt = ts_dt + timedelta(days=FORGETTING_CURVE_DAYS[days_idx])
+                new_stage = min(old_stage + 1, len(FORGETTING_CURVE_DAYS))
+                last_wrong = ""
+            else:
+                # 拼错立即归零阶段，当天需优先复练
+                next_dt = ts_dt
+                new_stage = 0
+                last_wrong = wrong_spelling.strip()
+
+            self._conn.execute(
+                """
+                INSERT INTO vocab_mastery (
+                    student_id, word, unit_key, meaning_cn, familiarity,
+                    attempt_count, wrong_count, review_stage, last_wrong_spelling,
+                    next_review_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(student_id, word) DO UPDATE SET
+                    unit_key = excluded.unit_key,
+                    meaning_cn = excluded.meaning_cn,
+                    familiarity = excluded.familiarity,
+                    attempt_count = excluded.attempt_count,
+                    wrong_count = excluded.wrong_count,
+                    review_stage = excluded.review_stage,
+                    last_wrong_spelling = excluded.last_wrong_spelling,
+                    next_review_at = excluded.next_review_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    student_id,
+                    clean_word,
+                    eff_unit,
+                    eff_meaning,
+                    new_fam,
+                    new_attempts,
+                    new_wrong,
+                    new_stage,
+                    last_wrong,
+                    _iso(next_dt),
+                    ts,
+                ),
+            )
+            out_row = self._conn.execute(
+                "SELECT * FROM vocab_mastery WHERE student_id = ? AND word = ?",
+                (student_id, clean_word),
+            ).fetchone()
+        return dict(out_row)
+
+    def get_due_vocab(
+        self,
+        student_id: str,
+        *,
+        as_of: datetime | str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """获取学生当前到期的待复习英语单词（按熟悉度升序、错次降序）。"""
+        cutoff = as_of if isinstance(as_of, str) else _iso(_utc_now(as_of))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM vocab_mastery
+                WHERE student_id = ? AND next_review_at <= ?
+                ORDER BY familiarity ASC, wrong_count DESC, next_review_at ASC
+                LIMIT ?
+                """,
+                (student_id, cutoff, int(limit)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_vocab(self, student_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM vocab_mastery
+                WHERE student_id = ?
+                ORDER BY familiarity ASC, updated_at DESC
+                LIMIT ?
+                """,
+                (student_id, int(limit)),
             ).fetchall()
         return [dict(r) for r in rows]

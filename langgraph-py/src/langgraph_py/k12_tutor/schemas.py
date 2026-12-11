@@ -18,11 +18,14 @@ from pydantic import BaseModel, Field
 class K12QuestionType(str, Enum):
     """中小学常见题型枚举（用于改卷分流：确定性验算 vs Rubric 步骤核验）。"""
 
-    CHOICE = "choice"                    # 选择 / 判断
-    FILL_BLANK = "fill_blank"            # 填空（支持数值/文本精确比对）
-    CALCULATION = "calculation"          # 计算题（走 Fraction 精确验算 + 约分/单位检查）
-    WORD_PROBLEM = "word_problem"        # 应用题（列式 / 计算 / 单位 / 作答 4 步采分）
-    READING_WRITING = "reading_writing"  # 语文/英语阅读理解、主观简答或作文
+    CHOICE = "choice"                      # 选择 / 判断
+    FILL_BLANK = "fill_blank"              # 填空（支持数学数值或英语词汇精确比对）
+    CALCULATION = "calculation"            # 数学计算题（走 Fraction 精确验算 + 约分/单位检查）
+    WORD_PROBLEM = "word_problem"          # 数学应用题（列式 / 计算 / 单位 / 作答 4 步采分）
+    READING_WRITING = "reading_writing"    # 语文/英语阅读理解、主观简答或作文
+    LISTENING_CHOICE = "listening_choice"  # 英语听录音选词 / 选图 / 选答语
+    DICTATION = "dictation"                # 英语听音拼写单词 / 短语 / 句子听写
+    SENTENCE_ORDER = "sentence_order"      # 英语连词成句 / 句型改写
 
 
 class K12MistakeType(str, Enum):
@@ -89,6 +92,22 @@ class ExamQuestion(BaseModel):
     require_unit: str | None = Field(default=None, description="要求作答包含的单位，如 '厘米'")
     rubric_steps: list[RubricStep] = Field(default_factory=list, description="分步评分标准（应用题/主观题）")
     reference_solution: str = Field(default="", description="规范高分参考解析")
+    audio_script: str | None = Field(
+        default=None,
+        description="英语听力/听写音频脚本文本或分角色对话脚本（学生卷严格隐藏防剧透，批改后解锁）",
+    )
+    audio_voice: str = Field(default="teacher_bilingual", description="音频默认教学音色角色")
+    audio_rate: float = Field(default=1.0, ge=0.5, le=2.0, description="音频默认语速（0.75 慢速 / 1.0 常速）")
+    audio_repeat: int = Field(default=2, ge=1, le=3, description="听写/听力自动播报遍数")
+    audio_play_limit: int | None = Field(default=None, description="模拟考限播次数（None 表示练习模式不限次）")
+    accepted_answers: list[str] = Field(
+        default_factory=list,
+        description="英语等价正确答案清单（如缩写/完整表达兼容）",
+    )
+    visual_diagram: dict[str, Any] = Field(
+        default_factory=dict,
+        description="无剧透题目配图规格（前端渲染生动 SVG 示意图帮助理解，严禁泄露答案）",
+    )
 
 
 class ExamPaper(BaseModel):

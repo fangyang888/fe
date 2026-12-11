@@ -30,6 +30,14 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 from pydantic import BaseModel
 
+from .english_knowledge_map import PrimaryEnglishKnowledgeMap, get_default_english_knowledge_map
+from .english_lesson_tutor import EnglishLessonTutor
+from .english_question_gen import (
+    EnglishQuestionGenMode,
+    EnglishQuestionGenerator,
+    render_english_student_paper_md,
+)
+from .english_verifier import verify_english_sentence, verify_english_spelling
 from .expander import ExpansionDirection, KnowledgeExpander
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .lesson_tutor import LessonItem, LessonTutor
@@ -82,6 +90,7 @@ class K12TutorState(TypedDict, total=False):
 
     messages: Annotated[list[AnyMessage], add_messages]
     student_id: str
+    subject: str
     grade: str
     semester: str
     intent: str
@@ -117,6 +126,18 @@ def _extract_user_query(state: K12TutorState) -> str:
     return ""
 
 
+def detect_subject(query: str, explicit_subject: str | None = None) -> str:
+    """识别用户请求归属学科（`数学` 或 `英语`），默认保持 `数学` 兼容所有历史会话。"""
+    exp = (explicit_subject or "").strip()
+    if exp:
+        return "英语" if ("英语" in exp or "english" in exp.lower()) else "数学"
+    low = (query or "").strip().lower()
+    en_markers = ("英语", "english", "pep", "听写", "听力", "单词", "自然拼读", "连词成句", "unit ", "there be", "一般过去时", "en_")
+    if any(m in low for m in en_markers):
+        return "英语"
+    return "数学"
+
+
 def classify_intent(
     query: str,
     *,
@@ -140,7 +161,7 @@ def classify_intent(
         return "grade_paper"
 
     # 1) 高确定性中文关键词路由（0 延迟、0 API 费用）
-    if any(k in q for k in ("改试卷", "改卷", "批改", "交卷", "出卷", "测试卷", "单元测试", "随堂测")):
+    if any(k in q for k in ("改试卷", "改卷", "批改", "交卷", "出卷", "测试卷", "单元测试", "随堂测", "听写", "听力卷", "听力测")):
         return "grade_paper"
     if any(k in q for k in ("错题", "消错", "订正", "攻坚", "复测")):
         return "mistake_coach"
@@ -214,18 +235,19 @@ def _parse_submitted_answers(raw_submission: Any, paper: ExamPaper) -> dict[str,
     return {q.question_id: parts[idx] for idx, q in enumerate(ordered_qs) if idx < len(parts)}
 
 
-def _extract_topic_hint(query: str, km: PrimaryMathKnowledgeMap) -> str:
-    """从自然语言提问中尽量定位一个具体的 30 课知识点 key（未命中则返回原问题）。"""
+def _extract_topic_hint(query: str, km: Any) -> str:
+    """从自然语言提问中尽量定位一个具体的数学/英语知识点 key（大小写不敏感，未命中则返回原问题）。"""
     q = (query or "").strip()
+    q_low = q.lower()
     for k in km.topics:
-        if k in q:
+        if k.lower() in q_low:
             return k
     best_key: str | None = None
     best_score: tuple[int, int] = (0, 0)
     for k, meta in km.topics.items():
-        if meta.title in q:
+        if meta.title.lower() in q_low:
             return k
-        matched = [len(kw) for kw in meta.keywords if kw in q]
+        matched = [len(kw) for kw in meta.keywords if kw.lower() in q_low]
         if matched:
             sc = (max(matched), sum(matched))
             if sc > best_score:
@@ -255,6 +277,7 @@ def build_graph(
         llm: 可注入 `OpenAIK12LLM` 或 `MockK12LLM`；未传且 `auto_load_env_llm=True` 时尝试读取 `.env`。
     """
     km = knowledge_map or get_default_knowledge_map()
+    ekm: PrimaryEnglishKnowledgeMap = get_default_english_knowledge_map()
     resolved_llm = llm if llm is not None else (build_default_llm(allow_none=True) if auto_load_env_llm else None)
     resolved_kb_dir = Path(kb_dir)
 
@@ -264,8 +287,14 @@ def build_graph(
     def _make_tutor() -> LessonTutor:
         return LessonTutor(kb_dir=resolved_kb_dir, llm=resolved_llm, store=_get_store(), knowledge_map=km)
 
+    def _make_en_tutor() -> EnglishLessonTutor:
+        return EnglishLessonTutor(kb_dir=resolved_kb_dir, llm=resolved_llm, store=_get_store(), knowledge_map=ekm)
+
     def _make_qgen() -> QuestionGenerator:
         return QuestionGenerator(llm=resolved_llm, knowledge_map=km)
+
+    def _make_en_qgen() -> EnglishQuestionGenerator:
+        return EnglishQuestionGenerator(llm=resolved_llm, lesson_tutor=_make_en_tutor(), knowledge_map=ekm)
 
     def _make_grader() -> K12PaperGrader:
         return K12PaperGrader(
@@ -273,6 +302,7 @@ def build_graph(
             llm=resolved_llm,
             store=_get_store(),
             knowledge_map=km,
+            english_knowledge_map=ekm,
             use_vector_kb=use_vector_kb,
         )
 
@@ -285,22 +315,26 @@ def build_graph(
             question_gen=_make_qgen(),
             grader=_make_grader(),
             knowledge_map=km,
+            english_knowledge_map=ekm,
+            english_tutor=_make_en_tutor(),
+            english_question_gen=_make_en_qgen(),
         )
 
     def _make_expander() -> KnowledgeExpander:
-        return KnowledgeExpander(kb_dir=resolved_kb_dir, llm=resolved_llm, knowledge_map=km)
+        return KnowledgeExpander(kb_dir=resolved_kb_dir, llm=resolved_llm, knowledge_map=km, english_knowledge_map=ekm)
 
     def _make_planner() -> StudyPlanGenerator:
-        return StudyPlanGenerator(store=_get_store(), llm=resolved_llm, knowledge_map=km)
+        return StudyPlanGenerator(store=_get_store(), llm=resolved_llm, knowledge_map=km, english_knowledge_map=ekm)
 
     # ------------------------------------------------------------------
-    # Node 0：顶层意图路由（intent_router）
+    # Node 0：顶层意图与学科路由（intent_router）
     # ------------------------------------------------------------------
     def intent_router(state: K12TutorState) -> dict[str, Any]:
         query = _extract_user_query(state)
         student_id = state.get("student_id") or "default_student"
         grade = state.get("grade") or "小学三年级"
         semester = state.get("semester") or "上册"
+        subject = detect_subject(query, state.get("subject"))
         intent = classify_intent(
             query,
             explicit_intent=state.get("intent"),
@@ -309,6 +343,7 @@ def build_graph(
         )
         return {
             "student_id": student_id,
+            "subject": subject,
             "grade": grade,
             "semester": semester,
             "user_query": query,
@@ -338,6 +373,27 @@ def build_graph(
             paper = ExamPaper.model_validate(state["active_paper"])
             return {"active_paper": paper.model_dump(mode="json")}
 
+        if state.get("subject") == "英语":
+            en_mode = (
+                EnglishQuestionGenMode.VOCAB_DICTATION
+                if "听写" in query
+                else (EnglishQuestionGenMode.LISTENING_QUIZ if "听力" in query else EnglishQuestionGenMode.UNIT_EXAM)
+            )
+            u_m = re.search(r"unit\s*\d+", query, re.IGNORECASE)
+            en_bundle = _make_en_qgen().generate_paper(
+                mode=en_mode,
+                student_id=student_id,
+                grade=grade,
+                semester=semester,
+                unit_hint=u_m.group(0) if u_m else "Unit 1",
+                count=4 if en_mode == EnglishQuestionGenMode.VOCAB_DICTATION else None,
+            )
+            return {
+                "active_paper": en_bundle.paper.model_dump(mode="json"),
+                "last_output_md": en_bundle.student_markdown,
+                "messages": [AIMessage(content=en_bundle.student_markdown)],
+            }
+
         topic_key = _extract_topic_hint(query, km)
         target_keys = [topic_key] if topic_key in km.topics else None
         bundle = _make_qgen().generate(
@@ -362,7 +418,11 @@ def build_graph(
 
     def await_paper_answers(state: K12TutorState) -> dict[str, Any]:
         paper = ExamPaper.model_validate(state["active_paper"])
-        student_md = render_student_paper_md(paper)
+        student_md = (
+            render_english_student_paper_md(paper)
+            if paper.subject == "英语"
+            else render_student_paper_md(paper)
+        )
         submitted = interrupt(
             {
                 "type": "submit_paper_answers",
@@ -396,6 +456,41 @@ def build_graph(
         grade = state.get("grade") or "小学三年级"
         semester = state.get("semester") or "上册"
         query = state.get("user_query") or ""
+
+        if state.get("subject") == "英语":
+            en_tutor = _make_en_tutor()
+            syllabus = en_tutor.build_syllabus(grade, semester, include_exercises=True)
+            u_m = re.search(r"unit\s*\d+", query, re.IGNORECASE)
+            target = (
+                next((it for it in syllabus if u_m and u_m.group(0).lower() in it.unit_title.lower()), syllabus[0])
+                if syllabus
+                else None
+            )
+            en_pack = en_tutor.teach_lesson(
+                student_id=student_id,
+                lesson_or_id=target or "en_g3_s1_u01_s01",
+                grade=grade,
+                semester=semester,
+            )
+            md = en_pack.to_markdown(show_answers=False)
+            lesson_payload = en_pack.lesson.model_dump(mode="json")
+            lesson_payload["micro_quiz"] = [
+                {
+                    "question": q.prompt,
+                    "answer": q.exact_answer or "",
+                    "explanation": q.reference_solution,
+                    "knowledge_key": (q.knowledge_keys or [""])[0],
+                    "question_type": q.question_type.value,
+                }
+                for q in en_pack.step5_micro_quiz
+            ]
+            lesson_payload["memory_chant"] = en_pack.memory_chant
+            return {
+                "active_lesson": lesson_payload,
+                "hint_level": 0,
+                "last_output_md": md,
+                "messages": [AIMessage(content=md)],
+            }
 
         tutor = _make_tutor()
         active_lesson_dict = state.get("active_lesson")
@@ -466,14 +561,29 @@ def build_graph(
 
         if any(tok in ans_text.lower() for tok in ("提示", "hint", "不会")):
             next_lv = min(3, cur_hint + 1)
-            hint = _make_tutor().give_hint(
-                question=q_text,
-                student_attempt="",
-                hint_level=next_lv,
-                grade=grade,
-                expected_answer=exp_ans or None,
-                knowledge_key=k_key or None,
-            )
+            if state.get("subject") == "英语" or k_key.startswith("en_"):
+                raw_qt = str(first_q.get("question_type") or K12QuestionType.DICTATION.value)
+                try:
+                    qt_enum = K12QuestionType(raw_qt)
+                except ValueError:
+                    qt_enum = K12QuestionType.DICTATION
+                hint = _make_en_tutor().give_hint(
+                    question_prompt=q_text,
+                    expected_answer=exp_ans,
+                    student_attempt="",
+                    hint_level=next_lv,
+                    question_type=qt_enum,
+                    knowledge_key=k_key,
+                )
+            else:
+                hint = _make_tutor().give_hint(
+                    question=q_text,
+                    student_attempt="",
+                    hint_level=next_lv,
+                    grade=grade,
+                    expected_answer=exp_ans or None,
+                    knowledge_key=k_key or None,
+                )
             hint_md = f"### {hint.hint_title}\n{hint.hint_content}"
             if hint.follow_up_check:
                 hint_md += f"\n\n👉 {hint.follow_up_check}"
@@ -484,9 +594,15 @@ def build_graph(
             }
 
         # 校验学生微测答案并更新 lesson_progress
-        if exp_ans and len(exp_ans) <= 20:
+        if exp_ans and len(exp_ans) <= 30:
             if exp_ans.upper() in ("A", "B", "C", "D", "对", "错"):
-                outcome = verify_choice_answer(ans_text, exp_ans, 10.0)
+                outcome: Any = verify_choice_answer(ans_text, exp_ans, 10.0)
+            elif state.get("subject") == "英语" or k_key.startswith("en_"):
+                outcome = (
+                    verify_english_sentence(ans_text, exp_ans, max_score=10.0)
+                    if len(exp_ans.split()) >= 3
+                    else verify_english_spelling(ans_text, exp_ans, max_score=10.0)
+                )
             else:
                 outcome = verify_math_answer(q_text, ans_text, exp_ans, 10.0)
             passed = outcome.is_full_score
@@ -530,11 +646,12 @@ def build_graph(
         query = state.get("user_query") or ""
         grade = state.get("grade") or "小学三年级"
         semester = state.get("semester") or "上册"
+        subject = state.get("subject") or "数学"
         expander = _make_expander()
 
-        topic = _extract_topic_hint(query, km)
+        topic = _extract_topic_hint(query, ekm if subject == "英语" else km)
         if any(k in query for k in ("深研", "深入研究", "底层原理", "为什么", "一题多解", "反例")):
-            rep = expander.deep_dive(topic, grade=grade, semester=semester)
+            rep = expander.deep_dive(topic, grade=grade, semester=semester, subject=subject)
         else:
             direction = ExpansionDirection.ALL
             if "前置" in query or "补基" in query:
@@ -543,7 +660,7 @@ def build_graph(
                 direction = ExpansionDirection.CONTRAST
             elif "拔高" in query:
                 direction = ExpansionDirection.EXTENSION
-            rep = expander.expand(topic, direction=direction, grade=grade, semester=semester)
+            rep = expander.expand(topic, direction=direction, grade=grade, semester=semester, subject=subject)
 
         md = rep.to_markdown()
         return {
@@ -714,15 +831,17 @@ def build_graph(
         m_min = re.search(r"(\d+)\s*分钟", query)
         daily_minutes = int(m_min.group(1)) if m_min else 25
 
+        subject = state.get("subject") or "数学"
         plan = _make_planner().generate_plan(
             student_id,
             horizon_days=horizon_days,
             daily_minutes=daily_minutes,
             grade=grade,
             semester=semester,
+            subject=subject,
             auto_save=True,
         )
-        md = render_study_plan_md(plan, knowledge_map=km)
+        md = render_study_plan_md(plan, knowledge_map=km, english_knowledge_map=ekm)
         return {
             "study_plan": plan.model_dump(mode="json"),
             "last_output_md": md,

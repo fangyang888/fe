@@ -16,6 +16,13 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .english_knowledge_map import (
+    ENGLISH_CONCEPT_CARD_MAP,
+    PrimaryEnglishKnowledgeMap,
+    get_default_english_knowledge_map,
+)
+from .english_lesson_tutor import EnglishLessonTutor
+from .english_question_gen import EnglishQuestionGenMode, EnglishQuestionGenerator
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .lesson_tutor import HintResponse, LessonTutor
 from .llm import BaseK12LLM, ModelTier
@@ -123,7 +130,29 @@ def _rebuild_question_from_mistake(mistake: MistakeRecord) -> ExamQuestion:
         exact_answer=snap.get("exact_answer"),
         require_simplified=True,
         require_unit=snap.get("require_unit"),
+        audio_script=snap.get("audio_script"),
+        audio_voice=str(snap.get("audio_voice") or "teacher_bilingual"),
+        audio_rate=float(snap.get("audio_rate", 1.0) or 1.0),
+        audio_repeat=int(snap.get("audio_repeat", 2) or 2),
+        accepted_answers=list(snap.get("accepted_answers") or []),
         reference_solution=str(snap.get("reference_solution", "")),
+    )
+
+
+def _is_english_mistake(mistake: MistakeRecord, q: ExamQuestion | None = None) -> bool:
+    if mistake.knowledge_key.startswith("en_"):
+        return True
+    if q is not None and q.question_type in (
+        K12QuestionType.LISTENING_CHOICE,
+        K12QuestionType.DICTATION,
+        K12QuestionType.SENTENCE_ORDER,
+    ):
+        return True
+    snap_type = str((mistake.question_snapshot or {}).get("question_type", ""))
+    return snap_type in (
+        K12QuestionType.LISTENING_CHOICE.value,
+        K12QuestionType.DICTATION.value,
+        K12QuestionType.SENTENCE_ORDER.value,
     )
 
 
@@ -140,17 +169,28 @@ class MistakeCoach:
         question_gen: QuestionGenerator | None = None,
         grader: K12PaperGrader | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
+        english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
+        english_tutor: EnglishLessonTutor | None = None,
+        english_question_gen: EnglishQuestionGenerator | None = None,
     ) -> None:
         self.store = store
         self.llm = llm
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
+        self.english_knowledge_map = english_knowledge_map or get_default_english_knowledge_map()
         self.tutor = tutor or LessonTutor(kb_dir=kb_dir, llm=llm, store=store, knowledge_map=self.knowledge_map)
+        self.english_tutor = english_tutor or EnglishLessonTutor(
+            kb_dir=kb_dir, llm=llm, store=store, knowledge_map=self.english_knowledge_map
+        )
         self.question_gen = question_gen or QuestionGenerator(llm=llm, knowledge_map=self.knowledge_map)
+        self.english_question_gen = english_question_gen or EnglishQuestionGenerator(
+            llm=llm, lesson_tutor=self.english_tutor, knowledge_map=self.english_knowledge_map
+        )
         self.grader = grader or K12PaperGrader(
             kb_dir=kb_dir,
             llm=llm,
             store=store,
             knowledge_map=self.knowledge_map,
+            english_knowledge_map=self.english_knowledge_map,
             use_vector_kb=False,
         )
 
@@ -184,14 +224,24 @@ class MistakeCoach:
     ) -> RetryPromptCard:
         """进入 Step 1：隐藏原解析，给出脚手架提示并将状态推进为 `RETRYING`。"""
         q = _rebuild_question_from_mistake(mistake)
-        hint = self.tutor.give_hint(
-            question=q.prompt,
-            student_attempt=mistake.student_answer,
-            hint_level=hint_level,
-            grade=grade,
-            expected_answer=q.exact_answer,
-            knowledge_key=mistake.knowledge_key,
-        )
+        if _is_english_mistake(mistake, q):
+            hint = self.english_tutor.give_hint(
+                question_prompt=q.prompt,
+                expected_answer=q.exact_answer or "",
+                student_attempt=mistake.student_answer,
+                hint_level=hint_level,
+                question_type=q.question_type,
+                knowledge_key=mistake.knowledge_key,
+            )
+        else:
+            hint = self.tutor.give_hint(
+                question=q.prompt,
+                student_attempt=mistake.student_answer,
+                hint_level=hint_level,
+                grade=grade,
+                expected_answer=q.exact_answer,
+                knowledge_key=mistake.knowledge_key,
+            )
         updated = self.store.update_mistake_status(
             mistake.mistake_id,
             MistakeStatus.RETRYING,
@@ -223,7 +273,8 @@ class MistakeCoach:
         - 若仍错：升级提示阶数，并沿 `knowledge_map.get_prerequisites` 自动推荐先补前置基础。
         """
         q = _rebuild_question_from_mistake(mistake)
-        grading = self.grader.grade_question(q, retry_answer, grade=grade)
+        is_en = _is_english_mistake(mistake, q)
+        grading = self.grader.grade_question(q, retry_answer, grade=grade, subject="英语" if is_en else "数学")
 
         if grading.is_full_score:
             pitfall_note = self.extract_pitfall_note(mistake, grade=grade)
@@ -243,17 +294,29 @@ class MistakeCoach:
 
         # 仍未做对：升级脚手架提示 + 顺着知识图谱自动提示先补前置基础
         next_level = min(3, max(1, current_hint_level) + 1)
-        next_hint = self.tutor.give_hint(
-            question=q.prompt,
-            student_attempt=retry_answer,
-            hint_level=next_level,
-            grade=grade,
-            expected_answer=q.exact_answer,
-            knowledge_key=mistake.knowledge_key,
-        )
-        prereqs = self.knowledge_map.get_prerequisites(mistake.knowledge_key)
+        if is_en:
+            next_hint = self.english_tutor.give_hint(
+                question_prompt=q.prompt,
+                expected_answer=q.exact_answer or "",
+                student_attempt=retry_answer,
+                hint_level=next_level,
+                question_type=q.question_type,
+                knowledge_key=mistake.knowledge_key,
+            )
+            active_km: Any = self.english_knowledge_map
+        else:
+            next_hint = self.tutor.give_hint(
+                question=q.prompt,
+                student_attempt=retry_answer,
+                hint_level=next_level,
+                grade=grade,
+                expected_answer=q.exact_answer,
+                knowledge_key=mistake.knowledge_key,
+            )
+            active_km = self.knowledge_map
+        prereqs = active_km.get_prerequisites(mistake.knowledge_key)
         prereq_names = [
-            (self.knowledge_map.get_topic(k).title if self.knowledge_map.get_topic(k) else k)
+            (active_km.get_topic(k).title if active_km.get_topic(k) else k)
             for k in prereqs
         ]
         if prereq_names:
@@ -311,6 +374,14 @@ class MistakeCoach:
             if res.ok and res.parsed is not None and res.parsed.pitfall_note.strip():
                 return res.parsed.pitfall_note.strip()
 
+        if _is_english_mistake(mistake):
+            card = ENGLISH_CONCEPT_CARD_MAP.get(mistake.knowledge_key)
+            if card:
+                return card.chant
+            if mistake.mistake_type == K12MistakeType.FORMAT_INCOMPLETE:
+                return "英文写完先查三件事：句首大写、专有名词和 I 大写、句尾标点不漏掉！"
+            return "听音拆分自然拼读，主谓搭配看单复，多读两遍就能稳稳拿满分！"
+
         return _PITFALL_BY_TOPIC_AND_TYPE.get(
             (mistake.knowledge_key, mistake.mistake_type),
             _PITFALL_BY_TYPE.get(
@@ -330,7 +401,17 @@ class MistakeCoach:
         semester: str = "上册",
         seed: int | None = None,
     ) -> ExamQuestion:
-        """调用 `QuestionGenerator(mode="mistake_variant")` 生成 1 道同考点变式验证题。"""
+        """调用数学或英语出题器生成 1 道同考点变式验证题。"""
+        if _is_english_mistake(mistake):
+            bundle = self.english_question_gen.generate_paper(
+                mode=EnglishQuestionGenMode.MISTAKE_VARIANT,
+                student_id=mistake.student_id,
+                grade=grade,
+                semester=semester,
+                target_mistake=mistake,
+            )
+            return bundle.paper.questions[0]
+
         bundle = self.question_gen.generate(
             mode=QuestionGenMode.MISTAKE_VARIANT,
             grade=grade,
@@ -352,7 +433,13 @@ class MistakeCoach:
         now: datetime | None = None,
     ) -> VariantVerifyOutcome:
         """批改变式题作答：通过则推进状态机至 `MASTERED` 并按 `[1, 3, 7, 14]` 天排下次复测。"""
-        grading = self.grader.grade_question(variant_question, student_answer, grade=grade)
+        is_en = _is_english_mistake(mistake, variant_question)
+        grading = self.grader.grade_question(
+            variant_question,
+            student_answer,
+            grade=grade,
+            subject="英语" if is_en else "数学",
+        )
 
         if grading.is_full_score:
             updated = self.store.update_mistake_status(
@@ -387,7 +474,8 @@ class MistakeCoach:
             now=now,
         )
         eff = updated or mistake
-        prereqs = self.knowledge_map.get_prerequisites(mistake.knowledge_key)
+        active_km_v: Any = self.english_knowledge_map if is_en else self.knowledge_map
+        prereqs = active_km_v.get_prerequisites(mistake.knowledge_key)
         summary = (
             f"### 🛠️ 变式题还差一点点，继续加固！（`{eff.knowledge_key}`）\n"
             f"- **变式题**：{variant_question.prompt}\n"

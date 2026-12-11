@@ -16,11 +16,19 @@ import sqlite3
 
 from pydantic import BaseModel, Field
 
+from .english_knowledge_map import (
+    ENGLISH_CONCEPT_CARD_MAP,
+    ENGLISH_CONCEPTS_KB_ID,
+    ENGLISH_TEXTBOOK_KB_ID,
+    PrimaryEnglishKnowledgeMap,
+    get_default_english_knowledge_map,
+)
 from .knowledge_map import (
     PrimaryMathKnowledgeMap,
     get_default_knowledge_map,
     normalize_grade_semester,
 )
+from .lesson_tutor import LessonItem, _OFFLINE_CHANTS, _build_visual_diagram_spec
 from .llm import BaseK12LLM, ModelTier
 from .paper_grader import CONCEPTS_KB_ID, DEFAULT_K12_KB_DIR, TEXTBOOK_KB_ID
 from .schemas import KnowledgeRelationType
@@ -37,8 +45,16 @@ class ExpansionDirection(str, Enum):
     ALL = "all"                # 三维全景拓展
 
 
+class MemoryFlashcard(BaseModel):
+    """可翻转自测记忆卡片（正面提问/易混点，背面秒记结论与口诀）。"""
+
+    front: str
+    back: str
+    tag: str = "记忆卡"
+
+
 class ExpansionReport(BaseModel):
-    """三维知识拓展报告。"""
+    """三维知识拓展报告（含交互知识星图数据、矢量图解与翻转记忆卡）。"""
 
     knowledge_key: str
     topic_title: str
@@ -51,6 +67,10 @@ class ExpansionReport(BaseModel):
     contrast_section: str = ""
     extension_section: str = ""
     evidence_paths: list[str] = Field(default_factory=list)
+    graph_neighbors: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
+    visual_diagram: dict[str, object] = Field(default_factory=dict)
+    memory_chant: str = ""
+    flashcards: list[MemoryFlashcard] = Field(default_factory=list)
 
     def to_markdown(self) -> str:
         lines = [
@@ -71,7 +91,7 @@ class ExpansionReport(BaseModel):
 
 
 class DeepDiveReport(BaseModel):
-    """四维深入研究报告。"""
+    """四维深入研究报告（含知识星图、底层原理矢量图解与翻转记忆卡）。"""
 
     topic: str
     resolved_knowledge_key: str
@@ -81,6 +101,10 @@ class DeepDiveReport(BaseModel):
     dim3_boundary_and_counterexamples: str
     dim4_traps_and_checklist: str
     evidence_paths: list[str] = Field(default_factory=list)
+    graph_neighbors: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
+    visual_diagram: dict[str, object] = Field(default_factory=dict)
+    memory_chant: str = ""
+    flashcards: list[MemoryFlashcard] = Field(default_factory=list)
 
     def to_markdown(self) -> str:
         lines = [
@@ -166,30 +190,172 @@ class KnowledgeExpander:
         kb_dir: str | Path = DEFAULT_K12_KB_DIR,
         llm: BaseK12LLM | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
+        english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
     ) -> None:
         self.kb_dir = Path(kb_dir)
         self.llm = llm
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
+        self.english_knowledge_map = english_knowledge_map or get_default_english_knowledge_map()
 
-    def _resolve_knowledge_key(self, topic_or_key: str) -> str:
+    def _is_english_topic(self, topic_or_key: str, subject: str = "数学") -> bool:
+        subj = (subject or "").lower()
+        if "英语" in subj or "english" in subj:
+            return True
         raw = (topic_or_key or "").strip()
-        if raw in self.knowledge_map.topics:
+        if raw.startswith("en_") or raw in self.english_knowledge_map.topics:
+            return True
+        return False
+
+    def _resolve_knowledge_key(self, topic_or_key: str, *, is_english: bool = False) -> str:
+        km = self.english_knowledge_map if is_english else self.knowledge_map
+        raw = (topic_or_key or "").strip()
+        if raw in km.topics:
             return raw
+        low_raw = raw.lower()
         # 1) 标题精确/子串优先
-        for k, meta in self.knowledge_map.topics.items():
-            if raw in k or raw in meta.title or meta.title in raw:
+        for k, meta in km.topics.items():
+            if low_raw in k.lower() or low_raw in meta.title.lower() or meta.title.lower() in low_raw:
                 return k
-        # 2) 按关键词最长命中长度与命中总分择优（避免短词“分数”抢占“分数加减/同分母”）
+        # 2) 按关键词最长命中长度与命中总分择优
         best_key: str | None = None
         best_score: tuple[int, int] = (0, 0)
-        for k, meta in self.knowledge_map.topics.items():
-            matched_lens = [len(kw) for kw in meta.keywords if kw in raw or raw in kw]
+        for k, meta in km.topics.items():
+            matched_lens = [len(kw) for kw in meta.keywords if kw.lower() in low_raw or low_raw in kw.lower()]
             if matched_lens:
                 score = (max(matched_lens), sum(matched_lens))
                 if score > best_score:
                     best_score = score
                     best_key = k
         return best_key or raw
+
+    def _expand_english(
+        self,
+        resolved_key: str,
+        direction: ExpansionDirection,
+        grade: str,
+        semester: str,
+    ) -> ExpansionReport:
+        ekm = self.english_knowledge_map
+        meta = ekm.get_topic(resolved_key)
+        card = ENGLISH_CONCEPT_CARD_MAP.get(resolved_key)
+        title = meta.title if meta else resolved_key
+
+        prereqs = ekm.get_prerequisites(resolved_key)
+        contrasts = ekm.get_contrasts(resolved_key)
+        extensions = ekm.get_extensions(resolved_key)
+
+        def _pack_en(keys: list[str], rel: KnowledgeRelationType) -> list[dict[str, str]]:
+            out: list[dict[str, str]] = []
+            for k in keys[:4]:
+                m = ekm.get_topic(k)
+                note = ""
+                for e in ekm.edges:
+                    if e.relation_type != rel:
+                        continue
+                    if (rel == KnowledgeRelationType.PREREQ and e.from_key == k and e.to_key == resolved_key) or (
+                        rel != KnowledgeRelationType.PREREQ and (
+                            (e.from_key == resolved_key and e.to_key == k)
+                            or (rel == KnowledgeRelationType.CONTRAST and e.from_key == k and e.to_key == resolved_key)
+                        )
+                    ):
+                        note = e.note
+                        break
+                out.append({"key": k, "title": m.title if m else k, "note": note})
+            return out
+
+        neighbors = {
+            "prereq": _pack_en(prereqs, KnowledgeRelationType.PREREQ),
+            "contrast": _pack_en(contrasts, KnowledgeRelationType.CONTRAST),
+            "extension": _pack_en(extensions, KnowledgeRelationType.EXTENSION),
+        }
+
+        prereq_sec = ""
+        if direction in (ExpansionDirection.PREREQ, ExpansionDirection.ALL):
+            if neighbors["prereq"]:
+                lines = [f"- **{n['title']}**（`{n['key']}`）：{n['note'] or '重要前置词汇/语法基础'}" for n in neighbors["prereq"]]
+                prereq_sec = "\n".join(lines)
+            else:
+                prereq_sec = f"「{title}」属于小学英语启蒙起点，建议先用自然拼读大声跟读核心词 3 遍。"
+
+        contrast_sec = ""
+        if direction in (ExpansionDirection.CONTRAST, ExpansionDirection.ALL):
+            if neighbors["contrast"]:
+                lines = ["| 易混知识点 | 核心区别与避坑提醒 |", "| :--- | :--- |"]
+                for n in neighbors["contrast"]:
+                    lines.append(f"| {title} vs {n['title']} | {n['note'] or '注意单复数、人称与时态信号词差异'} |")
+                contrast_sec = "\n".join(lines)
+            elif card and card.common_mistakes:
+                lines = ["| 常见错例 | 正确写法与解析 |", "| :--- | :--- |"]
+                for w, f in card.common_mistakes:
+                    lines.append(f"| `{w}` | {f} |")
+                contrast_sec = "\n".join(lines)
+
+        ext_sec = ""
+        if direction in (ExpansionDirection.EXTENSION, ExpansionDirection.ALL):
+            ex_lines = list(card.example_sentences) if card else []
+            ext_targets = "、".join(n["title"] for n in neighbors["extension"])
+            ext_sec = (
+                f"- **生活情境迁移**：试着用本节句型和家人做 3 轮英文小对话"
+                + (f"（可自然衔接「{ext_targets}」）。\n" if ext_targets else "。\n")
+                + ("\n".join(f"  - 示范句：`{s}`" for s in ex_lines[:2]) if ex_lines else "")
+            )
+
+        chant = card.chant if card else f"大声跟读记发音，语法规则勤对比，攻克「{title}」超轻松！"
+        flashcards = [MemoryFlashcard(tag="英语金句", front=f"「{title}」最核心的一句记忆口诀是什么？", back=chant)]
+        if card and card.common_mistakes:
+            w, f = card.common_mistakes[0]
+            flashcards.append(MemoryFlashcard(tag="避坑必考", front=f"这句话哪里错了？`{w}`", back=f))
+        if card and card.example_sentences:
+            flashcards.append(MemoryFlashcard(tag="高频例句", front=f"请脱口而出 1 句「{title}」课本经典例句：", back=card.example_sentences[0]))
+
+        return ExpansionReport(
+            knowledge_key=resolved_key,
+            topic_title=title,
+            grade=f"{grade}{semester}",
+            direction=direction,
+            prereq_keys=prereqs,
+            contrast_keys=contrasts,
+            extension_keys=extensions,
+            prereq_section=prereq_sec,
+            contrast_section=contrast_sec,
+            extension_section=ext_sec,
+            evidence_paths=[f"英语概念卡 / {title}"],
+            graph_neighbors=neighbors,
+            visual_diagram={},
+            memory_chant=chant,
+            flashcards=flashcards[:3],
+        )
+
+    def _deep_dive_english(self, topic: str, resolved_key: str, grade: str, semester: str) -> DeepDiveReport:
+        card = ENGLISH_CONCEPT_CARD_MAP.get(resolved_key)
+        exp = self._expand_english(resolved_key, ExpansionDirection.ALL, grade, semester)
+        title = card.title if card else topic
+        d1 = (card.summary + "\n\n" + "\n".join(f"- {r}" for r in card.core_rules)) if card else f"深入掌握「{title}」的语义逻辑与句型结构。"
+        d2 = (
+            "英语表达同样可以“一意多说”：\n" + "\n".join(f"- 表达 {i}：`{s}`" for i, s in enumerate(card.example_sentences, start=1))
+            if (card and card.example_sentences)
+            else "结合缩写形式（如 `I'm`）与完整形式（`I am`）灵活切换口语与书面表达。"
+        )
+        d3 = (
+            "\n".join(f"- ❌ 反例：`{w}` → ✅ 纠正：{f}" for w, f in card.common_mistakes)
+            if (card and card.common_mistakes)
+            else "注意区分中英文语序差异与不可数名词边界。"
+        )
+        d4 = f"- **自查三步**：① 句首与专有名词/`I` 是否大写；② 单复数/三单/时态是否一致；③ 句尾标点是否齐全。\n- **记忆口诀**：> {exp.memory_chant}"
+        return DeepDiveReport(
+            topic=title,
+            resolved_knowledge_key=resolved_key,
+            grade=f"{grade}{semester}",
+            dim1_underlying_principle=d1,
+            dim2_multi_solutions=d2,
+            dim3_boundary_and_counterexamples=d3,
+            dim4_traps_and_checklist=d4,
+            evidence_paths=exp.evidence_paths,
+            graph_neighbors=exp.graph_neighbors,
+            visual_diagram={},
+            memory_chant=exp.memory_chant,
+            flashcards=exp.flashcards,
+        )
 
     def _lookup_evidence(self, keys: list[str], grade: str, limit: int = 4) -> tuple[str, list[str]]:
         meta_db = self.kb_dir / "kb_meta.db"
@@ -261,6 +427,92 @@ class KnowledgeExpander:
                 return e.note
         return ""
 
+    def _build_visual_extras(
+        self,
+        resolved_key: str,
+        topic_title: str,
+        grade: str,
+        semester: str,
+    ) -> tuple[dict[str, list[dict[str, str]]], dict[str, object], str, list[MemoryFlashcard]]:
+        """构建知识关系星图节点、矢量图解 spec、记忆金句与翻转记忆卡。"""
+        prereqs = self.knowledge_map.get_prerequisites(resolved_key)
+        contrasts = self.knowledge_map.get_contrasts(resolved_key)
+        extensions = self.knowledge_map.get_extensions(resolved_key)
+
+        def _pack_nodes(keys: list[str], rel: KnowledgeRelationType) -> list[dict[str, str]]:
+            out: list[dict[str, str]] = []
+            for k in keys[:4]:
+                m = self.knowledge_map.get_topic(k)
+                note = self._edge_note(k, resolved_key, rel) if rel == KnowledgeRelationType.PREREQ else self._edge_note(resolved_key, k, rel)
+                out.append({"key": k, "title": m.title if m else k, "note": note})
+            return out
+
+        neighbors = {
+            "prereq": _pack_nodes(prereqs, KnowledgeRelationType.PREREQ),
+            "contrast": _pack_nodes(contrasts, KnowledgeRelationType.CONTRAST),
+            "extension": _pack_nodes(extensions, KnowledgeRelationType.EXTENSION),
+        }
+
+        dummy_lesson = LessonItem(
+            lesson_id="exp_visual",
+            grade=grade,
+            semester=semester,
+            unit_index=1,
+            unit_title=topic_title,
+            section_index=1,
+            section_title=topic_title,
+            knowledge_keys=[resolved_key] if resolved_key in self.knowledge_map.topics else [],
+        )
+        visual = _build_visual_diagram_spec(dummy_lesson, "")
+
+        chant = _OFFLINE_CHANTS.get(
+            resolved_key,
+            f"吃透「{topic_title}」三字诀：懂原理、辨易混、查单位，一题多解记得牢！",
+        )
+
+        # 生成 3 张高记忆度翻转卡片
+        flashcards = self._build_flashcards(resolved_key, topic_title, neighbors, chant)
+        return neighbors, visual, chant, flashcards
+
+    @staticmethod
+    def _build_flashcards(
+        key: str,
+        title: str,
+        neighbors: dict[str, list[dict[str, str]]],
+        chant: str,
+    ) -> list[MemoryFlashcard]:
+        if key == "08_分数加减法":
+            return [
+                MemoryFlashcard(tag="核心原理", front="为什么 1/8 + 3/8 不能把分母也加起来变成 4/16？", back="分母 8 表示每一份的大小，合起来时每份大小不变，只加份数（分子 1+3=4），得 4/8 = 1/2！"),
+                MemoryFlashcard(tag="避坑必考", front="遇到 1 - 3/7 怎么算最快最稳？", back="先把整数 1 变形成与减数同分母的假分数 7/7，再算 7/7 - 3/7 = 4/7！"),
+                MemoryFlashcard(tag="交卷自查", front="算出结果是 3/6 或 4/8 就结束了吗？", back="还没完工！必须把分子分母同除以相同的数，化成最简分数 1/2！"),
+            ]
+        if key == "18_平面图形与周长":
+            return [
+                MemoryFlashcard(tag="易混秒辨", front="周长和面积怎么一句话分清？", back="周长看外边框（围篱笆，长度单位厘米/米）；面积看里面大小（铺地砖，带“平方”）！"),
+                MemoryFlashcard(tag="经典反例", front="长方形剪掉右上角一个小长方形，周长会变短吗？", back="不会！把凹进去的两条边向外平移补齐，周长竟然完全不变！"),
+                MemoryFlashcard(tag="生活陷阱", front="菜园有一面靠墙，求篱笆长度能直接套 (长+宽)×2 吗？", back="不能！靠墙的那条边不用围篱笆，画图数清只需要围哪 3 条边！"),
+            ]
+        if key == "07_分数的意义与大小":
+            return [
+                MemoryFlashcard(tag="黄金前提", front="随便切 4 块饼，其中 1 块一定是 1/4 吗？", back="不一定！必须“平均分”（每份大小完全相等），每份才是 1/4！"),
+                MemoryFlashcard(tag="比大小口诀", front="同样大的蛋糕，1/3 块和 1/6 块哪个大？", back="1/3 > 1/6！分母越大代表分得越碎，每一份反而越小！"),
+                MemoryFlashcard(tag="反例提醒", front="大披萨的 1/2 和小披萨的 1/2 一样大吗？", back="不一样！比较分数对应具体大小时，前提是整体（单位“1”）相同！"),
+            ]
+
+        cards: list[MemoryFlashcard] = [
+            MemoryFlashcard(tag="核心金句", front=f"「{title}」最核心的一句记忆口诀是什么？", back=chant),
+        ]
+        if neighbors["prereq"]:
+            p = neighbors["prereq"][0]
+            cards.append(MemoryFlashcard(tag="前置基石", front=f"学好「{title}」前，必须先打牢哪个前置知识？", back=f"{p['title']}：{p['note'] or '它是本节的重要基础'}"))
+        if neighbors["contrast"]:
+            c = neighbors["contrast"][0]
+            cards.append(MemoryFlashcard(tag="易混辨析", front=f"「{title}」最容易和哪个知识点搞混？", back=f"{c['title']}：{c['note'] or '注意区分定义与单位'}"))
+        else:
+            cards.append(MemoryFlashcard(tag="自查三步", front=f"做完「{title}」题目交卷前必查哪 3 项？", back="① 条件与单位是否统一；② 计算结果是否最简；③ 应用题答句是否完整！"))
+        return cards[:3]
+
     # ------------------------------------------------------------------
     # 1. 三维拓展（expand）
     # ------------------------------------------------------------------
@@ -271,9 +523,13 @@ class KnowledgeExpander:
         direction: ExpansionDirection | str = ExpansionDirection.ALL,
         grade: str = "小学三年级",
         semester: str = "上册",
+        subject: str = "数学",
     ) -> ExpansionReport:
-        """围绕指定知识点展开三维拓展（前置补基 / 横向易混对比 / 向上拔高应用）。"""
+        """围绕指定知识点展开三维拓展（前置补基 / 横向易混对比 / 向上拔高应用，支持数学与英语）。"""
         dir_enum = ExpansionDirection(direction)
+        if self._is_english_topic(knowledge_key, subject):
+            en_key = self._resolve_knowledge_key(knowledge_key, is_english=True)
+            return self._expand_english(en_key, dir_enum, grade, semester)
         resolved_key = self._resolve_knowledge_key(knowledge_key)
         meta = self.knowledge_map.get_topic(resolved_key)
         topic_title = meta.title if meta else resolved_key
@@ -321,6 +577,10 @@ class KnowledgeExpander:
         if dir_enum in (ExpansionDirection.EXTENSION, ExpansionDirection.ALL) and not ext_sec:
             ext_sec = self._build_offline_extension(resolved_key, topic_title, extensions, allowed_set)
 
+        neighbors, visual, chant, flashcards = self._build_visual_extras(
+            resolved_key, topic_title, grade, semester
+        )
+
         return ExpansionReport(
             knowledge_key=resolved_key,
             topic_title=topic_title,
@@ -333,6 +593,10 @@ class KnowledgeExpander:
             contrast_section=contrast_sec if dir_enum in (ExpansionDirection.CONTRAST, ExpansionDirection.ALL) else "",
             extension_section=ext_sec if dir_enum in (ExpansionDirection.EXTENSION, ExpansionDirection.ALL) else "",
             evidence_paths=evidence_paths,
+            graph_neighbors=neighbors,
+            visual_diagram=visual,
+            memory_chant=chant,
+            flashcards=flashcards,
         )
 
     def _build_offline_prereq(self, key: str, title: str, prereqs: list[str]) -> str:
@@ -430,21 +694,30 @@ class KnowledgeExpander:
         *,
         grade: str = "小学三年级",
         semester: str = "上册",
+        subject: str = "数学",
     ) -> DeepDiveReport:
-        """围绕指定主题输出 4 维深入研究报告（底层原理 / 一题多解 / 边界反例 / 陷阱与口诀）。"""
+        """围绕指定主题输出 4 维深入研究报告（支持数学与英语）。"""
+        if self._is_english_topic(topic, subject):
+            en_key = self._resolve_knowledge_key(topic, is_english=True)
+            return self._deep_dive_english(topic, en_key, grade, semester)
         resolved_key = self._resolve_knowledge_key(topic)
         meta = self.knowledge_map.get_topic(resolved_key)
         display_topic = f"{topic}（{meta.title}）" if (meta and meta.title not in topic) else topic
         context_text, evidence_paths = self._lookup_evidence([resolved_key], grade=grade)
 
+        topic_title = meta.title if meta else topic
+        neighbors, visual, chant, flashcards = self._build_visual_extras(
+            resolved_key, topic_title, grade, semester
+        )
+
         if self.llm is not None:
             sys_prompt = (
-                f"你是擅长数学思维深研的{grade}名师，请针对主题「{display_topic}」输出 4 维深入研究报告：\n"
-                "1. `dim1_underlying_principle`：底层原理（为什么这样算，用孩子听得懂的直观模型讲透）；\n"
-                "2. `dim2_multi_solutions`：一题多解对比（给出 1 道代表例题与至少 2 种解法横向对比优劣）；\n"
-                "3. `dim3_boundary_and_counterexamples`：边界与反例实验（什么情况下公式失效或直觉出错）；\n"
-                "4. `dim4_traps_and_checklist`：出题陷阱清单与 1 句朗朗上口的自查口诀。\n"
-                "严格不超纲，只输出纯 JSON 对象。"
+                f"你是擅长用生动比喻与直观图解讲透数学的{grade}名师，请针对主题「{display_topic}」输出 4 维深入研究报告：\n"
+                "1. `dim1_underlying_principle`：底层原理（用生活比喻+分点短句讲清为什么这样算，拒绝大段文字墙）；\n"
+                "2. `dim2_multi_solutions`：一题多解对比（给出 1 道代表例题与至少 2 种解法，分行对比优劣）；\n"
+                "3. `dim3_boundary_and_counterexamples`：边界与反例实验（分点列出 2~3 个让人恍然大悟的反例/边界）；\n"
+                "4. `dim4_traps_and_checklist`：出题陷阱清单 + 1 句押韵好记的自查口诀。\n"
+                "严格不超纲，多用换行与小图标让孩子爱看易记，只输出纯 JSON 对象。"
             )
             usr_prompt = f"学段：{grade}{semester}\n锚定知识点：{resolved_key}\n\n【双库参考资料】\n{context_text or '（无）'}"
             res = self.llm.complete_structured(
@@ -465,6 +738,10 @@ class KnowledgeExpander:
                     dim3_boundary_and_counterexamples=p.dim3_boundary_and_counterexamples,
                     dim4_traps_and_checklist=p.dim4_traps_and_checklist,
                     evidence_paths=evidence_paths,
+                    graph_neighbors=neighbors,
+                    visual_diagram=visual,
+                    memory_chant=chant,
+                    flashcards=flashcards,
                 )
 
         # 离线 0 API 费用四维深研输出
@@ -495,4 +772,8 @@ class KnowledgeExpander:
             dim3_boundary_and_counterexamples=d3,
             dim4_traps_and_checklist=d4,
             evidence_paths=evidence_paths,
+            graph_neighbors=neighbors,
+            visual_diagram=visual,
+            memory_chant=chant,
+            flashcards=flashcards,
         )

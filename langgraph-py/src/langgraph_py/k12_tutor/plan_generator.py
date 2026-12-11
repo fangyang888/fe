@@ -13,6 +13,10 @@ from collections import Counter
 from datetime import datetime
 import uuid
 
+from .english_knowledge_map import (
+    PrimaryEnglishKnowledgeMap,
+    get_default_english_knowledge_map,
+)
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .llm import BaseK12LLM, ModelTier
 from .schemas import DailyTask, K12MistakeType, MistakeRecord, StudentMastery, StudyPlan
@@ -28,12 +32,20 @@ _MISTAKE_CN: dict[str, str] = {
 }
 
 
-def render_study_plan_md(plan: StudyPlan, *, knowledge_map: PrimaryMathKnowledgeMap | None = None) -> str:
-    """将结构化 `StudyPlan` 渲染为可直接打印或发给家长的清晰 Markdown 计划表。"""
+def render_study_plan_md(
+    plan: StudyPlan,
+    *,
+    knowledge_map: PrimaryMathKnowledgeMap | None = None,
+    english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
+) -> str:
+    """将结构化 `StudyPlan` 渲染为可直接打印或发给家长的清晰 Markdown 计划表（兼容数学与英语）。"""
     km = knowledge_map or get_default_knowledge_map()
+    ekm = english_knowledge_map or get_default_english_knowledge_map()
 
     def _fmt_topic(k: str) -> str:
-        meta = km.get_topic(k)
+        meta = ekm.get_topic(k) if k.startswith("en_") else km.get_topic(k)
+        if meta is None:
+            meta = km.get_topic(k) or ekm.get_topic(k)
         return f"{meta.title}（`{k}`）" if meta else f"`{k}`"
 
     priority_str = " → ".join(_fmt_topic(k) for k in plan.priority_knowledge_order) or "按当前教材进度稳步推进"
@@ -75,10 +87,12 @@ class StudyPlanGenerator:
         store: K12StudyStore,
         llm: BaseK12LLM | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
+        english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
     ) -> None:
         self.store = store
         self.llm = llm
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
+        self.english_knowledge_map = english_knowledge_map or get_default_english_knowledge_map()
 
     def generate_plan(
         self,
@@ -88,19 +102,37 @@ class StudyPlanGenerator:
         daily_minutes: int = 25,
         grade: str = "小学三年级",
         semester: str = "上册",
+        subject: str = "数学",
         weak_threshold: float = 0.85,
         auto_save: bool = True,
         now: datetime | None = None,
     ) -> StudyPlan:
-        """为指定学生生成结构化阶段学习方案（严格遵循前置拓扑顺序 + 错因配比）。"""
+        """为指定学生生成结构化阶段学习方案（支持数学与英语，严格遵循前置拓扑顺序 + 错因配比）。"""
+        if "英语" in (subject or "") or "english" in (subject or "").lower():
+            return self._generate_english_plan(
+                student_id=student_id,
+                horizon_days=horizon_days,
+                daily_minutes=daily_minutes,
+                grade=grade,
+                semester=semester,
+                weak_threshold=weak_threshold,
+                auto_save=auto_save,
+                now=now,
+            )
         days = max(1, min(30, int(horizon_days)))
         minutes = max(10, min(120, int(daily_minutes)))
 
-        # 1) 汇总三大档案数据源
-        mastery_list = self.store.get_student_mastery(student_id)
+        # 1) 汇总三大档案数据源（按学科过滤，避免数学方案混入英语 en_* 知识点）
+        mastery_list = [m for m in self.store.get_student_mastery(student_id) if not m.knowledge_key.startswith("en_")]
         mastery_by_key: dict[str, StudentMastery] = {m.knowledge_key: m for m in mastery_list}
-        due_mistakes = self.store.get_due_mistakes(student_id, as_of=now, limit=30)
-        recent_reports = self.store.list_grading_reports(student_id, limit=5)
+        due_mistakes = [
+            mk for mk in self.store.get_due_mistakes(student_id, as_of=now, limit=30)
+            if not mk.knowledge_key.startswith("en_")
+        ]
+        recent_reports = [
+            r for r in self.store.list_grading_reports(student_id, limit=10)
+            if "英语" not in r.subject and "english" not in r.subject.lower()
+        ][:5]
 
         mistake_dist: Counter[str] = Counter()
         for rep in recent_reports:
@@ -425,3 +457,124 @@ class StudyPlanGenerator:
                 "【第 3 分钟 · 正向收尾】完成当日验收后及时给一个具体表扬：“今天专注完成了 25 分钟计划，节奏特别棒！”"
             )
         return scripts
+
+    def _generate_english_plan(
+        self,
+        *,
+        student_id: str,
+        horizon_days: int = 7,
+        daily_minutes: int = 25,
+        grade: str = "小学三年级",
+        semester: str = "上册",
+        weak_threshold: float = 0.85,
+        auto_save: bool = True,
+        now: datetime | None = None,
+    ) -> StudyPlan:
+        """生成小学英语（PEP）专属 7/14 天学习方案：5 分钟到期单词听写 + 10 分钟课文点读跟读 + 10 分钟专项微测。"""
+        days = max(1, min(30, int(horizon_days)))
+        minutes = max(10, min(120, int(daily_minutes)))
+        ekm = self.english_knowledge_map
+
+        mastery_list = [m for m in self.store.get_student_mastery(student_id) if m.knowledge_key.startswith("en_")]
+        mastery_by_key = {m.knowledge_key: m for m in mastery_list}
+        due_mistakes = [
+            mk for mk in self.store.get_due_mistakes(student_id, as_of=now, limit=30)
+            if mk.knowledge_key.startswith("en_")
+        ]
+        due_vocab = self.store.get_due_vocab(student_id, as_of=now, limit=20)
+        allowed_keys = ekm.get_grade_allowed_keys(grade, semester)
+        allowed_set = set(allowed_keys)
+
+        raw_weak = [m.knowledge_key for m in mastery_list if m.mastery_score < weak_threshold]
+        for mk in due_mistakes:
+            if mk.knowledge_key not in raw_weak and mk.knowledge_key in ekm.topics:
+                raw_weak.append(mk.knowledge_key)
+
+        is_cold_start = not raw_weak and not mastery_list
+        if is_cold_start:
+            candidate_keys = allowed_keys[:3] if len(allowed_keys) >= 3 else list(allowed_keys)
+        else:
+            if not raw_weak:
+                raw_weak = [m.knowledge_key for m in mastery_list[:2]]
+            candidate_keys = list(dict.fromkeys(raw_weak))
+            for wk in list(raw_weak):
+                for prereq in ekm.get_prerequisites(wk):
+                    if prereq not in allowed_set:
+                        continue
+                    pm = mastery_by_key.get(prereq)
+                    if pm is None or pm.mastery_score < weak_threshold:
+                        if prereq not in candidate_keys:
+                            candidate_keys.append(prereq)
+
+        priority_order = ekm.topological_weakness_order(candidate_keys)
+
+        def _en_title(k: str) -> str:
+            t = ekm.get_topic(k)
+            return t.title if t else k
+
+        m_vocab = max(5, round(minutes * 0.25))
+        m_read = max(5, round(minutes * 0.40))
+        m_quiz = max(5, minutes - m_vocab - m_read)
+        due_word_preview = "、".join(w["word"] for w in due_vocab[:5]) if due_vocab else "本单元核心词 5 个"
+
+        daily_schedule: list[DailyTask] = []
+        core_days = max(1, days - 1) if days >= 2 else 1
+        for day_idx in range(1, days + 1):
+            if days >= 2 and day_idx == days:
+                focus_key = priority_order[-1] if priority_order else (allowed_keys[0] if allowed_keys else "en_01_greetings_intro")
+                focus_title = _en_title(focus_key)
+                daily_schedule.append(
+                    DailyTask(
+                        day_index=day_idx,
+                        focus_knowledge_key=focus_key,
+                        estimated_minutes=minutes,
+                        tasks=[
+                            f"【听写总复习 · {m_vocab}分钟】复听本周到期单词（{due_word_preview}），全对即进入下一艾宾浩斯阶段。",
+                            f"【单元综合听力+读写测 · {m_read + m_quiz}分钟】完成 1 套 PEP「{focus_title}」含听力+听写+连词成句综合小卷，自动改卷更新掌握度。",
+                        ],
+                        goal_check="本周听写正确率 >= 90%，综合验收卷得分率 >= 85%！",
+                    )
+                )
+                continue
+
+            topic_idx = min(len(priority_order) - 1, ((day_idx - 1) * len(priority_order)) // core_days)
+            focus_key = priority_order[topic_idx]
+            focus_title = _en_title(focus_key)
+            daily_schedule.append(
+                DailyTask(
+                    day_index=day_idx,
+                    focus_knowledge_key=focus_key,
+                    estimated_minutes=minutes,
+                    tasks=[
+                        f"【到期单词听写 · {m_vocab}分钟】点播音频听写今日到期词汇（{due_word_preview}），拼错词立刻切换 0.75x 慢速跟读两遍。",
+                        f"【PEP 课文点读与分角色跟读 · {m_read}分钟】学习「{focus_title}」5 步微课：先整段听原声，再开启“隐藏一个角色”给课本配音！",
+                        f"【语法/听力微测 · {m_quiz}分钟】完成 2~3 道「{focus_title}」听力选择或连词成句题，交卷前检查首字母大写、专有名词大写与句尾标点。",
+                    ],
+                    goal_check=f"能流利跟读「{focus_title}」核心对话，听写与微测正确率 >= 85%。",
+                )
+            )
+
+        ordered_names = " → ".join(_en_title(k) for k in priority_order)
+        diagnosis = (
+            f"为学生 `{student_id}` 定制了 {days} 天（每日 {minutes} 分钟）PEP 小学英语听说读写方案："
+            f"当前有 **{len(due_vocab)} 个到期复习词**、**{len(due_mistakes)} 道英语错题**。"
+            f"按英语知识图谱前置依赖，将依次攻克 **{ordered_names}**！"
+        )
+        parent_guidance = [
+            f"【第 1 分钟 · 手机一键播音抽查】家长无需自己念英文！直接打开网页/手机端点击「单词听写本」播放音频，让孩子听原声默写 3 个词（{due_word_preview}）。",
+            "【第 2 分钟 · 角色配音互动】打开今日 PEP 课文对话，点击“隐藏一个角色”，家长点播一句、孩子脱口接下一句，把英语变成亲子小游戏！",
+            "【第 3 分钟 · 三查口令收尾】检查连词成句或写话时只问一句：“句首大写了吗？人名和 I 大写了吗？句尾标点加上了吗？”",
+        ]
+
+        plan = StudyPlan(
+            plan_id=f"en_plan_{uuid.uuid4().hex[:10]}",
+            student_id=student_id,
+            horizon_days=days,
+            diagnosis_summary=diagnosis,
+            priority_knowledge_order=priority_order,
+            daily_schedule=daily_schedule,
+            parent_guidance=parent_guidance,
+        )
+        if auto_save:
+            self.store.save_study_plan(plan, now=now)
+        return plan

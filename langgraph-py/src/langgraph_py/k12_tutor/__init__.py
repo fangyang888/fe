@@ -1,5 +1,41 @@
 """`k12_tutor` — 中小学智能学习辅导、整卷批改、错题闭环、学习方案与 LangGraph 编排系统（M1 ~ M4 完整导出）。"""
 
+from .english_knowledge_map import (
+    ENGLISH_CONCEPT_CARD_MAP,
+    ENGLISH_CONCEPT_CARDS,
+    ENGLISH_CONCEPTS_KB_ID,
+    ENGLISH_TEXTBOOK_KB_ID,
+    PEP_UNIT_MAPPINGS,
+    PRIMARY_ENGLISH_EDGES,
+    PRIMARY_ENGLISH_TOPICS,
+    EnglishConceptCard,
+    PrimaryEnglishKnowledgeMap,
+    get_default_english_knowledge_map,
+    seed_english_concepts_kb,
+)
+from .english_lesson_tutor import (
+    EnglishLessonTeachingPack,
+    EnglishLessonTutor,
+    WordCard,
+    build_word_skeleton,
+)
+from .english_question_gen import (
+    EnglishQuestionGenMode,
+    EnglishQuestionGenerator,
+    GeneratedEnglishPaperBundle,
+    render_english_student_paper_md,
+    render_english_teacher_key_md,
+)
+from .english_verifier import (
+    EnglishVerifyOutcome,
+    detect_common_english_grammar_pitfalls,
+    expand_english_contractions,
+    format_spelling_diff,
+    levenshtein_distance,
+    validate_sentence_order_tokens,
+    verify_english_sentence,
+    verify_english_spelling,
+)
 from .expander import (
     DeepDiveReport,
     ExpansionDirection,
@@ -73,6 +109,7 @@ from .paper_grader import (
     TEXTBOOK_KB_ID,
     EvidenceBundle,
     K12PaperGrader,
+    build_default_english_writing_rubric,
     build_default_word_problem_rubric,
     close_shared_kb_managers,
     get_shared_kb_manager,
@@ -86,6 +123,7 @@ from .question_gen import (
     QuestionGenMode,
     QuestionGenerator,
     VerificationAuditEntry,
+    build_question_visual,
     render_student_paper_md,
     render_teacher_key_md,
 )
@@ -113,14 +151,47 @@ from .store import (
     FORGETTING_CURVE_DAYS,
     K12StudyStore,
 )
+from .vocab_trainer import (
+    VocabDictationItem,
+    VocabRecord,
+    VocabReviewOutcome,
+    VocabTrainer,
+)
+
+
+_TTS_EXPORTS = {
+    "DEFAULT_AUDIO_CACHE_DIR",
+    "DEFAULT_COSYVOICE_MODEL",
+    "VOICE_PRESETS",
+    "AudioAsset",
+    "DialogueTurn",
+    "DialogueAudioBundle",
+    "AudioCacheStats",
+    "AudioSyncReport",
+    "BaseK12TTS",
+    "MockK12TTS",
+    "MacOSSayFallbackTTS",
+    "DashScopeCosyVoiceTTS",
+    "RemoteAudioCacheBackend",
+    "InMemoryRemoteAudioCache",
+    "FeishuDriveAudioCache",
+    "K12TTSService",
+    "build_default_tts",
+    "compute_audio_cache_key",
+    "resolve_dashscope_api_key",
+}
 
 
 def __getattr__(name: str):
-    """按需懒加载 web_app 导出，避免 `python -m langgraph_py.k12_tutor.web_app` 触发 runpy 重复导入警告。"""
+    """按需懒加载 web_app 与 tts 导出，避免 `python -m ...` 触发 runpy 重复导入警告。"""
     if name in ("create_k12_web_app", "detect_lan_ip"):
         from . import web_app
 
         return getattr(web_app, name)
+    if name in _TTS_EXPORTS:
+        from . import tts
+
+        return getattr(tts, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
@@ -185,6 +256,7 @@ __all__ = [
     "TEXTBOOK_KB_ID",
     "EvidenceBundle",
     "K12PaperGrader",
+    "build_default_english_writing_rubric",
     "build_default_word_problem_rubric",
     "get_shared_kb_manager",
     "close_shared_kb_managers",
@@ -200,6 +272,7 @@ __all__ = [
     "VerificationAuditEntry",
     "GeneratedPaperBundle",
     "QuestionGenerator",
+    "build_question_visual",
     "render_student_paper_md",
     "render_teacher_key_md",
     # mistake_coach (M3)
@@ -228,4 +301,60 @@ __all__ = [
     # web_app (M5)
     "detect_lan_ip",
     "create_k12_web_app",
+    # english_knowledge_map (E1)
+    "ENGLISH_CONCEPTS_KB_ID",
+    "ENGLISH_TEXTBOOK_KB_ID",
+    "ENGLISH_CONCEPT_CARDS",
+    "ENGLISH_CONCEPT_CARD_MAP",
+    "PRIMARY_ENGLISH_TOPICS",
+    "PRIMARY_ENGLISH_EDGES",
+    "PEP_UNIT_MAPPINGS",
+    "EnglishConceptCard",
+    "PrimaryEnglishKnowledgeMap",
+    "get_default_english_knowledge_map",
+    "seed_english_concepts_kb",
+    # english_verifier (E2)
+    "EnglishVerifyOutcome",
+    "levenshtein_distance",
+    "expand_english_contractions",
+    "format_spelling_diff",
+    "detect_common_english_grammar_pitfalls",
+    "verify_english_spelling",
+    "verify_english_sentence",
+    "validate_sentence_order_tokens",
+    # english_lesson_tutor & english_question_gen (E3)
+    "WordCard",
+    "EnglishLessonTeachingPack",
+    "EnglishLessonTutor",
+    "build_word_skeleton",
+    "EnglishQuestionGenMode",
+    "GeneratedEnglishPaperBundle",
+    "EnglishQuestionGenerator",
+    "render_english_student_paper_md",
+    "render_english_teacher_key_md",
+    # vocab_trainer (E4)
+    "VocabRecord",
+    "VocabDictationItem",
+    "VocabReviewOutcome",
+    "VocabTrainer",
+    # tts (E1)
+    "DEFAULT_AUDIO_CACHE_DIR",
+    "DEFAULT_COSYVOICE_MODEL",
+    "VOICE_PRESETS",
+    "AudioAsset",
+    "DialogueTurn",
+    "DialogueAudioBundle",
+    "AudioCacheStats",
+    "AudioSyncReport",
+    "BaseK12TTS",
+    "MockK12TTS",
+    "MacOSSayFallbackTTS",
+    "DashScopeCosyVoiceTTS",
+    "RemoteAudioCacheBackend",
+    "InMemoryRemoteAudioCache",
+    "FeishuDriveAudioCache",
+    "K12TTSService",
+    "build_default_tts",
+    "compute_audio_cache_key",
+    "resolve_dashscope_api_key",
 ]

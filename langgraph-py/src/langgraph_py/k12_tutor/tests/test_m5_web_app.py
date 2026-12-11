@@ -107,6 +107,20 @@ class TestK12WebApp(unittest.TestCase):
         self.assertEqual(r_gen.status_code, 200)
         gen_data = r_gen.json()
         self.assertEqual(len(gen_data["paper"]["questions"]), 6)
+        # 所有 6 道经典演示题均自带无剧透 visual_diagram
+        for q in gen_data["paper"]["questions"]:
+            self.assertTrue(bool(q["visual_diagram"].get("kind")), f"第 {q['seq_no']} 题缺少配图")
+            # 确认配图规格中绝不泄露标准答案（如 20厘米、60厘米、5/7）
+            if q["exact_answer"] and len(q["exact_answer"]) >= 2:
+                self.assertNotIn(q["exact_answer"], str(q["visual_diagram"]))
+
+        # 自动出 4 题同样带无剧透配图
+        r_auto = self.client.post(
+            "/api/exam/generate",
+            json={"student_id": "web_stu", "grade": "三年级", "semester": "上册", "mode": "micro_quiz", "num_questions": 4},
+        )
+        self.assertEqual(r_auto.status_code, 200)
+        self.assertTrue(all(bool(q["visual_diagram"].get("kind")) for q in r_auto.json()["paper"]["questions"]))
 
         r_grade = self.client.post(
             "/api/exam/grade",
@@ -180,6 +194,10 @@ class TestK12WebApp(unittest.TestCase):
         )
         self.assertEqual(r_exp.status_code, 200)
         self.assertIn("平面图形面积", r_exp.json()["markdown"])
+        exp_rep = r_exp.json()["report"]
+        self.assertTrue(bool(exp_rep["visual_diagram"].get("kind")))
+        self.assertGreaterEqual(len(exp_rep["flashcards"]), 2)
+        self.assertTrue(bool(exp_rep["graph_neighbors"]["contrast"]))
 
         r_dd = self.client.post(
             "/api/expand",
@@ -187,6 +205,8 @@ class TestK12WebApp(unittest.TestCase):
         )
         self.assertEqual(r_dd.status_code, 200)
         self.assertIn("① 底层原理", r_dd.json()["markdown"])
+        self.assertGreaterEqual(len(r_dd.json()["report"]["flashcards"]), 2)
+        self.assertTrue(bool(r_dd.json()["report"]["memory_chant"]))
 
 
 if __name__ == "__main__":

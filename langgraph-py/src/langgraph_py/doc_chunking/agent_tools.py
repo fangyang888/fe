@@ -13,6 +13,7 @@
 """
 
 from pathlib import Path
+import threading
 from typing import Any
 
 from langchain_core.tools import BaseTool, tool
@@ -35,6 +36,7 @@ def create_kb_tools(
     """
     resolved_dir = Path(storage_dir)
     extra_kwargs = dict(kb_kwargs or {})
+    tool_lock = threading.RLock()
 
     def _open_kb() -> KnowledgeBaseManager:
         return KnowledgeBaseManager(storage_dir=resolved_dir, **extra_kwargs)
@@ -48,7 +50,7 @@ def create_kb_tools(
             kb_id: 可选，指定要查看的知识库 ID；留空则列出全部知识库的文件。
         """
         target_kb = kb_id.strip() or None
-        with _open_kb() as kb:
+        with tool_lock, _open_kb() as kb:
             records = kb.list_files(kb_id=target_kb)
         if not records:
             scope = f"知识库 '{target_kb}'" if target_kb else "当前知识库存储目录"
@@ -85,7 +87,7 @@ def create_kb_tools(
         safe_top_k = max(1, min(int(top_k), 12))
         mode = search_mode if search_mode in ("hybrid", "vector", "bm25") else "hybrid"
 
-        with _open_kb() as kb:
+        with tool_lock, _open_kb() as kb:
             res = kb.search(
                 kb_id=target_kb,
                 query=query,
@@ -120,7 +122,7 @@ def create_kb_tools(
             doc_id: 逻辑文档唯一 ID（如 `f_xxx_doc_0005`）
         """
         cleaned_id = doc_id.strip()
-        with _open_kb() as kb:
+        with tool_lock, _open_kb() as kb:
             doc = kb.docstore.get(cleaned_id)
 
         if doc is None:

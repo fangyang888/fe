@@ -1,375 +1,282 @@
-# 基于 `doc_chunking` 的智能学习、开卷改卷、不足诊断与优化系统 — 技术设计文档
+# 基于 `doc_chunking` 的多知识库总架构与中小学（K12）智能学习辅导系统 — 技术设计文档
 
-> **文档状态**：设计草案 v1.0  
-> **复用底座**：`src/langgraph_py/doc_chunking`（多格式解析 + 父子结构化切片 + Milvus/BM25 混合检索 + SQLite 缓存 + LangGraph Agent）  
-> **核心目标**：在不破坏 `doc_chunking` 底层引擎的前提下，在其上构建一层业务系统，把“知识库问答”升级为 **「学（导学）→ 练（开卷作答）→ 评（结构化改卷打分）→ 诊（不足归因）→ 优（改写示范 + 薄弱点复练）」** 的完整闭环。
-
----
-
-## 1. 背景与核心痛点
-
-目前 `doc_chunking` 已经完成了完整的企业级 RAG 知识库能力（[kb_manager.py](../kb_manager.py)、[qa.py](../qa.py)、[agent_graph.py](../agent_graph.py)），但**“知识库问答”与“学习/改卷/提分”之间存在本质差异**：
-
-1. **资料与答案混放风险**：如果教材、参考答案、评分标准放在同一个 `kb_id` 中，学生在开卷学习或查资料时容易直接搜出标准答案。
-2. **大模型“拍脑袋打分”不可靠**：直接让 LLM 给主观题或开卷题打“85 分”，缺乏一致性与可解释性，且容易出现总分算错、漏看采分点、对“复制粘贴教材但未解题”的答案误给高分等问题。
-3. **缺少知识点锚定**：传统批改只给一段泛泛的评语，无法把错误精确映射回教材的具体章节（`doc_id` / `breadcrumbs`），学生不知道该回去复习哪一页。
-4. **聊完即忘，没有成长闭环**：单次对话结束后，系统不知道用户哪些知识点反复出错、上次改错后是否真正掌握，无法自动安排针对性优化与复练。
+> **文档状态**：正式设计稿 v3.0（多业务域架构 + K12 完整规划 + 已落地资产对齐版）  
+> **复用底座**：`src/langgraph_py/doc_chunking`（多格式解析 + 父子结构化切片 + 4 层级联缓存 + 向量/BM25/RRF/Rerank 混合检索 + LangGraph）  
+> **第一版验收方式**：Python API / Jupyter Notebook 调用，直接输出清晰的 Markdown 报告（如 `report.to_markdown()` / `.show()`），优先验证核心教学、出题与改卷质量。
 
 ---
 
-## 2. 现有 `doc_chunking` 能力复用与边界划分
+## 1. 全局多业务域关联架构（K12 + 公司研发库 + 个人编程学习库）
 
-为了保持架构清晰，**不要把教学与改卷业务代码塞进 `doc_chunking` 内部**，建议采用**分层解耦**设计：
-
-- **底层引擎层（已有，保持稳定）**：`src/langgraph_py/doc_chunking/`
-- **上层业务层（新建）**：例如 `src/langgraph_py/study_coach/`（通过组合方式调用 `KnowledgeBaseManager`）
-
-### 2.1 可直接复用的模块清单
-
-| `doc_chunking` 模块 | 已有能力 | 在新系统中的用途 |
-| :--- | :--- | :--- |
-| `KnowledgeBaseManager` | 多库隔离 (`kb_id`)、文件级增删改、SHA-256 幂等去重、本地向量缓存 | 分别管理**教材资料库**、**评分标准/题库参考库**、**范文/错题库** |
-| `StructuredDocument` (`breadcrumbs`, `parent_id`, `child_refs`) | 章节路径面包屑 + 父子卡片双向关联 | `breadcrumbs` 天然作为**知识点树标签**；批改和导学时通过父子展开还原完整章节、表格与代码 |
-| `StructuredRetriever` | 向量 + 免费本地 BM25 混合检索 + RRF + 可选 Reranker | 精准定位题目涉及的协议名、公式、术语与背景段落 |
-| `SQLiteDocStore` | 基于 `sqlite3` 的持久化存储 | 可复用相同设计模式，新增学习档案表（题目、作答、掌握度） |
-| `DoclingParser` / `AliyunDocMindParser` | PDF / Word / PPT / 图片解析 | 既用于教材入库，后续也可直接用于**上传试卷/扫描件解析** |
-| `agent_tools.py` / `agent_graph.py` | LangGraph ToolNode 与 ReAct 编排范式 | 升级为带显式业务状态 (`StudyState`) 的多节点学习与批改图 |
-
-### 2.2 底层 `doc_chunking` 仅需的 1 处轻量增强
-
-目前 `SQLiteDocStore` 提供了 `get(doc_id)`、`list_files(kb_id)` 和 `load_chunks(...)`，但还缺少**按文件/知识库列出章节卡片目录**的方法。后续只需增加一个只读辅助方法：
-
-- `SQLiteDocStore.list_documents(kb_id=..., file_id=..., node_type="heading") -> list[StructuredDocument]`
-
-**用途**：让学习系统直接读取整本教材的章节大纲（`breadcrumbs` + `doc_id`），用于“按章节导学”和“按知识点抽题”，无需走向量搜索盲猜目录。
-
----
-
-## 3. 系统总体架构与数据流
+本仓库以 `doc_chunking` 作为**唯一的通用文档与检索底座**，在其上同时支撑多个相互独立的业务域。核心架构原则：**「1 个通用引擎 + 按安全边界物理分库（`storage_dir`）+ 按主题逻辑分库（`kb_id`）+ 业务代码严格单向依赖」**。
 
 ```mermaid
 flowchart TD
-    subgraph KB["底层：doc_chunking 知识库引擎 (按 kb_id 严格隔离)"]
-        KB1["教材/资料库 (kb_id: course_materials)"]
-        KB2["评分标准/参考答案库 (kb_id: course_rubrics)"]
-        DOC["SQLiteDocStore (父子卡片 + 章节目录)"]
+    subgraph ENGINE["共享基础设施层：src/langgraph_py/doc_chunking/（纯引擎，零业务耦合）"]
+        E1["多格式解析（Docling / DocMind / Markdown / Feishu）"]
+        E2["结构化父子切片 + 4 层级联缓存"]
+        E3["混合检索（Milvus 向量 + BM25 + RRF + Rerank + 父子展开）"]
     end
 
-    subgraph CORE["业务层：学习 · 改卷 · 诊断 · 优化引擎"]
-        T1["1. 导学讲解器 (按章节 + 引原文)"]
-        T2["2. 出题/收卷器 (基于章节或薄弱点出题 / 解析交卷)"]
-        T3["3. 分层改卷引擎 (规则判分 + Rubric 逐点 LLM 核验)"]
-        T4["4. 不足诊断器 (错因分类 + 绑定 doc_id/breadcrumbs)"]
-        T5["5. 优化与复练生成器 (升分改写示范 + 变式巩固题)"]
+    subgraph K12["主线产品域：src/langgraph_py/k12_tutor/"]
+        K1["一节一节互动讲课 + 自动出题"]
+        K2["整卷改卷 + 数学确定性验算"]
+        K3["知识点三维拓展 + 深入研究"]
+        K4["错题三步消错 + 个性化学习方案"]
+        KDB["物理隔离存储<br/>data/k12_kb_data/ (教材与向量)<br/>data/k12_study.db (成绩/错题/计划)"]
     end
 
-    subgraph DB["学习档案库 (SQLite: study_state.db)"]
-        DB1["study_questions (题目与采分点)"]
-        DB2["study_submissions (作答与批改明细)"]
-        DB3["knowledge_mastery (知识点掌握度画像)"]
+    subgraph DEV["副线提效域：dev_kb/（极轻，辅助日常编码）"]
+        D1["公司研发知识库（飞书 Wiki 同步：URI 协议 / 规范）"]
+        D2["个人编程学习库（JS / Python / LangGraph 笔记）"]
+        D3["轻量本地 MCP Server / Agent 工具（写代码时自动查）"]
+        DDB["物理隔离存储（仅本机/内网）<br/>data/dev_kb_data/"]
     end
 
-    KB1 --> T1
-    DOC --> T1
-    DOC --> T2
-    DB3 -->|"优先抽取薄弱知识点"| T2
-    T2 -->|"学生提交答案"| T3
-    KB1 -->|"检索事实依据"| T3
-    KB2 -->|"检索评分标准"| T3
-    T3 --> T4
-    T4 --> T5
-    T3 --> DB2
-    T4 --> DB3
-    T5 -->|"未达标 -> 下一轮针对性复练"| T2
+    ENGINE --> K12
+    ENGINE --> DEV
+    K1 & K2 & K3 & K4 --> KDB
+    D1 & D2 & D3 --> DDB
+```
+
+### 1.1 代码与数据隔离铁律
+
+| 维度 | 划分规则 | K12 中小学辅导 | 公司研发知识库 | 个人编程学习库 |
+| :--- | :--- | :--- | :--- | :--- |
+| **代码依赖** | 业务层只 `import doc_chunking`；业务域之间零耦合 | `src/langgraph_py/k12_tutor/` | 极轻 `dev_kb/`（或直接复用 `build_kb_agent`） | 与公司库共用 `dev_kb/` |
+| **物理目录 (`storage_dir`)** | **不同安全/部署边界必须物理隔离** | `data/k12_kb_data/`（未来可独立上云） | `data/dev_kb_data/`（**仅本机/内网，防公司资料泄密**） | `data/dev_kb_data/`（与公司库同池，方便编码联查） |
+| **逻辑分库 (`kb_id`)** | **同物理目录内按学科/主题划分** | `k12_primary_math_concepts`<br>`k12_primary_math_renjiao`<br>`k12_primary_chinese_tongbian`<br>`k12_primary_english_pep` | `company_meiyou_uri`<br>`company_specs` | `study_frontend_js`<br>`study_ai_rag` |
+| **同步来源** | 复用对应同步器 | `textbook_sync.py` + 本地讲义 | `feishu_sync.py`（飞书 Wiki） | 本地笔记文件夹 (`add_folder`) |
+| **业务状态库** | 与知识库解耦 | `data/k12_study.db` | 无（偏只读查询） | 可选轻量自测记录 |
+
+> **存储分层说明（PDF 原件不进关系型数据库）**：
+> - **PDF 原始教材**：本地放 `.gitignore` 忽略的 `data/china_textbook/`，未来线上放对象存储（阿里云 OSS / MinIO）；
+> - **结构化索引与缓存**：父子卡片、BM25 切片、`embedding_cache` 存 `kb_meta.db`（线上切 PostgreSQL），向量存 Milvus Lite（线上切 Milvus Standalone）；
+> - **教学档案**：试卷记录、错题本、掌握度、学习方案独立存 `data/k12_study.db`（线上切 PostgreSQL）。
+
+### 1.2 多数据源统一接入预留（本地 / 飞书 Wiki / 阿里云 OSS / GitHub）
+
+考虑到**公司研发库准备用飞书作为文档上传与管理后台，K12 后续也可能同时接入飞书教研空间或阿里云 OSS**，必须把“数据源同步”抽象在 `doc_chunking` 底层统一管理，而不是写死在 `dev_kb` 或 `k12_tutor` 里：
+
+```mermaid
+flowchart LR
+    S1["本地目录<br/>local (add_folder)"] --> ADAPTER["统一数据源同步接口<br/>SourceSpec + BaseSourceSyncer"]
+    S2["飞书知识库/云文档<br/>feishu (已有 FeishuWikiSyncer)"] --> ADAPTER
+    S3["GitHub 教材仓<br/>github (已有 ChinaTextbookSyncer)"] --> ADAPTER
+    S4["阿里云 OSS (预留)<br/>oss (未来 OssBucketSyncer)"] --> ADAPTER
+    ADAPTER -->|"统一产出 source_uri + remote_etag"| KB["KnowledgeBaseManager<br/>(幂等去重 + 切片 + 缓存 + 入库)"]
+    KB --> K12D["data/k12_kb_data/"]
+    KB --> DEVD["data/dev_kb_data/"]
+```
+
+#### 关键预留设计（切换存储/上传渠道时，上层业务 0 改动）
+
+1. **统一 `source_uri` 与 3 个扩展元数据字段**（预留在 `FileRecord` / 同步清单中）：
+   - `source_type`：`"local"` | `"feishu"` | `"oss"` | `"github_textbook"`
+   - `source_uri`：原件全局定位地址（前端点击“查看飞书原文”或“预览 OSS 原 PDF 第 X 页”直接用它）：
+     - 本地：`file:///data/china_textbook/小学/数学/人教版/...pdf`
+     - 飞书：`feishu://wiki/{space_id}/{node_token}`
+     - 阿里云 OSS：`oss://{bucket}/{object_key}`
+   - `remote_etag`：远端变更指纹（飞书 `obj_edit_time` / OSS `ETag` / GitHub `blob sha`），用于 L1 级 **0 费用增量跳过**。
+2. **阿里云 OSS 专属协同预留**：
+   - **走免费 `DoclingParser` 时**：`OssBucketSyncer` 按 `ETag` 增量拉取变更文件到本地临时目录 → 解析入库 → 入库完成可选清理本地临时副本（原件永久保存在 OSS，不占服务器硬盘）；
+   - **走 `AliyunDocMindParser` 时**：直接复用已有的 `parse_url(file_url=oss_signed_url, ...)`，无需中转下载；
+   - **原件预览与防盗链**：K12 展示课本原页或家长查看手写试卷原图时，服务端按 `source_uri` 动态签发短期 OSS 签名 URL 返回前端。
+3. **声明式知识库注册配置（`dev_kb` 与 `k12_tutor` 共用同一套配置模型）**：
+   ```json
+   {
+     "storage_dir": "data/dev_kb_data",
+     "sources": [
+       {"kb_id": "company_meiyou_uri", "source_type": "feishu", "wiki_url": "https://xxx.feishu.cn/wiki/..."},
+       {"kb_id": "study_frontend_js",  "source_type": "local",  "path": "notes/frontend/"}
+     ]
+   }
+   ```
+   未来 K12 新增飞书教研库或阿里云 OSS 教材库时，只需在 K12 的注册清单里加一条 `{"kb_id": "k12_primary_math_oss", "source_type": "oss", "bucket": "...", "prefix": "math/"}` 即可无缝接入。
+
+### 1.3 副线 `dev_kb/` 极简代码目录规划（与 `k12_tutor/` 平级）
+
+```text
+src/langgraph_py/dev_kb/
+├── __init__.py
+├── registry.py     # 管理公司库 & 个人学习库清单（支持 local / feishu / oss 来源配置）
+├── sync.py         # 一键按清单触发增量同步（复用 FeishuWikiSyncer / add_folder / 未来 OssSyncer）
+└── mcp_server.py   # 暴露检索工具给 IDE / Agent，写代码时自动查公司协议与学习笔记
 ```
 
 ---
 
-## 4. 核心模块详细设计
+## 2. 当前已落地资产与底座现状（截至当前进度）
 
-### 4.1 知识与答案隔离规范（开卷防泄题）
+以下地基模块和数据已全部跑通并验收：
 
-为了保证“开卷查资料”时只给学习素材，不泄露标准答案和评分细则，约定 `kb_id` 命名与访问权限边界：
-
-| `kb_id` 命名约定 | 存放内容 | 学生导学/开卷查资料阶段 | 改卷打分阶段 |
-| :--- | :--- | :---: | :---: |
-| `{course}_materials` | 教材、讲义、技术文档、代码示例 | 允许检索 | 允许检索（核验事实） |
-| `{course}_rubrics` | 评分标准、参考答案、高分范文 | **禁止检索** | 允许检索（核对采分点） |
-
-> **关键原则**：如果同一份 PDF 前两页是讲义、最后一页是参考答案（类似课堂讲义），入库前或切分后应在 `meta` 标记 `visibility="teacher_only"`，确保学生侧检索过滤掉答案页。
-
----
-
-### 4.2 核心数据模型（Pydantic v2 Schema）
-
-所有核心环节采用**强类型结构化输出**（配合 `llm.with_structured_output(...)`），杜绝自由文本解析不稳定和算错分问题。
-
-```python
-from enum import Enum
-from pydantic import BaseModel, Field
-
-
-class QuestionType(str, Enum):
-    CHOICE = "choice"              # 客观选择题（规则判分）
-    SHORT_ANSWER = "short_answer"  # 简答题（Rubric 判分）
-    OPEN_BOOK = "open_book"        # 开卷综合分析/方案题（Rubric + 教材核验 + 防照抄检查）
-    CODE = "code"                  # 代码题（规则/单测 + 质量点评）
-
-
-class PointStatus(str, Enum):
-    FULL = "full"                  # 完全命中
-    PARTIAL = "partial"            # 部分命中（缺细节、缺结合题意或边界不全）
-    MISSING = "missing"            # 完全遗漏
-    INCORRECT = "incorrect"        # 概念/结论错误
-
-
-class WeaknessCategory(str, Enum):
-    CONCEPT_MISSING = "concept_missing"                    # 核心概念/要点遗漏
-    MISCONCEPTION = "misconception"                        # 知识点理解偏差或张冠李戴
-    OFF_TOPIC = "off_topic"                                # 审题跑偏，答非所问
-    COPY_PASTE_NO_REASONING = "copy_paste_no_reasoning"    # 开卷照抄原文，未结合题目推导
-    MISSING_EDGE_CASE = "missing_edge_case"                # 缺少边界条件、反例或前提限制
-    POOR_STRUCTURE = "poor_structure"                      # 逻辑混乱、表达不清晰
-
-
-class RubricItem(BaseModel):
-    point_id: str = Field(description="采分点编号，如 P1、P2")
-    criterion: str = Field(description="采分点核心要求")
-    max_score: float = Field(gt=0, description="该采分点满分")
-    scoring_guide: str = Field(description="给满分 / 给一半分 / 不给分的明确判定标准")
-    source_doc_ids: list[str] = Field(default_factory=list, description="依据的教材 doc_id")
-
-
-class Question(BaseModel):
-    question_id: str
-    kb_id: str
-    question_type: QuestionType
-    prompt: str = Field(description="题干内容")
-    knowledge_path: list[str] = Field(description="锚定的知识点面包屑，如 ['JavaScript', '闭包', '内存泄漏']")
-    source_doc_ids: list[str] = Field(default_factory=list)
-    rubric: list[RubricItem] = Field(default_factory=list)
-    reference_answer: str = Field(default="", description="高分参考答案（仅判卷与复盘展示）")
-    exact_answer: str | None = Field(default=None, description="客观题标准答案（用于确定性判分）")
-
-
-class PointEvaluation(BaseModel):
-    point_id: str
-    criterion: str
-    max_score: float
-    awarded_score: float = Field(ge=0)
-    status: PointStatus
-    student_quote: str = Field(default="", description="引用学生答案中对应的原话，若缺失则留空")
-    reason: str = Field(description="具体的给分/扣分理由")
-
-
-class WeaknessItem(BaseModel):
-    category: WeaknessCategory
-    knowledge_path: list[str] = Field(description="薄弱知识点路径")
-    summary: str = Field(description="一句话概括问题本质")
-    evidence_doc_ids: list[str] = Field(default_factory=list, description="建议回看的教材卡片 doc_id")
-
-
-class RewriteComparison(BaseModel):
-    original_excerpt: str = Field(description="学生原答案中的薄弱片段")
-    improved_excerpt: str = Field(description="优化后的高分写法")
-    why_better: str = Field(description="解释这样改为什么能多拿分")
-
-
-class GradingReport(BaseModel):
-    question_id: str
-    total_score: float = Field(ge=0)
-    max_score: float = Field(gt=0)
-    mastery_passed: bool = Field(description="是否达到掌握阈值（如 >= 80%）")
-    point_evaluations: list[PointEvaluation]
-    weaknesses: list[WeaknessItem] = Field(default_factory=list)
-    rewrite_comparisons: list[RewriteComparison] = Field(default_factory=list)
-    optimized_full_answer: str = Field(description="结合学生原有思路优化后的完整高分答案")
-    next_practice_focus: str = Field(description="下一轮复练应重点攻克的方向")
-```
+1. **教材源同步（阶段 1 ✅）**：
+   - 模块：[textbook_sync.py](../textbook_sync.py) + 离线单测 [test_textbook_sync.py](../tests/test_textbook_sync.py)
+   - 资产：`data/china_textbook/` 已拉取并校验 **32 册小学语数英主力教材**（519.5 MB，3,733 页，0 失败），含结构化 `manifest.json`（自动提取学段/学科/版本/年级/学期/推荐 `kb_id`）。
+2. **小学数学双知识库入库（阶段 2 ✅）**：
+   - 目录：`data/k12_kb_data/`，共 **42 份文档全部 `ready`**、**2,271 张父子卡片**、**2,280 个精细切片**、**2,488 条 `text-embedding-v4`（1024 维）本地缓存向量**、**0 条纯占位符噪音切片**：
+     - `k12_primary_math_concepts`：30 篇小学数学核心知识点卡（权威规则 + 例题 + 易错点，作为跨 1~6 年级统一知识点主标签）；
+     - `k12_primary_math_renjiao`：12 册人教版小学数学（一~六年级上下册，用于同步单元目录、课本例题与课后练习）。
+3. **底层 `doc_chunking` 增强（已完成 ✅）**：
+   - [storage.py](../storage.py) / [kb_manager.py](../kb_manager.py)：新增 `list_documents(...)` 顺序读取章节卡片大纲；
+   - [docling_parser.py](../parsers/docling_parser.py)：修复 macOS `< 15` CPU 兼容与子进程隔离（彻底解决 Milvus Lite 同进程 SIGSEGV）；新增教材平级标题 H1/H2/H3 还原与 `.txt` 小标题识别；
+   - [text_chunker.py](../chunkers/text_chunker.py)：自动过滤仅含 `{{REF:...}}` 的纯占位符噪音切片。
+4. **K12 业务包起手地基（已建目录，暂停扩展待按阶段推进）**：
+   - `src/langgraph_py/k12_tutor/schemas.py`：Pydantic v2 核心数据模型；
+   - `src/langgraph_py/k12_tutor/math_verifier.py`：确定性 Python 数学与选择题验算器（`fractions.Fraction` 等值分数 / 约分检查 / 单位归一化 / 分母相加错因检测）。
+5. **底座已具备的 4 层级联缓存 & 混合检索体系**：
+   - **4 层缓存**：L1 远端指纹（`manifest.json` / 飞书时间戳）→ L2 文件级 SHA-256 台账（`kb_files`）→ L3 文档解析磁盘缓存（`.docling_cache/` / `.docmind_cache/`）→ L4 切片与查询级二进制向量缓存（`embedding_cache`，Key 为 `SHA-256(model + text)`）。
+   - **混合检索**：Milvus 向量（语义）+ SQLite 本地 BM25（关键词）→ RRF 倒数排名融合 → 可选 Cross-Encoder Rerank → 父子双向展开 + 去重 + Token 预算控制。
 
 ---
 
-### 4.3 分层改卷与打分机制（核心防翻车规则）
+## 3. K12 辅导系统 7 大核心能力规划
 
-改卷引擎必须遵循**“规则优先 + 采分点拆解 + 程序算总分 + 开卷防照抄”**四条铁律：
+围绕 `data/k12_kb_data` 双数学库（后续无缝扩展语文/英语），构建 **「学 → 测 → 改 → 诊 → 拓 → 研 → 消错 → 规划」** 全闭环：
 
-1. **题型分流（能确定的不靠猜）**
-   - **选择题 / 精确填空 / 数值计算题**：先走 Python 确定性判定（如标准化字符串比对、`fractions.Fraction` 等值判断）；LLM 只负责生成错因讲解，不负责改分数。
-   - **代码题**：如有测试样例，优先沙箱运行单元测试判分；LLM 负责审查代码规范、复杂度与边界问题。
-   - **简答题 / 开卷综合题**：进入 Rubric 逐点核验流程。
-2. **Evidence-Grounded Grading（有据可查）**
-   - 改卷前先通过 `kb.search(kb_id=..., query=question.prompt + student_answer)` 召回对应教材上下文，或按 `question.source_doc_ids` 直接从 `docstore.get(doc_id)` 取出完整父子卡片；
-   - 强制要求模型在 `PointEvaluation.student_quote` 中**引用学生原话**，杜绝“幻觉扣分”或“学生没写却给分”。
-3. **总分由 Python 强校验计算**
-   - 模型只输出每个 `PointEvaluation.awarded_score`（且代码层强制夹紧 `0 <= awarded_score <= max_score`）；
-   - `total_score = round(sum(p.awarded_score for p in point_evaluations), 2)` 由 Python 覆盖计算，绝不信任 LLM 自己做加法。
-4. **开卷题专项检查：识别“照抄教材但没答题”**
-   - 开卷考试最常见的伪高分现象是学生把检索到的教材整段粘进来，关键词全命中但没有回答题目问的具体场景；
-   - 在改卷 Prompt 中显式加入规则：**如果学生仅复述教材定义而未结合题干条件进行分析/推理/举例，该采分点最高只能给 `PARTIAL`（不超过 50% 分值），并在 `weaknesses` 中标记 `copy_paste_no_reasoning`**。
+| 核心能力 | 对应模块（规划） | 核心设计要点 |
+| :--- | :--- | :--- |
+| **1. 一节一节互动讲课** | `lesson_tutor.py` | 调 `kb.list_documents` 生成有序单元课表（过滤参考答案页）；按 `doc_id` 精准取当前节防超纲；采用 **5 步短节奏互动课**（定目标+生活引入 → 教材核心+图示 → 小老师找茬排雷 → 1~2 题过关微测+Hint 1→3 脚手架 → 口诀存档+断点续学）；支持随时切入深研/拓展旁路 |
+| **2. 按资料自动出题** | `question_gen.py` | 严格锚定指定教材章节与概念卡防超纲；数理题必须经 **Python 验算答案** 杜绝 AI 算错；一次产出**学生卷（干净题面）+ 教师改卷卷（分步 Rubric + 常见错因预设）**；支持随堂微测、单元整卷、错题变式题、拓展说理题 |
+| **3. 整卷改试卷** | `paper_grader.py`<br>`math_verifier.py` | 分题型判分：选择/填空/计算走 `math_verifier.py`（精准区分“未约分 `3/6`”、“漏单位”、“分母相加 `4/16`”）；应用题按 **4 步采分法（列式 / 计算 / 单位 / 作答）** 由 LLM 逐点核验 + **Python 强制汇总校验总分**；输出学生鼓励版 + 家长诊断版 Markdown 报告；低置信度手写/扫描题标记 `needs_human_review=True` |
+| **4. 知识点三维拓展** | `knowledge_map.py`<br>`expander.py` | 基于轻量关系边（`prereq` 前置依赖 / `contrast` 横向对比 / `extension` 向上拔高）：<br>• **向前补基础**：如异分母通分错 → 自动回溯 `06_因数倍数与质数`（最小公倍数）与 `07_分数的意义与大小`<br>• **横向辨析**：易混概念对比表（同分母 vs 异分母、周长 vs 面积）<br>• **向上拔高**：掌握度 `>= 0.85` 时推送生活应用与跨章综合变式 |
+| **5. 深入研究模式** | `expander.py` | 针对难点或学生好奇的问题进行 4 维追问深挖：**底层原理（Why）** + **一题多解对比** + **边界反例实验**（如“大蛋糕的 1/2 等于小蛋糕的 1/2 吗？”）+ **出题人陷阱图谱** |
+| **6. 错题处理闭环** | `mistake_coach.py`<br>`store.py` | 改卷非满分题自动入 `mistake_book`，按 6 类 K12 错因打标（`concept_gap` / `prerequisite_weak` / `careless_calculation` / `misread_condition` / `strategy_stuck` / `format_incomplete`）；走 **三步消错法**（Step 1 Hint 1→3 提示重做 → Step 2 总结避坑口诀 → Step 3 生成同类变式题验证）；通过后按 **艾宾浩斯遗忘曲线 `[1天, 3天, 7天, 14天]`** 排复测 |
+| **7. 个性化学习方案** | `plan_generator.py` | 融合整卷失分 + `student_mastery`（EMA 掌握度）+ 到期错题 + `knowledge_edges` **前置依赖拓扑排序（先补前置，再攻当前，后做拔高）**，生成 **7/14 天每日可执行任务清单** + 家长在家抽查建议 |
 
 ---
 
-### 4.4 不足诊断与双层优化闭环
+## 4. 学习档案数据库设计（`data/k12_study.db`）
 
-系统将“不足”和“优化”做成**即时改写 + 长期追踪**两层：
-
-#### 第一层：单次作答的即时优化（看得懂怎么改）
-- **扣分定位**：列出所有 `status != FULL` 的采分点；
-- **逐段改写对比（`RewriteComparison`）**：不是直接甩一份冷冰冰的标准答案，而是**基于学生自己写的内容做增量修改**，展示“原句 → 优化句 → 提分原因”；
-- **一键回溯教材**：根据 `evidence_doc_ids` 从 `SQLiteDocStore` 拉出原始章节标题路径与关键段落，让学生立刻补齐知识盲区。
-
-#### 第二层：跨题次的学习画像与复练优化（越练越强）
-每次交卷后，自动更新 `knowledge_mastery` 表中的知识点掌握度（采用指数滑动平均 EMA，最近表现权重更高）：
-
-$$\text{mastery}_{\text{new}} = 0.6 \times \text{score\_ratio}_{\text{current}} + 0.4 \times \text{mastery}_{\text{old}}$$
-
-下次用户进入“优化/复练”模式时，系统按以下优先级自动排课和出题：
-1. 历史上出现过 `misconception`（概念错误）且 `mastery < 0.7` 的知识点；
-2. 遗漏次数最多（`miss_count` 最高）的知识点；
-3. 超过 N 天未复习且上次得分刚过及格线的知识点。
-
-且复练出题时，明确要求生成**变式题（换场景/换角度/增加边界条件）**，防止学生死背上一题的参考答案。
-
----
-
-## 5. 学习档案数据库设计（SQLite）
-
-建议独立存放为 `study_state.db`（与 `doc_chunking` 的 `kb_meta.db` 解耦，避免迁移冲突），包含 3 张核心表：
+独立于 `doc_chunking` 的 `kb_meta.db`，由 6 张轻量 SQLite 表支撑长期记忆（未来上生产 95% SQL 可直接迁 PostgreSQL）：
 
 ```mermaid
 erDiagram
-    STUDY_QUESTIONS ||--o{ STUDY_SUBMISSIONS : "1道题可有多次作答与复练记录"
-    KNOWLEDGE_MASTERY ||--o{ STUDY_QUESTIONS : "按 knowledge_key 聚合薄弱点"
+    KNOWLEDGE_EDGES ||--o{ STUDENT_MASTERY : "前置/横向/拔高依赖引导补弱"
+    EXAM_PAPERS ||--o{ EXAM_GRADING_RECORDS : "1份试卷包含多题批改明细"
+    EXAM_GRADING_RECORDS ||--o| MISTAKE_BOOK : "非满分题自动沉淀入错题本"
+    STUDENT_MASTERY ||--o{ STUDY_PLANS : "掌握度+错题驱动学习方案"
 
-    STUDY_QUESTIONS {
-        string question_id PK "题目唯一ID"
-        string kb_id "所属知识库ID"
-        string question_type "choice / short_answer / open_book / code"
-        string knowledge_key "标准化知识点路径 (breadcrumbs拼接)"
-        string prompt "题干"
-        string rubric_json "RubricItem 列表 JSON"
-        string source_doc_ids_json "关联教材 doc_id 列表"
-        string created_at "创建时间"
+    KNOWLEDGE_EDGES {
+        string from_key PK "源知识点 (如 06_因数倍数与质数)"
+        string to_key PK "目标知识点 (如 08_分数加减法)"
+        string relation_type PK "prereq / contrast / extension"
+        string note "关系说明"
     }
 
-    STUDY_SUBMISSIONS {
-        string submission_id PK "作答记录ID"
-        string user_id "学习者ID (默认 local_user)"
-        string question_id FK "题目ID"
-        string student_answer "学生作答原文"
-        float total_score "程序校验后的总分"
+    EXAM_PAPERS {
+        string paper_id PK "试卷ID"
+        string student_id "学生ID"
+        string subject "学科"
+        string grade "年级"
+        string title "试卷名称"
+        float total_score "程序校验总分"
         float max_score "满分"
-        int mastery_passed "是否达标 (0/1)"
-        string report_json "完整 GradingReport JSON"
-        string created_at "提交时间"
+        string report_json "完整 ExamGradingReport"
+        string created_at "批改时间"
     }
 
-    KNOWLEDGE_MASTERY {
-        string user_id PK "学习者ID"
-        string kb_id PK "知识库ID"
-        string knowledge_key PK "知识点路径 (如 JS / 闭包)"
-        float mastery_score "掌握度 (0.0 ~ 1.0)"
-        int attempt_count "累计作答次数"
-        int miss_count "未达标次数"
-        string top_weakness_tags_json "高频错误类型统计"
+    EXAM_GRADING_RECORDS {
+        string record_id PK "单题批改ID"
+        string paper_id FK "所属试卷ID"
+        string question_id "题目ID"
+        string student_answer "学生作答"
+        float awarded_score "实得分"
+        float max_score "满分"
+        string mistake_types_json "错因标签列表"
+        string knowledge_keys_json "知识点列表"
+    }
+
+    MISTAKE_BOOK {
+        string mistake_id PK "错题ID"
+        string student_id "学生ID"
+        string paper_id "来源试卷ID"
+        string question_id "原题ID"
+        string knowledge_key "主归属知识点"
+        string mistake_type "主要错因"
+        string status "new / retrying / verifying / mastered"
+        int review_stage "遗忘曲线阶段 0~4"
+        string next_review_at "下次复测日期"
+        string pitfall_note "避坑口诀"
+        string question_snapshot_json "原题与参考解析快照"
+    }
+
+    STUDENT_MASTERY {
+        string student_id PK "学生ID"
+        string knowledge_key PK "知识点Key"
+        float mastery_score "掌握度 0.0~1.0 (EMA=0.6*新+0.4*旧)"
+        int attempt_count "累计做题数"
+        int wrong_count "累计未满分次数"
         string last_practiced_at "最近练习时间"
     }
+
+    STUDY_PLANS {
+        string plan_id PK "方案ID"
+        string student_id "学生ID"
+        int horizon_days "计划天数 7/14"
+        string plan_json "完整 StudyPlan JSON"
+        string status "active / completed / archived"
+        string created_at "生成时间"
+    }
 ```
 
----
-
-## 6. LangGraph 学习与改卷状态机设计
-
-在 [agent_graph.py](../agent_graph.py) 之外，新增一条面向教学闭环的 `StateGraph`（借助 LangGraph 的 `Checkpointer` + `interrupt()`，支持随时暂停等待用户作答，提交后无缝恢复）：
+### 错题状态机与掌握度更新规则
 
 ```mermaid
-flowchart TD
-    START(["START"]) --> PLAN["plan_session<br/>查档案选章节/薄弱点"]
-    PLAN -->|"模式=先学习"| TEACH["teach_section<br/>检索教材+父子展开讲重点"]
-    PLAN -->|"模式=直接测验/改卷"| GEN["prepare_question<br/>基于章节与薄弱点出题+生成Rubric"]
-    TEACH --> GEN
-    GEN --> WAIT["wait_submission (interrupt)<br/>展示题目，暂停等待用户提交答案"]
-    WAIT --> EVID["retrieve_evidence<br/>按 doc_id / hybrid 召回教材与评分依据"]
-    EVID --> GRADE["grade_submission<br/>分层判分 + Rubric逐点打分 + Python核验总分"]
-    GRADE --> DIAG["diagnose_and_optimize<br/>归因不足 + 写SQLite档案 + 生成改写示范"]
-    DIAG -->|"未达标且用户选择复练"| REMEDIAL["generate_remedial_question<br/>针对缺失采分点生成变式复练题"]
-    REMEDIAL --> WAIT
-    DIAG -->|"已达标或结束本轮"| END(["END"])
+stateDiagram-v2
+    [*] --> NEW : 改卷/练习未满分自动入库
+    NEW --> RETRYING : Step1 脚手架提示重做原题
+    RETRYING --> NEW : 重做仍错 (沿 prereq 边补前置基础)
+    RETRYING --> VERIFYING : 原题做对 + 总结避坑口诀
+    VERIFYING --> RETRYING : Step2 同类变式题做错
+    VERIFYING --> MASTERED : Step3 变式题通过 (排 1/3/7/14 天复测)
+    MASTERED --> RETRYING : 到期复测再错 (复活重练)
+    MASTERED --> [*] : 跨周期复测连续通过 (彻底消灭)
 ```
 
-### `StudyState` 核心字段
+掌握度采用指数滑动平均（EMA），让最近表现占更高权重：
 
-```python
-class StudyState(TypedDict, total=False):
-    user_id: str
-    kb_id: str
-    mode: Literal["learn_and_test", "direct_grade", "review_weakness"]
-    target_topic: str | None
-    lesson_summary: str
-    current_question: dict[str, Any]
-    student_answer: str
-    retrieved_evidence: str
-    grading_report: dict[str, Any]
-    round_index: int
-    max_rounds: int
-    continue_remedial: bool
-```
+$$\text{mastery}_{\text{new}} = 0.6 \times \text{score\_ratio}_{\text{current}} + 0.4 \times \text{mastery}_{\text{old}}$$
 
 ---
 
-## 7. 改卷质量评测与校准方案（上线前必做）
+## 5. `k12_tutor` 目录规划与渐进式开发路线
 
-在把系统用于真实学习或考试前，需要准备一份小型**校准样卷集（Golden Set，15~20 份）**，覆盖以下 6 种典型作答：
-
-| 样本类型 | 预期系统行为 |
-| :--- | :--- |
-| **1. 满分标准答卷** | 采分点全 `FULL`，得分 >= 95%，无幻觉扣分 |
-| **2. 漏点部分答卷** | 精准指出漏掉的 `point_id`，其余点给满分，总分精确 |
-| **3. 概念错误答卷** | 准确识别 `misconception`，并给出教材正确原文出处 |
-| **4. 开卷照抄原文（未结合题意）** | 不给满分，触发 `copy_paste_no_reasoning` 提醒与改写示范 |
-| **5. 答非所问 / 偏题** | 给低分或 0 分，标记 `off_topic`，不乱送“同情分” |
-| **6. 空白 / 极短敷衍作答** | 直接 0 分，给出最小起步提示与教材入口，不崩溃 |
-
-**核心验收指标**：
-- **打分误差（MAE）**：与人工标注分数的平均绝对误差 `<= 10%`；
-- **重复稳定性**：同一份答卷在 `temperature=0` 下连续评 3 次，分数波动 `<= 5%`；
-- **出处真实性**：报告中引用的 `evidence_doc_ids` 100% 真实存在于 `SQLiteDocStore`。
-
----
-
-## 8. 分阶段落地路线（推荐目录与里程碑）
-
-建议新建独立业务包 `src/langgraph_py/study_coach/`：
+第一版全部面向 **Python 脚本 / Jupyter Notebook 直接调用并输出 Markdown 报告** 设计，每一小步都可独立运行和肉眼验收，避免一口气堆砌大而全。
 
 ```text
-src/langgraph_py/study_coach/
+src/langgraph_py/k12_tutor/
 ├── __init__.py
-├── schemas.py          # Question / RubricItem / GradingReport / WeaknessItem
-├── store.py            # SQLite 学习档案库 (questions / submissions / mastery)
-├── question_gen.py     # 基于 doc_chunking 章节卡片自动出题 + 生成 Rubric
-├── grader.py           # 分层改卷打分 + 证据核验 + 总分校验 + 改写优化
-├── graph.py            # LangGraph 学习-改卷-复练状态机 (支持 interrupt)
-└── tests/
-    ├── golden_samples.json
-    ├── test_grader.py
-    └── test_study_graph.py
+├── schemas.py             # ✅ 已建：试卷、评分、错题、掌握度、学习方案模型
+├── math_verifier.py       # ✅ 已建：确定性分数/约分/单位/选择题验算器
+├── store.py               # ⬜ 阶段 A：SQLite 6 表持久化 + EMA 掌握度 + 遗忘曲线
+├── knowledge_map.py       # ⬜ 阶段 A：30 个小学数学核心知识点的前置/横向/拔高边
+├── paper_grader.py        # ⬜ 阶段 A：整卷分流改卷 + 检索教材出处 + 自动入错题本
+├── question_gen.py        # ⬜ 阶段 B：按教材章节自动出题 + Python 验算 + 双卷输出
+├── lesson_tutor.py        # ⬜ 阶段 B：课表生成 + 5 步短节奏互动讲课 + Hint 1→3
+├── expander.py            # ⬜ 阶段 C：知识点三维拓展 + 4 维深入研究模式
+├── mistake_coach.py       # ⬜ 阶段 C：错题三步消错法 + 同类变式题生成
+├── plan_generator.py      # ⬜ 阶段 C：前置拓扑排序 + 7/14 天个性化学习方案
+├── graph.py               # ⬜ 阶段 D：LangGraph 统一调度图（支持 interrupt 断点续学）
+└── tests/                 # ⬜ 每阶段配套离线单测 + Notebook/脚本演示入口
 ```
 
-### 4 个实施阶段
+### 分阶段实施与验收计划
 
-| 阶段 | 做什么 | 产出文件 | 验收标准 |
-| :--- | :--- | :--- | :--- |
-| **Phase 1：数据契约与最小改卷引擎** | 定义 Pydantic 模型；实现输入“题目 + Rubric + 作答”→ 调 `KnowledgeBaseManager` 查教材 → 输出结构化 `GradingReport` | `schemas.py`<br>`grader.py`<br>`test_grader.py` | 跑通 6 类典型作答样本，总分由 Python 精确计算，输出带 `doc_id` 出处与改写对比 |
-| **Phase 2：自动出题与知识库目录联动** | 给 `SQLiteDocStore` 补 `list_documents`；实现按章节或主题自动生成开卷题 + Rubric，支持导学讲解 | `question_gen.py`<br>(`storage.py` 轻量新增 1 方法) | 选任意已入库文档章节，一键生成带采分点的题目与章节讲解 |
-| **Phase 3：学习档案与 LangGraph 闭环** | 建 `study_state.db` 存作答与掌握度；编排 `StudyState` 状态机，串联“学 → 答 → 改 → 诊 → 变式复练” | `store.py`<br>`graph.py`<br>`test_study_graph.py` | 完整跑通两轮闭环：第 1 轮答错后，档案记入薄弱点，第 2 轮自动出变式题并更新掌握度 |
-| **Phase 4：校准评测与入口封装** | 跑 Golden Set 校准 Prompt 与打分误差；按需接入多模态收卷（PDF/拍照试卷解析）及 CLI / FastAPI / LangGraph Studio | `golden_samples.json`<br>CLI 或 API 入口 | 打分 MAE 达标、零幻觉引用，可在本地或 `langgraph dev` 交互体验 |
+| 阶段 | 包含模块 | 核心验收演示（Python 脚本 / Notebook 看 Markdown 报告） |
+| :--- | :--- | :--- |
+| **阶段 A：改试卷 + 档案 + 错题沉淀** | `store.py`<br>`knowledge_map.py`<br>`paper_grader.py` | 喂入一份模拟《三年级分数与周长单元测试卷》（含满分、`3/6` 未约分、`1/8+3/8=4/16`、应用题漏单位、空白题），输出学生/家长双版 Markdown 报告（带真实教材出处）、自动写入 `k12_study.db` 错题本与掌握度 |
+| **阶段 B：一节一节讲课 + 自动出题** | `lesson_tutor.py`<br>`question_gen.py` | 从 `k12_primary_math_renjiao` 读取三年级上册单元课表，输出第 1 节 5 步互动讲解 + 自动出 1 份带 Python 验算和 Rubric 的随堂测验（学生卷与教师卷分离） |
+| **阶段 C：拓展 + 深入研究 + 消错 + 学习方案** | `expander.py`<br>`mistake_coach.py`<br>`plan_generator.py` | 针对阶段 A 沉淀的错题，演示三步消错与变式题验证；演示“分数加减法”前置回溯 + 原理深研；输出一份 7 天可执行 Markdown 学习方案 |
+| **阶段 D：LangGraph 编排 + 副线 `dev_kb` + 扩展** | `graph.py`<br>`dev_kb`（公司库+学习库 MCP）<br>语文/英语入库 + 拍照试卷 | 串起带 `interrupt()` 的多轮断点续学图；顺手补齐 `doc_chunking` 多 `kb_ids` 检索与 `dev_kb` 编码检索 MCP；按需扩展语文/英语与 VLM 拍照交卷 |
 
 ---
 
-## 9. 启动 Phase 1 前待确认的 3 个业务问题
+## 6. 质量与安全红线（中小学场景 + 多库隔离必守）
 
-在动手写 `schemas.py` 和 `grader.py` 之前，确认以下 3 点即可把模型和 Prompt 一次定准：
-
-1. **目标学习场景**：优先用于技术文档/面试知识（如库里现有的 `JavaScript学习文档.md`、`美柚URI协议大全.md`），还是学科/考证类开卷考试？
-2. **交卷输入形式**：第一版是否先做**纯文本/代码提交**，后续 Phase 4 再扩展拍照/PDF 扫描试卷？
-3. **题目与评分标准来源**：第一版是以**“根据教材自动出题并生成 Rubric”**为主，还是以**“导入你已有的试卷题目 + 标准答案来批改”**为主？
+1. **绝不跨安全边界混库**：公司内部资料放 `data/dev_kb_data/`，K12 产品放 `data/k12_kb_data/`，物理目录严格分离。
+2. **绝不编造教材出处**：所有引用路径和 `doc_id` 必须来自 `doc_chunking` 的真实检索结果。
+3. **计算题不纯靠 LLM 心算**：数值、等值分数、约分、单位优先由 `math_verifier.py` 确定性判定，整卷总分由 Python 强校验计算。
+4. **辅助学习与错题重做不直接吐答案**：默认走 Hint 1→2→3 脚手架启发引导，学生完成尝试或切换家长模式后才展示完整解析。
+5. **鼓励式正向反馈**：面向中小学生的评语坚持先肯定已做对的步骤，再温和给出可改进方向与规范示范。
+6. **生产扩展预留**：线上高频固定讲解稿建议在业务层补一层 Redis/SQLite LLM 输出缓存；多实例部署时把本地缓存与 SQLite 平滑迁移至 Redis + PostgreSQL + OSS。

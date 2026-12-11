@@ -68,9 +68,11 @@ class SQLiteDocStore:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        # check_same_thread=False 方便未来在 FastAPI 多线程环境下安全使用
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        # check_same_thread=False + WAL + busy_timeout：支持多线程并发读写不报 database is locked
+        self._conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=30000")
         self._init_tables()
 
     def _init_tables(self) -> None:
@@ -182,6 +184,32 @@ class SQLiteDocStore:
             return None
         return StructuredDocument.model_validate_json(row["doc_json"])
 
+    def list_documents(
+        self,
+        kb_id: str | None = None,
+        file_id: str | None = None,
+        node_type: str | None = None,
+    ) -> list[StructuredDocument]:
+        """按过滤条件顺序读取逻辑文档卡片（用于提取教材目录大纲、按章节导学与出题）。"""
+        conds: list[str] = []
+        params: list[Any] = []
+        if kb_id:
+            conds.append("kb_id = ?")
+            params.append(kb_id)
+        if file_id:
+            conds.append("file_id = ?")
+            params.append(file_id)
+        if node_type:
+            conds.append("node_type = ?")
+            params.append(node_type)
+
+        where_sql = f" WHERE {' AND '.join(conds)}" if conds else ""
+        rows = self._conn.execute(
+            f"SELECT doc_json FROM kb_documents{where_sql} ORDER BY doc_id ASC",
+            params,
+        ).fetchall()
+        return [StructuredDocument.model_validate_json(r["doc_json"]) for r in rows]
+
     def delete_by_file(self, file_id: str) -> int:
         """按 file_id 精准删除该文件的全部父子卡片及 BM25 切片，返回删除卡片条数。"""
         with self._conn:
@@ -226,13 +254,19 @@ class SQLiteDocStore:
     def load_chunks(
         self,
         kb_id: str | None = None,
+        kb_ids: list[str] | None = None,
         file_id: str | None = None,
         node_type: str | None = None,
     ) -> list[dict[str, Any]]:
-        """按过滤条件读取切片记录（供 BM25 检索引擎计算关键词相关度）。"""
+        """按过滤条件读取切片记录（供 BM25 检索引擎计算关键词相关度；支持单 kb_id 或多 kb_ids 联查）。"""
         conds: list[str] = []
         params: list[Any] = []
-        if kb_id:
+        clean_kb_ids = [k.strip() for k in (kb_ids or []) if k and k.strip()]
+        if clean_kb_ids:
+            placeholders = ",".join("?" for _ in clean_kb_ids)
+            conds.append(f"kb_id IN ({placeholders})")
+            params.extend(clean_kb_ids)
+        elif kb_id:
             conds.append("kb_id = ?")
             params.append(kb_id)
         if file_id:
@@ -368,8 +402,10 @@ class SQLiteEmbeddingCache:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=30000")
         self._init_table()
 
     def _init_table(self) -> None:

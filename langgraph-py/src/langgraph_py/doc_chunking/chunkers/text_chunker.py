@@ -44,9 +44,14 @@ class TextChunker(BaseChunker):
             overlap_tokens=self.config.text_overlap_tokens,
         )
 
+        # 过滤掉仅包含 {{REF:...}} 占位符、无任何实质正文的噪音切片（父子关系仍完整保存在 DocStore 中）
+        meaningful_pieces = [
+            piece for piece in raw_pieces if REF_PLACEHOLDER_PATTERN.sub("", piece).strip()
+        ]
+
         return [
             self.make_chunk(doc=doc, chunk_index=idx, content=piece)
-            for idx, piece in enumerate(raw_pieces)
+            for idx, piece in enumerate(meaningful_pieces)
         ]
 
     def split_text(

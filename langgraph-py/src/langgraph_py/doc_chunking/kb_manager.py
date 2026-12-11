@@ -350,6 +350,15 @@ class KnowledgeBaseManager:
         """查看知识库里的文件台账清单。"""
         return self.docstore.list_files(kb_id=kb_id)
 
+    def list_documents(
+        self,
+        kb_id: str | None = None,
+        file_id: str | None = None,
+        node_type: str | None = None,
+    ) -> list[Any]:
+        """按知识库/文件/节点类型列出逻辑文档卡片（便于读取教材章节目录与按节讲解）。"""
+        return self.docstore.list_documents(kb_id=kb_id, file_id=file_id, node_type=node_type)
+
     def delete_file(self, file_id: str) -> bool:
         """安全删除单篇文档（黄金顺序：先删 Milvus -> 再删 SQLite 卡片 -> 最后删文件台账）。"""
         self.retriever.delete_by_file(file_id)
@@ -360,6 +369,7 @@ class KnowledgeBaseManager:
         kb_id: str | None,
         query: str,
         top_k: int = 3,
+        kb_ids: list[str] | None = None,
         file_id: str | None = None,
         node_type: str | None = None,
         search_mode: str = "hybrid",
@@ -367,11 +377,12 @@ class KnowledgeBaseManager:
         expand_children: bool = True,
         max_context_tokens: int = 2500,
     ) -> RetrievalResult:
-        """按知识库隔离检索（默认开启 向量 + 免费本地 BM25 混合检索）+ 父子展开。"""
+        """按知识库隔离检索（支持单库 kb_id、多库联查 kb_ids 或全库 None）+ 父子展开。"""
         return self.retriever.search(
             query=query,
             top_k=top_k,
             kb_id=kb_id,
+            kb_ids=kb_ids,
             file_id=file_id,
             node_type=node_type,
             search_mode=search_mode,
@@ -391,6 +402,7 @@ class KnowledgeBaseManager:
         kb_id: str | None,
         question: str,
         top_k: int = 5,
+        kb_ids: list[str] | None = None,
         file_id: str | None = None,
         search_mode: str = "hybrid",
         max_context_tokens: int = 3000,
@@ -398,6 +410,7 @@ class KnowledgeBaseManager:
         """完整 RAG 问答闭环：混合检索 -> 可选 Rerank -> 父子展开 -> 大模型生成带出处的最终回答！"""
         retrieval = self.search(
             kb_id=kb_id,
+            kb_ids=kb_ids,
             query=question,
             top_k=top_k,
             file_id=file_id,
@@ -411,6 +424,7 @@ class KnowledgeBaseManager:
         kb_id: str | None,
         question: str,
         top_k: int = 5,
+        kb_ids: list[str] | None = None,
         file_id: str | None = None,
         search_mode: str = "hybrid",
         max_context_tokens: int = 3000,
@@ -418,6 +432,7 @@ class KnowledgeBaseManager:
         """流式问答闭环：返回 `(检索结果, 流式文字生成器)`，方便前端打字机效果或终端实时打印。"""
         retrieval = self.search(
             kb_id=kb_id,
+            kb_ids=kb_ids,
             query=question,
             top_k=top_k,
             file_id=file_id,

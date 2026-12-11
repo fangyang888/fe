@@ -20,8 +20,12 @@
 """
 
 import hashlib
+import os
 from pathlib import Path
+import platform
 import re
+import subprocess
+import sys
 from typing import Any
 
 from ..schemas import NodeType, TreeNode
@@ -60,13 +64,35 @@ class DoclingParser(BaseDocumentParser):
         cache_dir: str | Path | None = None,
         enable_ocr: bool = True,
         enable_table_structure: bool = True,
+        device: str | None = None,
+        isolate_subprocess: bool | None = None,
     ) -> None:
         self.cache_dir = Path(cache_dir) if cache_dir else Path(__file__).parent.parent / ".docling_cache"
         self.enable_ocr = enable_ocr
         self.enable_table_structure = enable_table_structure
+        self.device = device or os.getenv("DOCLING_DEVICE") or self._default_safe_device()
+        # macOS 上与 Milvus Lite (gRPC) 同进程运行 PyTorch/docling-parse 易触发 SIGSEGV，
+        # 默认用独立短生命周期子进程完成 PDF 转换（完成后自动释放全部 PyTorch 内存）。
+        if isolate_subprocess is None:
+            self.isolate_subprocess = platform.system() == "Darwin"
+        else:
+            self.isolate_subprocess = isolate_subprocess
 
         self._md_parser = MarkdownParser()
         self._converter: Any = None  # 懒加载：只有处理非 .md/.txt 文档时才初始化 Docling
+
+    @staticmethod
+    def _default_safe_device() -> str:
+        """在 macOS < 15 上默认使用 CPU，规避 PyTorch MPS 调用 MPSNDArray 新接口导致崩溃。"""
+        if platform.system() == "Darwin":
+            ver = platform.mac_ver()[0]
+            try:
+                major = int(ver.split(".")[0]) if ver else 0
+                if 0 < major < 15:
+                    return "cpu"
+            except ValueError:
+                return "cpu"
+        return "auto"
 
     def parse(
         self,
@@ -108,6 +134,7 @@ class DoclingParser(BaseDocumentParser):
             )
 
         markdown_text = self._convert_or_load_cached_markdown(path)
+        markdown_text = self._normalize_flat_textbook_headings(markdown_text)
         tree = self._md_parser.parse(
             content=markdown_text,
             source_id=path.name,
@@ -130,6 +157,7 @@ class DoclingParser(BaseDocumentParser):
         if self._converter is not None:
             return self._converter
 
+        from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import PdfPipelineOptions
         from docling.document_converter import DocumentConverter, PdfFormatOption
@@ -137,6 +165,14 @@ class DoclingParser(BaseDocumentParser):
         pdf_options = PdfPipelineOptions()
         pdf_options.do_ocr = self.enable_ocr
         pdf_options.do_table_structure = self.enable_table_structure
+        device_map = {
+            "cpu": AcceleratorDevice.CPU,
+            "mps": AcceleratorDevice.MPS,
+            "cuda": AcceleratorDevice.CUDA,
+            "auto": AcceleratorDevice.AUTO,
+        }
+        resolved_device = device_map.get(self.device.strip().lower(), AcceleratorDevice.AUTO)
+        pdf_options.accelerator_options = AcceleratorOptions(device=resolved_device)
 
         self._converter = DocumentConverter(
             format_options={
@@ -154,6 +190,10 @@ class DoclingParser(BaseDocumentParser):
         if cache_file.exists():
             return cache_file.read_text(encoding="utf-8")
 
+        if self.isolate_subprocess:
+            self._run_isolated_convert(file_path=file_path, cache_file=cache_file)
+            return cache_file.read_text(encoding="utf-8")
+
         converter = self._get_converter()
         conv_res = converter.convert(str(file_path))
         md_text = conv_res.document.export_to_markdown()
@@ -162,6 +202,39 @@ class DoclingParser(BaseDocumentParser):
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(md_text, encoding="utf-8")
         return md_text
+
+    def _run_isolated_convert(self, file_path: Path, cache_file: Path) -> None:
+        """在干净的子进程中执行 Docling 转换并写入缓存文件，彻底避免与 Milvus Lite gRPC 线程冲突。"""
+        script = (
+            "from pathlib import Path; "
+            "import sys; "
+            "from langgraph_py.doc_chunking.parsers.docling_parser import DoclingParser; "
+            "p = DoclingParser("
+            "cache_dir=sys.argv[1], "
+            "enable_ocr=(sys.argv[2] == '1'), "
+            "enable_table_structure=(sys.argv[3] == '1'), "
+            "device=sys.argv[4], "
+            "isolate_subprocess=False"
+            "); "
+            "p.convert_to_markdown(Path(sys.argv[5]))"
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(self.cache_dir),
+                "1" if self.enable_ocr else "0",
+                "1" if self.enable_table_structure else "0",
+                self.device,
+                str(file_path.resolve()),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not cache_file.exists():
+            err_tail = (proc.stderr or proc.stdout or "").strip()[-800:]
+            raise RuntimeError(f"Docling 子进程解析失败 (exit={proc.returncode}): {err_tail}")
 
     @staticmethod
     def _sanitize_markdown(md_text: str) -> str:
@@ -176,7 +249,82 @@ class DoclingParser(BaseDocumentParser):
         return cleaned + "\n"
 
     @staticmethod
+    def _normalize_flat_textbook_headings(md_text: str) -> str:
+        """修复 Docling 对 PDF 教材导出的“全篇平级 ## 标题”问题，还原 H1(单元) -> H2(小节/练习) -> H3(微活动) 层级。
+
+        安全保护：仅当全文存在 >= 8 个标题且所有标题全为同一层级时触发，
+        绝不改动原本已经具备多级标题结构的文档。
+        """
+        lines = md_text.splitlines()
+        heading_re = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+        heading_levels: set[int] = set()
+        heading_count = 0
+        for ln in lines:
+            m = heading_re.match(ln)
+            if m:
+                heading_levels.add(len(m.group(1)))
+                heading_count += 1
+
+        if heading_count < 8 or len(heading_levels) != 1:
+            return md_text
+
+        explicit_h1_re = re.compile(
+            r"^(?:第[一二三四五六七八九十百\d]+[单元章课讲编部篇]|Unit\s+\d+|Recycle\s+\d+|"
+            r"目\s*录|总复习|附\s*页|编者的话|后\s*记|语文园地|快乐读书吧|口语交际|习作)"
+        )
+        numbered_unit_re = re.compile(r"^(?P<num>[1-9]\d?)\s+(?P<rest>[\u4e00-\u9fff].{1,24})$")
+        unit_blacklist_re = re.compile(
+            r"^(?:(?:秒|分米|厘米|毫米|千米|米|吨|千克|克|元|角|分|分钟|小时|个|人|只|本|页|条|块)(?:$|\s|[=＝是占有多长重])"
+            r"|连一连|口算|算一算|填一填|画一画|比一比|选一选)"
+        )
+        h3_activity_re = re.compile(
+            r"^(?:做一做|阅读与理解|分析与解答|回顾与反思|试一试|想一想|议一议|练一练|"
+            r"[（(]\d+[）)]|连一连|口算|比一比|算一算|填一填|画一画)"
+        )
+
+        # 第一遍：识别真实按顺序递增的单元编号（如 1 时、分、秒 -> 2 万以内的加法... -> 10 总复习）
+        last_unit_num = 0
+        in_unit = False
+        has_h2_in_unit = False
+        rebuilt: list[str] = []
+
+        for ln in lines:
+            m = heading_re.match(ln)
+            if not m:
+                rebuilt.append(ln)
+                continue
+
+            title = m.group(2).strip()
+            is_h1 = False
+
+            if explicit_h1_re.match(title):
+                is_h1 = True
+            else:
+                nm = numbered_unit_re.match(title)
+                if nm and "=" not in title and not title.endswith(("。", "？", "！", "?", "!")):
+                    num = int(nm.group("num"))
+                    rest = nm.group("rest").strip()
+                    if not unit_blacklist_re.match(rest):
+                        if (last_unit_num == 0 and num == 1) or (last_unit_num < num <= last_unit_num + 2):
+                            is_h1 = True
+                            last_unit_num = num
+
+            if is_h1:
+                rebuilt.append(f"# {title}")
+                in_unit = True
+                has_h2_in_unit = False
+            elif in_unit and has_h2_in_unit and h3_activity_re.match(title):
+                rebuilt.append(f"### {title}")
+            else:
+                rebuilt.append(f"## {title}")
+                if in_unit:
+                    has_h2_in_unit = True
+
+        return "\n".join(rebuilt) + ("\n" if md_text.endswith("\n") else "")
+
+    @staticmethod
     def _parse_plain_text(text: str, source_id: str, page_title: str) -> TreeNode:
+        """将纯文本 `.txt` 解析为标准结构树，自动识别“首行短标题 + 正文行”小节结构。"""
         page = TreeNode(
             node_id="node_001",
             node_type=NodeType.PAGE,
@@ -184,13 +332,58 @@ class DoclingParser(BaseDocumentParser):
             level=0,
             raw_meta={"source_id": source_id, "parser": "plain_text"},
         )
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text) if p.strip()]
-        for idx, para in enumerate(paragraphs, start=2):
-            page.children.append(
-                TreeNode(
-                    node_id=f"node_{idx:03d}",
-                    node_type=NodeType.PARAGRAPH,
-                    text=para,
+        blocks = [b.strip() for b in re.split(r"\n\s*\n+", text) if b.strip()]
+        if not blocks:
+            return page
+
+        seq = 1
+
+        def next_id() -> str:
+            nonlocal seq
+            seq += 1
+            return f"node_{seq:03d}"
+
+        def _is_short_heading_line(line: str) -> bool:
+            s = line.strip()
+            if not (1 <= len(s) <= 20):
+                return False
+            if re.search(r"[。！？；，,：:.=+\-×÷/()（）]", s):
+                return False
+            if s.isdigit():
+                return False
+            return True
+
+        start_idx = 0
+        # 若首段是单行文档标题（如“近似数与估算”），直接更新页面标题避免重复当成正文段落
+        first_lines = [ln.strip() for ln in blocks[0].splitlines() if ln.strip()]
+        if len(blocks) >= 2 and len(first_lines) == 1 and _is_short_heading_line(first_lines[0]):
+            page.title = first_lines[0]
+            start_idx = 1
+
+        for block in blocks[start_idx:]:
+            lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+            if len(lines) >= 2 and _is_short_heading_line(lines[0]):
+                heading_node = TreeNode(
+                    node_id=next_id(),
+                    node_type=NodeType.HEADING,
+                    title=lines[0],
+                    level=2,
                 )
-            )
+                for body_line in lines[1:]:
+                    heading_node.children.append(
+                        TreeNode(
+                            node_id=next_id(),
+                            node_type=NodeType.PARAGRAPH,
+                            text=body_line,
+                        )
+                    )
+                page.children.append(heading_node)
+            else:
+                page.children.append(
+                    TreeNode(
+                        node_id=next_id(),
+                        node_type=NodeType.PARAGRAPH,
+                        text="\n".join(lines),
+                    )
+                )
         return page

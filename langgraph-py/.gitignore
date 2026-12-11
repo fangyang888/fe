@@ -1,0 +1,6 @@
+# 本地同步的大体积教材 PDF 与数据缓存（不纳入 Git 版本控制）
+data/
+.docling_cache/
+__pycache__/
+*.pyc
+.DS_Store

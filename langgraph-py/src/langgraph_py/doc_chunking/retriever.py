@@ -348,6 +348,7 @@ class StructuredRetriever:
         query: str,
         top_k: int = 3,
         kb_id: str | None = None,
+        kb_ids: list[str] | None = None,
         file_id: str | None = None,
         node_type: str | None = None,
         search_mode: str = "hybrid",
@@ -377,7 +378,12 @@ class StructuredRetriever:
         # 路 1：Milvus 向量语义检索
         if mode in ("hybrid", "vector") and self.client.has_collection(self.collection_name):
             self.client.load_collection(self.collection_name)
-            filter_expr = self._build_filter_expr(kb_id=kb_id, file_id=file_id, node_type=node_type)
+            filter_expr = self._build_filter_expr(
+                kb_id=kb_id,
+                kb_ids=kb_ids,
+                file_id=file_id,
+                node_type=node_type,
+            )
             query_vec = self.embedder.embed_query(query)
             search_kwargs: dict[str, Any] = {
                 "collection_name": self.collection_name,
@@ -420,7 +426,12 @@ class StructuredRetriever:
 
         # 路 2：SQLite 本地免费 BM25 关键词检索
         if mode in ("hybrid", "bm25") and isinstance(self.docstore, SQLiteDocStore):
-            candidates = self.docstore.load_chunks(kb_id=kb_id, file_id=file_id, node_type=node_type)
+            candidates = self.docstore.load_chunks(
+                kb_id=kb_id,
+                kb_ids=kb_ids,
+                file_id=file_id,
+                node_type=node_type,
+            )
             bm25_raw = BM25Retriever().search(query=query, candidates=candidates, top_k=recall_k)
             for cand, b_score in bm25_raw:
                 bm25_hits.append(
@@ -577,12 +588,17 @@ class StructuredRetriever:
     def _build_filter_expr(
         cls,
         kb_id: str | None = None,
+        kb_ids: list[str] | None = None,
         file_id: str | None = None,
         node_type: str | None = None,
     ) -> str:
-        """将 kb_id / file_id / node_type 拼装为 Milvus filter 表达式。"""
+        """将 kb_id / kb_ids / file_id / node_type 拼装为 Milvus filter 表达式。"""
         conds: list[str] = []
-        if kb_id:
+        clean_kb_ids = [k.strip() for k in (kb_ids or []) if k and k.strip()]
+        if clean_kb_ids:
+            quoted = ", ".join(f'"{cls._escape_filter_val(k)}"' for k in clean_kb_ids)
+            conds.append(f"kb_id in [{quoted}]")
+        elif kb_id:
             conds.append(f'kb_id == "{cls._escape_filter_val(kb_id)}"')
         if file_id:
             conds.append(f'file_id == "{cls._escape_filter_val(file_id)}"')

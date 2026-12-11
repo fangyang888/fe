@@ -9,7 +9,9 @@
     "file_human_in_the_loop": "langgraph_py.file_human_in_the_loop:graph",
     "memory_graph": "langgraph_py.projects.deepagent_memory.demo:memory_graph",
     "pixso_component_match": "langgraph_py.pixso_component_match.match:graph",
-    "doc_kb_agent": "langgraph_py.doc_chunking.agent_graph:graph"
+    "doc_kb_agent": "langgraph_py.doc_chunking.agent_graph:graph",
+    "dev_kb_agent": "langgraph_py.dev_kb.agent_graph:graph",
+    "k12_tutor_agent": "langgraph_py.k12_tutor.graph:graph"
   },
   "env": ".env"
 }

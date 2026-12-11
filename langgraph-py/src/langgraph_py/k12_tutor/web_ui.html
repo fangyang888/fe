@@ -1,0 +1,2057 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K12 智能学伴 · k12_tutor 局域网演示</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --teal: #0d9488;
+      --teal-soft: #f0fdfa;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --green: #16a34a;
+      --green-soft: #f0fdf4;
+      --radius: 14px;
+      --shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 280px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      overflow-y: auto;
+    }
+    .brand {
+      padding: 18px 18px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #2563eb, #0d9488);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 19px;
+      box-shadow: 0 6px 16px rgba(37, 99, 235, 0.25);
+      flex-shrink: 0;
+    }
+    .brand-title { font-weight: 700; font-size: 15px; line-height: 1.25; }
+    .brand-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .profile-box {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      background: #fafcff;
+    }
+    .field-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .input, .select, .textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .input:focus, .select:focus, .textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .nav {
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #334155;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.15s;
+    }
+    .nav-btn:hover { background: var(--surface-2); color: var(--text); }
+    .nav-btn.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .nav-badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--rose-soft);
+      color: var(--rose);
+      font-weight: 700;
+    }
+
+    .meta-footer {
+      margin-top: auto;
+      padding: 14px 16px;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .lan-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--teal-soft);
+      color: var(--teal);
+      padding: 5px 9px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 11.5px;
+      cursor: pointer;
+      margin-top: 6px;
+      border: 1px solid #ccfbf1;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .lan-pill:hover { filter: brightness(0.96); }
+
+    /* Main Workspace */
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .topbar h1 { margin: 0; font-size: 17px; font-weight: 700; }
+    .topbar-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .mode-pill {
+      font-size: 11.5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: #334155;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 40px;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Cards & Buttons */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .card-title { font-size: 15px; font-weight: 700; margin: 0; }
+
+    .btn {
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+      font-family: inherit;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-teal { background: var(--teal); color: #fff; }
+    .btn-teal:hover:not(:disabled) { filter: brightness(0.94); }
+    .btn-amber { background: var(--amber-soft); color: var(--amber); border-color: #fde68a; }
+    .btn-amber:hover:not(:disabled) { background: #fef3c7; }
+    .btn-outline { background: #fff; color: #334155; border-color: var(--border); }
+    .btn-outline:hover:not(:disabled) { background: var(--surface-2); }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+
+    .btn-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .tag-blue { background: var(--primary-soft); color: var(--primary); }
+    .tag-green { background: var(--green-soft); color: var(--green); }
+    .tag-amber { background: var(--amber-soft); color: var(--amber); }
+    .tag-rose { background: var(--rose-soft); color: var(--rose); }
+    .tag-gray { background: var(--surface-2); color: #475569; }
+
+    /* Two-column split for Lesson & Mistake */
+    .split-2 {
+      display: grid;
+      grid-template-columns: 330px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .layout { flex-direction: column; height: auto; }
+      .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+      .split-2 { grid-template-columns: 1fr; }
+    }
+
+    .lesson-list {
+      max-height: 70vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .unit-header {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--primary);
+      background: var(--primary-soft);
+      padding: 6px 10px;
+      border-radius: 8px;
+      margin-top: 8px;
+    }
+    .unit-header:first-child { margin-top: 0; }
+    .lesson-item {
+      border: 1px solid var(--border);
+      background: #fff;
+      border-radius: 10px;
+      padding: 9px 11px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .lesson-item:hover { border-color: #93c5fd; background: #fafcff; }
+    .lesson-item.active { border-color: var(--primary); background: var(--primary-soft); }
+    .lesson-item-title { font-size: 13px; font-weight: 600; }
+    .lesson-item-meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+
+    /* Question Cards */
+    .q-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+      background: #fcfdff;
+    }
+    .q-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      gap: 8px;
+    }
+    .q-prompt { font-size: 14px; line-height: 1.65; margin-bottom: 10px; white-space: pre-wrap; }
+
+    /* Report Summary Banners */
+    .score-hero {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .stat-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .stat-num { font-size: 22px; font-weight: 800; color: var(--primary); }
+    .stat-label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .dual-summary {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 800px) { .dual-summary { grid-template-columns: 1fr; } }
+    .callout-kid {
+      background: var(--green-soft);
+      border: 1px solid #bbf7d0;
+      border-radius: 12px;
+      padding: 13px 15px;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+    .callout-parent {
+      background: var(--amber-soft);
+      border: 1px solid #fde68a;
+      border-radius: 12px;
+      padding: 13px 15px;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+
+    .evidence-btn {
+      border: 1px solid #bfdbfe;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border-radius: 7px;
+      padding: 3px 8px;
+      font-size: 12px;
+      cursor: pointer;
+      margin: 2px 4px 2px 0;
+    }
+    .evidence-btn:hover { background: #dbeafe; }
+
+    /* Mastery Progress Bars */
+    .mastery-row {
+      margin-bottom: 10px;
+    }
+    .mastery-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      margin-bottom: 4px;
+    }
+    .bar-bg {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    /* Markdown rendering */
+    .md { font-size: 14px; line-height: 1.72; color: #1e293b; }
+    .md h1 { font-size: 19px; margin: 0 0 10px; color: #0f172a; }
+    .md h2 { font-size: 15.5px; margin: 16px 0 8px; color: #1e3a8a; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+    .md h3 { font-size: 14.5px; margin: 12px 0 6px; color: #0f172a; }
+    .md p { margin: 6px 0; }
+    .md ul, .md ol { margin: 6px 0; padding-left: 20px; }
+    .md li { margin: 4px 0; }
+    .md blockquote {
+      margin: 8px 0;
+      padding: 8px 12px;
+      border-left: 4px solid var(--primary);
+      background: #f8fafc;
+      border-radius: 0 8px 8px 0;
+      color: #334155;
+    }
+    .md code {
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      color: #be123c;
+    }
+    .md pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    .md pre code { background: none; color: inherit; padding: 0; }
+    .md table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0;
+      font-size: 13px;
+    }
+    .md th, .md td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+    }
+    .md th { background: var(--surface-2); font-weight: 700; }
+
+    /* Drawer for Textbook Source */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.35);
+      display: none;
+      justify-content: flex-end;
+      z-index: 100;
+    }
+    .drawer-backdrop.open { display: flex; }
+    .drawer {
+      width: min(520px, 92vw);
+      background: #fff;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      box-shadow: -8px 0 30px rgba(15, 23, 42, 0.16);
+    }
+    .drawer-head {
+      padding: 16px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .drawer-body {
+      padding: 18px;
+      overflow-y: auto;
+      flex: 1;
+      white-space: pre-wrap;
+      line-height: 1.75;
+      font-size: 13.5px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0f172a;
+      color: #fff;
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      z-index: 200;
+    }
+    .toast.show { opacity: 1; }
+    .empty-hint {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 20px;
+      text-align: center;
+      background: #f8fafc;
+      border-radius: 10px;
+      border: 1px dashed var(--border);
+    }
+
+    /* Rich Vivid Lesson Experience */
+    .lesson-hero {
+      background: linear-gradient(135deg, #2563eb 0%, #0d9488 100%);
+      color: #fff;
+      border-radius: 16px;
+      padding: 20px 22px;
+      margin-bottom: 16px;
+      box-shadow: 0 10px 25px rgba(37, 99, 235, 0.18);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .lesson-hero h2 { margin: 0 0 6px; font-size: 19px; font-weight: 800; letter-spacing: 0.2px; }
+    .lesson-hero-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; opacity: 0.95; }
+    .hero-pill {
+      background: rgba(255, 255, 255, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .story-card {
+      background: linear-gradient(135deg, #fffbeb 0%, #fff7ed 100%);
+      border: 1px solid #fde68a;
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+    }
+    .mascot-avatar {
+      width: 46px;
+      height: 46px;
+      border-radius: 14px;
+      background: #fff;
+      border: 2px solid #fbbf24;
+      display: grid;
+      place-items: center;
+      font-size: 24px;
+      flex-shrink: 0;
+      box-shadow: 0 4px 10px rgba(217, 119, 6, 0.14);
+    }
+    .section-kicker {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      margin-bottom: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .visual-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.95fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .visual-grid.single { grid-template-columns: 1fr; }
+    @media (max-width: 900px) { .visual-grid { grid-template-columns: 1fr; } }
+
+    .svg-stage {
+      background: #ffffff;
+      border: 1px solid #dbeafe;
+      border-radius: 14px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .svg-box {
+      background: #f8fbff;
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 185px;
+    }
+    .svg-box svg { max-width: 100%; height: auto; }
+    .svg-caption {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: #1e40af;
+      background: #eff6ff;
+      padding: 7px 11px;
+      border-radius: 9px;
+      line-height: 1.55;
+      font-weight: 600;
+    }
+
+    .tb-page-card {
+      background: #ffffff;
+      border: 1px solid #ccfbf1;
+      border-radius: 14px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+    }
+    .tb-thumbs {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 4px 0;
+      flex: 1;
+      align-items: center;
+      justify-content: center;
+    }
+    .tb-thumb-wrap {
+      position: relative;
+      cursor: zoom-in;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+      transition: transform 0.18s;
+      max-width: 190px;
+    }
+    .tb-thumb-wrap:hover { transform: translateY(-2px) scale(1.02); }
+    .tb-thumb-wrap img { display: block; width: 100%; height: 215px; object-fit: cover; object-position: top; }
+    .tb-thumb-cap {
+      font-size: 11px;
+      font-weight: 700;
+      text-align: center;
+      padding: 4px 6px;
+      background: #f0fdfa;
+      color: #0f766e;
+    }
+
+    .core-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .core-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--primary);
+      border-radius: 13px;
+      padding: 14px 15px;
+      box-shadow: var(--shadow);
+    }
+    .core-card:nth-child(2) { border-top-color: var(--teal); }
+    .core-card:nth-child(3) { border-top-color: #8b5cf6; }
+    .core-num {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 12px;
+      font-weight: 800;
+      margin-right: 6px;
+    }
+    .core-example {
+      margin-top: 9px;
+      background: #f8fafc;
+      border-left: 3px solid var(--teal);
+      padding: 6px 9px;
+      border-radius: 0 8px 8px 0;
+      font-size: 12.5px;
+      color: #0f766e;
+      font-weight: 600;
+    }
+
+    .vs-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 780px) { .vs-grid { grid-template-columns: 1fr; } }
+    .vs-bad {
+      background: #fff1f2;
+      border: 1px solid #fecdd3;
+      border-radius: 13px;
+      padding: 14px 16px;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+    .vs-good {
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      border-radius: 13px;
+      padding: 14px 16px;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+
+    .quiz-card {
+      background: #fff;
+      border: 1px solid #dbeafe;
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+    .quiz-item {
+      background: #f8fbff;
+      border: 1px solid #e2e8f0;
+      border-radius: 11px;
+      padding: 12px 14px;
+      margin-top: 10px;
+    }
+    .chant-banner {
+      background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+      border: 1px solid #f59e0b;
+      border-radius: 14px;
+      padding: 16px 20px;
+      text-align: center;
+      margin-bottom: 14px;
+      box-shadow: 0 6px 16px rgba(245, 158, 11, 0.14);
+    }
+    .chant-text {
+      font-size: 16px;
+      font-weight: 800;
+      color: #92400e;
+      line-height: 1.6;
+      margin-top: 4px;
+    }
+
+    /* Fullscreen Image Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.82);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 250;
+      padding: 20px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-height: 88vh;
+      max-width: 92vw;
+      border-radius: 10px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+      background: #fff;
+    }
+    .lightbox-cap { color: #f8fafc; font-size: 13px; font-weight: 600; }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">🎓</div>
+      <div>
+        <div class="brand-title">K12 智能学伴</div>
+        <div class="brand-sub">人教版数学双库 · 确定性改卷闭环</div>
+      </div>
+    </div>
+
+    <div class="profile-box">
+      <label class="field-label" for="studentId">学生档案 ID</label>
+      <input id="studentId" class="input" value="demo_xiaoming" onchange="onProfileChange()" />
+      <div class="row-2">
+        <div>
+          <label class="field-label" for="gradeSelect">年级</label>
+          <select id="gradeSelect" class="select" onchange="onProfileChange()">
+            <option value="一年级">一年级</option>
+            <option value="二年级">二年级</option>
+            <option value="三年级" selected>三年级</option>
+            <option value="四年级">四年级</option>
+            <option value="五年级">五年级</option>
+            <option value="六年级">六年级</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="semesterSelect">学期</label>
+          <select id="semesterSelect" class="select" onchange="onProfileChange()">
+            <option value="上册" selected>上册</option>
+            <option value="下册">下册</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-btn active" data-tab="lesson" onclick="switchTab('lesson')">
+        <span>📘 课表导学</span>
+      </button>
+      <button class="nav-btn" data-tab="exam" onclick="switchTab('exam')">
+        <span>📝 在线交卷批改</span>
+      </button>
+      <button class="nav-btn" data-tab="mistakes" onclick="switchTab('mistakes')">
+        <span>🎯 错题本 & 消错</span>
+        <span id="navMistakeBadge" class="nav-badge" style="display:none;">0</span>
+      </button>
+      <button class="nav-btn" data-tab="plan" onclick="switchTab('plan')">
+        <span>📅 7/14 天学习方案</span>
+      </button>
+      <button class="nav-btn" data-tab="expand" onclick="switchTab('expand')">
+        <span>🔬 拓展与深研</span>
+      </button>
+    </nav>
+
+    <div class="meta-footer">
+      <div id="kbStatsText">双库加载中...</div>
+      <div id="lanUrlPill" class="lan-pill" title="点击复制局域网访问地址" onclick="copyLanUrl()">🌐 局域网地址加载中...</div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="topbarTitle">📘 课表导学与 5 步互动微课</h1>
+        <div id="topbarSub" class="topbar-sub">基于人教版教材双库清洗聚合，严格按年级大纲防超纲</div>
+      </div>
+      <div id="llmModePill" class="mode-pill">加载中...</div>
+    </header>
+
+    <div class="content">
+      <!-- Tab 1: 课表导学 -->
+      <section id="tab-lesson" class="tab-panel active">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">📚 本学期课表</h2>
+              <button class="btn btn-outline btn-sm" onclick="loadSyllabus()">刷新</button>
+            </div>
+            <div style="margin-bottom:10px; display:flex; gap:8px; align-items:center;">
+              <input id="unitFilter" class="input" placeholder="筛选单元（如：分数、周长）" oninput="renderSyllabusList()" />
+            </div>
+            <div id="syllabusList" class="lesson-list">
+              <div class="empty-hint">正在读取课表...</div>
+            </div>
+          </div>
+
+          <div>
+            <div id="lessonRichArea">
+              <div class="card">
+                <div class="empty-hint" style="padding:36px 20px;">
+                  <div style="font-size:34px; margin-bottom:8px;">🎨📘✨</div>
+                  <div style="font-weight:700; color:var(--text); margin-bottom:4px;">点选左侧任意一节人教版数学课</div>
+                  <div>自动生成 <b>矢量数学图解 + 人教版课本高清原页 + 闯关微课卡片 + 三阶提示</b>！</div>
+                </div>
+              </div>
+            </div>
+            <div id="lessonEvidence" style="margin-top:6px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 在线交卷批改 -->
+      <section id="tab-exam" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">📝 生成试卷 / 在线作答交卷</h2>
+            <div class="btn-group">
+              <button class="btn btn-primary" onclick="loadDemoExam()">⚡ 加载三年级 6 题经典演示卷</button>
+              <button class="btn btn-teal" onclick="generateAutoExam('micro_quiz', 4)">🎲 按当前学段自动出 4 题</button>
+              <button class="btn btn-outline" onclick="generateAutoExam('unit_exam', 6)">📄 自动出 6 题单元卷</button>
+            </div>
+          </div>
+          <div id="examAuditBar" style="margin-bottom:10px;"></div>
+          <div id="examPaperArea">
+            <div class="empty-hint">点击上方 <b>「⚡ 加载三年级 6 题经典演示卷」</b>（含 `4/16` 分母相加、`3/6` 未约分、漏单位、应用题 4 步采分）或按当前学段自动出卷！</div>
+          </div>
+          <div id="examActionBar" class="btn-group" style="display:none; margin-top:12px;">
+            <button id="fillSampleBtn" class="btn btn-amber" style="display:none;" onclick="fillSampleAnswers()">✏️ 一键填入典型错答样例</button>
+            <button class="btn btn-primary" onclick="submitExamForGrading()">✅ 提交交卷并自动批改</button>
+          </div>
+        </div>
+
+        <div id="gradingReportCard" class="card" style="display:none;">
+          <div class="card-header">
+            <h2 class="card-title">📊 整卷批改与学情诊断报告</h2>
+            <div class="btn-group">
+              <button class="btn btn-outline btn-sm" onclick="switchTab('mistakes')">🎯 去错题本消错 →</button>
+              <button class="btn btn-outline btn-sm" onclick="switchTab('plan')">📅 生成 7 天补弱方案 →</button>
+            </div>
+          </div>
+          <div id="gradingReportBody"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: 错题本 & 三步消错 -->
+      <section id="tab-mistakes" class="tab-panel">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">📈 知识点掌握度画像</h2>
+              <button class="btn btn-outline btn-sm" onclick="loadMistakes()">刷新</button>
+            </div>
+            <div id="masteryArea"><div class="empty-hint">暂无掌握度记录，先去「在线交卷批改」做一套卷吧！</div></div>
+            <div id="weakOrderArea" style="margin-top:12px;"></div>
+          </div>
+
+          <div>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">🎯 错题本清单（状态机 + 艾宾浩斯遗忘曲线）</h2>
+              </div>
+              <div id="mistakesListArea"><div class="empty-hint">暂无错题记录。</div></div>
+            </div>
+
+            <div id="coachPanel" class="card" style="display:none; border-color:#93c5fd;">
+              <div class="card-header">
+                <h2 class="card-title">🔁 三步消错教练工作台</h2>
+                <button class="btn btn-outline btn-sm" onclick="closeCoachPanel()">关闭</button>
+              </div>
+              <div id="coachBody"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: 7/14 天学习方案 -->
+      <section id="tab-plan" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">📅 前置拓扑补弱 · 个性化学习方案</h2>
+            <div class="btn-group">
+              <select id="planDays" class="select" style="width:auto;">
+                <option value="7" selected>7 天冲刺计划</option>
+                <option value="14">14 天巩固计划</option>
+              </select>
+              <select id="planMinutes" class="select" style="width:auto;">
+                <option value="15">每日 15 分钟</option>
+                <option value="25" selected>每日 25 分钟</option>
+                <option value="35">每日 35 分钟</option>
+              </select>
+              <button class="btn btn-primary" onclick="generateStudyPlan()">✨ 生成个性化学习方案</button>
+            </div>
+          </div>
+          <div id="planBody" class="md">
+            <div class="empty-hint">系统将自动读取当前学生的掌握度档案、近期错因分布与到期错题，按知识图谱前置依赖生成每日计划与家长 3 分钟抽查话术！</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: 拓展与深研 -->
+      <section id="tab-expand" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">🔬 知识点三维拓展 & 四维深入研究</h2>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 1fr auto; gap:10px; align-items:end; margin-bottom:14px;">
+            <div>
+              <label class="field-label" for="expandTopicSelect">从 30 课知识图谱选择</label>
+              <select id="expandTopicSelect" class="select"></select>
+            </div>
+            <div>
+              <label class="field-label" for="expandFreeTopic">或输入自由探究主题（优先于下拉框）</label>
+              <input id="expandFreeTopic" class="input" placeholder="如：同分母分数加减、长方形周长" />
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-primary" onclick="runExpand('expand', 'all')">🧭 三维全景拓展</button>
+              <button class="btn btn-outline" onclick="runExpand('expand', 'contrast')">⚖️ 易混对比表</button>
+              <button class="btn btn-teal" onclick="runExpand('deep_dive', 'all')">🔬 4 维深入研究</button>
+            </div>
+          </div>
+          <div id="expandBody" class="md">
+            <div class="empty-hint">选一个知识点，体验前置补基 / 横向易混对比表 / 向上拔高生活题，或进入四维深入研究模式！</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- Textbook Source Drawer -->
+<div id="docDrawerBackdrop" class="drawer-backdrop" onclick="if(event.target===this) closeDocDrawer()">
+  <div class="drawer">
+    <div class="drawer-head">
+      <div>
+        <div id="drawerTitle" style="font-weight:700; font-size:14.5px;">📖 教材原文卡片</div>
+        <div id="drawerMeta" style="font-size:11.5px; color:var(--muted); margin-top:2px;"></div>
+      </div>
+      <button class="btn btn-outline btn-sm" onclick="closeDocDrawer()">关闭</button>
+    </div>
+    <div id="drawerContent" class="drawer-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<!-- Fullscreen Textbook Page Lightbox -->
+<div id="pageLightbox" class="lightbox" onclick="closeLightbox()">
+  <img id="lightboxImg" src="" alt="课本原页" />
+  <div id="lightboxCap" class="lightbox-cap"></div>
+</div>
+
+<script>
+const STATE = {
+  lanUrl: "",
+  syllabus: [],
+  currentLessonPack: null,
+  currentTextbookPages: [],
+  showLessonAnswers: false,
+  currentPaper: null,
+  sampleAnswers: {},
+  coachMistake: null,
+  coachHintLevel: 1,
+  coachVariant: null,
+};
+
+const TAB_META = {
+  lesson: ["📘 课表导学与 5 步互动微课", "基于人教版教材双库清洗聚合，严格按年级大纲防超纲"],
+  exam: ["📝 在线交卷与确定性 + Rubric 批改", "Fraction 精准验算约分/单位/分母相加，应用题 4 步采分自动入错题本"],
+  mistakes: ["🎯 错题本与三步消错闭环", "隐解析重做 → 提炼避坑口诀 → 变式题验证 → 艾宾浩斯遗忘曲线排复测"],
+  plan: ["📅 前置拓扑补弱学习方案", "先补前置、再攻当前、最后拔高，附家长在家 3 分钟抽查话术"],
+  expand: ["🔬 知识点三维拓展与四维深入研究", "底层原理 · 一题多解 · 边界反例 · 出题陷阱与自查口诀"],
+};
+
+function studentId() { return document.getElementById("studentId").value.trim() || "demo_xiaoming"; }
+function grade() { return document.getElementById("gradeSelect").value; }
+function semester() { return document.getElementById("semesterSelect").value; }
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function escapeHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/* Lightweight self-contained Markdown renderer (tables, fenced code, quotes, headings, lists) */
+function renderMarkdown(md) {
+  if (!md) return "";
+  const lines = String(md).replace(/\r\n/g, "\n").split("\n");
+  let html = "";
+  let inCode = false;
+  let codeBuf = [];
+  let inList = null; // "ul" | "ol"
+  let tableBuf = [];
+
+  function inlineFmt(str) {
+    return escapeHtml(str)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  }
+  function flushList() {
+    if (inList) { html += `</${inList}>`; inList = null; }
+  }
+  function flushTable() {
+    if (!tableBuf.length) return;
+    const rows = tableBuf.map(r => r.replace(/^\||\|$/g, "").split("|").map(c => c.trim()));
+    if (rows.length >= 2 && rows[1].every(c => /^:?-+:?$/.test(c))) {
+      html += "<table><thead><tr>" + rows[0].map(c => `<th>${inlineFmt(c)}</th>`).join("") + "</tr></thead><tbody>";
+      for (let i = 2; i < rows.length; i++) {
+        html += "<tr>" + rows[i].map(c => `<td>${inlineFmt(c)}</td>`).join("") + "</tr>";
+      }
+      html += "</tbody></table>";
+    } else {
+      tableBuf.forEach(r => { html += `<p>${inlineFmt(r)}</p>`; });
+    }
+    tableBuf = [];
+  }
+
+  for (const raw of lines) {
+    if (raw.trim().startsWith("```")) {
+      flushList(); flushTable();
+      if (!inCode) { inCode = true; codeBuf = []; }
+      else {
+        html += `<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`;
+        inCode = false;
+      }
+      continue;
+    }
+    if (inCode) { codeBuf.push(raw); continue; }
+
+    if (raw.trim().startsWith("|") && raw.trim().endsWith("|")) {
+      flushList();
+      tableBuf.push(raw.trim());
+      continue;
+    } else {
+      flushTable();
+    }
+
+    const trimmed = raw.trim();
+    if (!trimmed) { flushList(); continue; }
+    if (trimmed === "---") { flushList(); html += "<hr style='border:none;border-top:1px solid var(--border);margin:12px 0;' />"; continue; }
+
+    const hm = trimmed.match(/^(#{1,3})\s+(.*)$/);
+    if (hm) {
+      flushList();
+      const lvl = hm[1].length;
+      html += `<h${lvl}>${inlineFmt(hm[2])}</h${lvl}>`;
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      flushList();
+      html += `<blockquote>${inlineFmt(trimmed.replace(/^>\s?/, ""))}</blockquote>`;
+      continue;
+    }
+    const ulm = trimmed.match(/^[-*]\s+(.*)$/);
+    if (ulm) {
+      if (inList !== "ul") { flushList(); html += "<ul>"; inList = "ul"; }
+      html += `<li>${inlineFmt(ulm[1])}</li>`;
+      continue;
+    }
+    const olm = trimmed.match(/^\d+\.\s+(.*)$/);
+    if (olm) {
+      if (inList !== "ol") { flushList(); html += "<ol>"; inList = "ol"; }
+      html += `<li>${inlineFmt(olm[1])}</li>`;
+      continue;
+    }
+    flushList();
+    html += `<p>${inlineFmt(trimmed)}</p>`;
+  }
+  flushList();
+  flushTable();
+  if (inCode) html += `<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`;
+  return html;
+}
+
+async function apiFetch(url, opts = {}) {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data;
+}
+
+function switchTab(tab) {
+  document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${tab}`));
+  const [title, sub] = TAB_META[tab] || ["k12_tutor", ""];
+  document.getElementById("topbarTitle").textContent = title;
+  document.getElementById("topbarSub").textContent = sub;
+  if (tab === "mistakes") loadMistakes();
+}
+
+async function copyLanUrl() {
+  if (!STATE.lanUrl) return;
+  try {
+    await navigator.clipboard.writeText(STATE.lanUrl);
+    toast("已复制局域网地址：" + STATE.lanUrl);
+  } catch {
+    toast("局域网地址：" + STATE.lanUrl);
+  }
+}
+
+async function loadInfo() {
+  try {
+    const info = await apiFetch(`/api/info?student_id=${encodeURIComponent(studentId())}`);
+    STATE.lanUrl = info.lan_url;
+    document.getElementById("lanUrlPill").textContent = `🌐 ${info.lan_url}`;
+    document.getElementById("llmModePill").textContent = `⚙️ ${info.llm_mode}`;
+    const ks = info.kb_stats || {};
+    document.getElementById("kbStatsText").textContent =
+      `双库就绪：概念卡 ${ks.concept_files || 0} 篇 · 人教课本 ${ks.textbook_files || 0} 册（${ks.total_chunks || 0} 切片）`;
+
+    const badge = document.getElementById("navMistakeBadge");
+    if (info.due_mistake_count > 0) {
+      badge.textContent = info.due_mistake_count;
+      badge.style.display = "inline-block";
+    } else {
+      badge.style.display = "none";
+    }
+
+    // 填充 30 课知识点下拉框
+    const sel = document.getElementById("expandTopicSelect");
+    if (!sel.options.length && info.topics) {
+      info.topics.forEach(t => {
+        const opt = document.createElement("option");
+        opt.value = t.key;
+        opt.textContent = `${t.key}（${t.intro_grade}年级${t.intro_semester} · ${t.domain}）`;
+        if (t.key === "08_分数加减法") opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+  } catch (e) {
+    toast("加载系统信息失败：" + e.message);
+  }
+}
+
+async function onProfileChange() {
+  await loadInfo();
+  await loadSyllabus();
+  if (document.getElementById("tab-mistakes").classList.contains("active")) {
+    await loadMistakes();
+  }
+}
+
+/* ==================== Tab 1: 课表导学 ==================== */
+async function loadSyllabus() {
+  const listEl = document.getElementById("syllabusList");
+  listEl.innerHTML = '<div class="empty-hint">正在清洗人教版课表...</div>';
+  try {
+    const data = await apiFetch(
+      `/api/syllabus?grade=${encodeURIComponent(grade())}&semester=${encodeURIComponent(semester())}`
+    );
+    STATE.syllabus = data.lessons || [];
+    renderSyllabusList();
+  } catch (e) {
+    listEl.innerHTML = `<div class="empty-hint">读取失败：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function renderSyllabusList() {
+  const listEl = document.getElementById("syllabusList");
+  const filter = (document.getElementById("unitFilter").value || "").trim();
+  const filtered = STATE.syllabus.filter(l => !filter || l.unit_title.includes(filter) || l.section_title.includes(filter));
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="empty-hint">未匹配到课节，试试清空筛选词</div>';
+    return;
+  }
+  const kindTag = {
+    lecture: '<span class="tag tag-blue">正课</span>',
+    exercise: '<span class="tag tag-amber">练习</span>',
+    enrichment: '<span class="tag tag-green">拓展</span>',
+  };
+  let html = "";
+  let lastUnit = "";
+  const activeId = STATE.currentLessonPack?.lesson?.lesson_id;
+  for (const item of filtered) {
+    if (item.unit_title !== lastUnit) {
+      html += `<div class="unit-header">${escapeHtml(item.unit_title)}</div>`;
+      lastUnit = item.unit_title;
+    }
+    const cls = item.lesson_id === activeId ? "lesson-item active" : "lesson-item";
+    const keysHtml = (item.knowledge_keys || []).slice(0, 2).map(k => `<span class="tag tag-gray">${escapeHtml(k)}</span>`).join("");
+    html += `
+      <div class="${cls}" onclick="openLesson('${escapeHtml(item.lesson_id)}')">
+        <div class="lesson-item-title">${escapeHtml(item.section_title)}</div>
+        <div class="lesson-item-meta">${kindTag[item.lesson_kind] || ""}${keysHtml}</div>
+      </div>`;
+  }
+  listEl.innerHTML = html;
+}
+
+/* ==================== Rich SVG Math Diagram Engine ==================== */
+function renderMathSVG(spec) {
+  if (!spec || !spec.kind) return "";
+  const k = spec.kind;
+
+  if (k === "fraction_add" || k === "fraction_pie") {
+    const den = Math.max(2, Math.min(12, Number(spec.denominator || 4)));
+    const a = Number(k === "fraction_add" ? (spec.part_a || 1) : (spec.filled || 1));
+    const b = Number(k === "fraction_add" ? (spec.part_b || 3) : 0);
+    // 左侧切饼图 (cx=85, cy=82, r=62)
+    let slices = "";
+    const cx = 85, cy = 82, r = 62;
+    for (let i = 0; i < den; i++) {
+      const a0 = (-90 + (360 * i) / den) * Math.PI / 180;
+      const a1 = (-90 + (360 * (i + 1)) / den) * Math.PI / 180;
+      const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+      const large = (360 / den) > 180 ? 1 : 0;
+      const fill = i < a ? "#fb7185" : (i < a + b ? "#2dd4bf" : "#f1f5f9");
+      slices += `<path d="M ${cx} ${cy} L ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} Z" fill="${fill}" stroke="#ffffff" stroke-width="2.5"/>`;
+    }
+    // 右侧彩色分数条 (x=175..395)
+    const barW = 220, segW = barW / den;
+    let bar = "";
+    for (let i = 0; i < den; i++) {
+      const fill = i < a ? "#fb7185" : (i < a + b ? "#2dd4bf" : "#e2e8f0");
+      bar += `<rect x="${(175 + i * segW).toFixed(1)}" y="58" width="${(segW - 2).toFixed(1)}" height="36" rx="5" fill="${fill}" />`;
+    }
+    const legend = k === "fraction_add"
+      ? `<circle cx="182" cy="122" r="6" fill="#fb7185"/><text x="194" y="126" font-size="12" fill="#334155" font-weight="600">${escapeHtml(spec.label_a || `${a}/${den}`)}</text>
+         <circle cx="292" cy="122" r="6" fill="#2dd4bf"/><text x="304" y="126" font-size="12" fill="#334155" font-weight="600">${escapeHtml(spec.label_b || `${b}/${den}`)}</text>
+         <text x="175" y="42" font-size="13" fill="#0f172a" font-weight="800">${a}/${den} + ${b}/${den} = ${a + b}/${den}</text>`
+      : `<text x="175" y="42" font-size="14" fill="#0f172a" font-weight="800">整体均分 ${den} 份，取 ${a} 份 = ${a}/${den}</text>
+         <text x="175" y="122" font-size="12" fill="#475569">涂色格子：${a} 格 ｜ 空白格子：${den - a} 格</text>`;
+    return `<svg viewBox="0 0 415 162" width="415" height="162">${slices}<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#94a3b8" stroke-width="1.5"/>${bar}${legend}</svg>`;
+  }
+
+  if (k === "place_value_add") {
+    const a = Number(spec.a || 380), b = Number(spec.b || 550), res = Number(spec.result || (a + b));
+    const sA = String(a).padStart(3, " "), sB = String(b).padStart(3, " "), sR = String(res).padStart(3, " ");
+    const carryTen = ((a % 10) + (b % 10)) >= 10;
+    const carryHun = (Math.floor((a % 100) / 10) + Math.floor((b % 100) / 10) + (carryTen ? 1 : 0)) >= 10;
+    const cols = ["百位", "十位", "个位"];
+    const xs = [135, 195, 255];
+    let grid = cols.map((c, i) => `<rect x="${xs[i] - 24}" y="14" width="48" height="24" rx="7" fill="${i===0?'#dbeafe':i===1?'#ccfbf1':'#fef3c7'}"/><text x="${xs[i]}" y="31" text-anchor="middle" font-size="12" font-weight="700" fill="#1e293b">${c}</text>`).join("");
+    for (let i = 0; i < 3; i++) {
+      grid += `<text x="${xs[i]}" y="68" text-anchor="middle" font-size="24" font-weight="800" fill="#0f172a">${sA[i]}</text>`;
+      grid += `<text x="${xs[i]}" y="102" text-anchor="middle" font-size="24" font-weight="800" fill="#2563eb">${sB[i]}</text>`;
+      grid += `<text x="${xs[i]}" y="144" text-anchor="middle" font-size="26" font-weight="900" fill="#0d9488">${sR[i]}</text>`;
+    }
+    const carries =
+      (carryTen ? `<circle cx="195" cy="114" r="9" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.5"/><text x="195" y="118" text-anchor="middle" font-size="11" font-weight="800" fill="#e11d48">1</text>` : "") +
+      (carryHun ? `<circle cx="135" cy="114" r="9" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.5"/><text x="135" y="118" text-anchor="middle" font-size="11" font-weight="800" fill="#e11d48">1</text>` : "");
+    const tip = `<rect x="295" y="48" width="108" height="84" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+      <text x="349" y="72" text-anchor="middle" font-size="12" font-weight="800" fill="#b45309">竖式口诀</text>
+      <text x="349" y="92" text-anchor="middle" font-size="11.5" fill="#78350f">① 数位对齐</text>
+      <text x="349" y="109" text-anchor="middle" font-size="11.5" fill="#78350f">② 从个位算</text>
+      <text x="349" y="125" text-anchor="middle" font-size="11.5" fill="#e11d48" font-weight="700">③ 满十进 1</text>`;
+    return `<svg viewBox="0 0 415 162" width="415" height="162">${grid}
+      <text x="86" y="102" font-size="24" font-weight="800" fill="#e11d48">+</text>
+      <line x1="78" y1="114" x2="282" y2="114" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
+      ${carries}${tip}</svg>`;
+  }
+
+  if (k === "ruler") {
+    const maxCm = Number(spec.max_cm || 5);
+    const hlMm = Number(spec.highlight_mm || 26);
+    const x0 = 26, mmW = 7.2;
+    let ticks = "";
+    for (let m = 0; m <= maxCm * 10; m++) {
+      const x = x0 + m * mmW;
+      const h = m % 10 === 0 ? 28 : (m % 5 === 0 ? 20 : 12);
+      ticks += `<line x1="${x.toFixed(1)}" y1="68" x2="${x.toFixed(1)}" y2="${68 + h}" stroke="#78350f" stroke-width="${m % 10 === 0 ? 2 : 1}"/>`;
+      if (m % 10 === 0) {
+        ticks += `<text x="${x.toFixed(1)}" y="114" text-anchor="middle" font-size="13" font-weight="800" fill="#78350f">${m / 10}cm</text>`;
+      }
+    }
+    const hlX = x0 + hlMm * mmW;
+    return `<svg viewBox="0 0 415 152" width="415" height="152">
+      <rect x="${x0}" y="28" width="${(hlMm * mmW).toFixed(1)}" height="24" rx="6" fill="#fb7185"/>
+      <polygon points="${hlX.toFixed(1)},28 ${(hlX + 14).toFixed(1)},40 ${hlX.toFixed(1)},52" fill="#fde68a" stroke="#d97706"/>
+      <text x="${(x0 + (hlMm * mmW) / 2).toFixed(1)}" y="44" text-anchor="middle" font-size="11.5" font-weight="800" fill="#fff">${escapeHtml(spec.label || `${hlMm} 毫米`)}</text>
+      <rect x="14" y="68" width="387" height="58" rx="8" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+      ${ticks}
+      <line x1="${hlX.toFixed(1)}" y1="54" x2="${hlX.toFixed(1)}" y2="128" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="4 3"/>
+    </svg>`;
+  }
+
+  if (k === "clock") {
+    const cx = 105, cy = 82, r = 64;
+    let nums = "";
+    for (let h = 1; h <= 12; h++) {
+      const ang = (h * 30 - 90) * Math.PI / 180;
+      nums += `<text x="${(cx + 50 * Math.cos(ang)).toFixed(1)}" y="${(cy + 50 * Math.sin(ang) + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">${h}</text>`;
+    }
+    const startMin = Number(spec.start_min || 15), dur = Number(spec.duration_min || 25);
+    const a0 = (startMin * 6 - 90) * Math.PI / 180;
+    const a1 = ((startMin + dur) * 6 - 90) * Math.PI / 180;
+    const sx0 = cx + 56 * Math.cos(a0), sy0 = cy + 56 * Math.sin(a0);
+    const sx1 = cx + 56 * Math.cos(a1), sy1 = cy + 56 * Math.sin(a1);
+    return `<svg viewBox="0 0 415 164" width="415" height="164">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="#fff" stroke="#2563eb" stroke-width="4"/>
+      <path d="M ${cx} ${cy} L ${sx0.toFixed(1)} ${sy0.toFixed(1)} A 56 56 0 0 1 ${sx1.toFixed(1)} ${sy1.toFixed(1)} Z" fill="rgba(45,212,191,0.35)"/>
+      ${nums}
+      <line x1="${cx}" y1="${cy}" x2="${(cx - 28).toFixed(1)}" y2="${(cy - 18).toFixed(1)}" stroke="#0f172a" stroke-width="4" stroke-linecap="round"/>
+      <line x1="${cx}" y1="${cy}" x2="${sx0.toFixed(1)}" y2="${sy0.toFixed(1)}" stroke="#2563eb" stroke-width="3" stroke-linecap="round"/>
+      <line x1="${cx}" y1="${cy}" x2="${sx1.toFixed(1)}" y2="${sy1.toFixed(1)}" stroke="#0d9488" stroke-width="2.5" stroke-dasharray="4 3"/>
+      <circle cx="${cx}" cy="${cy}" r="4.5" fill="#e11d48"/>
+      <rect x="200" y="34" width="198" height="96" rx="12" fill="#f0fdfa" stroke="#5eead4"/>
+      <text x="216" y="62" font-size="13.5" font-weight="800" fill="#0f766e">⏰ 经过时间怎么算？</text>
+      <text x="216" y="86" font-size="12.5" fill="#334155">经过时间 = 结束时刻 − 开始时刻</text>
+      <text x="216" y="110" font-size="13" font-weight="800" fill="#2563eb">绿色扇形 = 经过 ${dur} 分钟</text>
+    </svg>`;
+  }
+
+  if (k === "geometry_rect") {
+    const L = Number(spec.length || 6), W = Number(spec.width || 4), u = spec.unit || "厘米";
+    const rx = 86, ry = 36, rw = 192, rh = 96;
+    let grid = "";
+    if (spec.show_grid) {
+      for (let i = 1; i < L; i++) grid += `<line x1="${rx + (rw * i) / L}" y1="${ry}" x2="${rx + (rw * i) / L}" y2="${ry + rh}" stroke="#93c5fd" stroke-width="1"/>`;
+      for (let j = 1; j < W; j++) grid += `<line x1="${rx}" y1="${ry + (rh * j) / W}" x2="${rx + rw}" y2="${ry + (rh * j) / W}" stroke="#93c5fd" stroke-width="1"/>`;
+    }
+    return `<svg viewBox="0 0 415 164" width="415" height="164">
+      <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="4" fill="#eff6ff" stroke="#2563eb" stroke-width="3.5"/>
+      ${grid}
+      <text x="${rx + rw / 2}" y="26" text-anchor="middle" font-size="14" font-weight="800" fill="#1d4ed8">长 = ${L} ${escapeHtml(u)}</text>
+      <text x="${rx + rw + 14}" y="${ry + rh / 2 + 5}" font-size="14" font-weight="800" fill="#0d9488">宽 = ${W} ${escapeHtml(u)}</text>
+      <text x="${rx + rw / 2}" y="${ry + rh + 22}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#e11d48">${spec.show_grid ? `面积 = ${L} × ${W} = ${L * W} 平方${escapeHtml(u)}` : `周长 = (${L} + ${W}) × 2 = ${(L + W) * 2} ${escapeHtml(u)}`}</text>
+    </svg>`;
+  }
+
+  if (k === "tape_model") {
+    const mult = Math.max(2, Math.min(5, Number(spec.multiplier || 3)));
+    const segW = 72;
+    let segs = "";
+    for (let i = 0; i < mult; i++) {
+      segs += `<rect x="${120 + i * (segW + 4)}" y="86" width="${segW}" height="34" rx="8" fill="#2dd4bf" stroke="#0f766e" stroke-width="1.5"/>
+        <text x="${120 + i * (segW + 4) + segW / 2}" y="108" text-anchor="middle" font-size="13" font-weight="800" fill="#fff">${spec.base_val || 4}</text>`;
+    }
+    return `<svg viewBox="0 0 415 152" width="415" height="152">
+      <text x="18" y="54" font-size="13" font-weight="700" fill="#334155">${escapeHtml(spec.base_label || "1 份")}</text>
+      <rect x="120" y="32" width="${segW}" height="34" rx="8" fill="#fb7185" stroke="#be123c" stroke-width="1.5"/>
+      <text x="${120 + segW / 2}" y="54" text-anchor="middle" font-size="13" font-weight="800" fill="#fff">${spec.base_val || 4}</text>
+      <text x="18" y="108" font-size="13" font-weight="700" fill="#334155">${escapeHtml(spec.multi_label || `${mult} 倍`)}</text>
+      ${segs}
+      <text x="120" y="142" font-size="12.5" font-weight="800" fill="#1d4ed8">一共 ${mult} 份 = ${spec.base_val || 4} × ${mult} = ${(spec.base_val || 4) * mult}</text>
+    </svg>`;
+  }
+
+  // 默认：三步彩色思维流程图
+  const steps = spec.steps || [
+    { icon: "👀", label: "① 圈条件", desc: "标出数字与单位" },
+    { icon: "✏️", label: "② 巧列式", desc: "画图理清关系" },
+    { icon: "✅", label: "③ 细验算", desc: "查约分单位答句" },
+  ];
+  const colors = ["#dbeafe", "#ccfbf1", "#fef3c7"];
+  const borders = ["#3b82f6", "#14b8a6", "#f59e0b"];
+  let boxes = "";
+  steps.slice(0, 3).forEach((st, idx) => {
+    const x = 14 + idx * 136;
+    boxes += `<rect x="${x}" y="28" width="114" height="96" rx="14" fill="${colors[idx]}" stroke="${borders[idx]}" stroke-width="2"/>
+      <text x="${x + 57}" y="58" text-anchor="middle" font-size="22">${st.icon || "✨"}</text>
+      <text x="${x + 57}" y="84" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a">${escapeHtml(st.label)}</text>
+      <text x="${x + 57}" y="106" text-anchor="middle" font-size="11" fill="#475569">${escapeHtml(st.desc)}</text>`;
+    if (idx < 2) {
+      boxes += `<text x="${x + 125}" y="82" text-anchor="middle" font-size="18" font-weight="800" fill="#64748b">→</text>`;
+    }
+  });
+  return `<svg viewBox="0 0 415 148" width="415" height="148">${boxes}</svg>`;
+}
+
+function openLightbox(url, caption) {
+  document.getElementById("lightboxImg").src = url;
+  document.getElementById("lightboxCap").textContent = caption + "（点击任意空白关闭）";
+  document.getElementById("pageLightbox").classList.add("open");
+}
+function closeLightbox() {
+  document.getElementById("pageLightbox").classList.remove("open");
+}
+
+function renderRichLesson(pack, textbookPages) {
+  const l = pack.lesson;
+  const kPills = (l.knowledge_keys || []).map(k => `<span class="hero-pill">${escapeHtml(k)}</span>`).join("");
+  const kindMap = { lecture: "正课精讲", exercise: "闯关练习", enrichment: "趣味拓展" };
+
+  // 1) Hero 横幅
+  let html = `
+    <div class="lesson-hero">
+      <div>
+        <h2>📘 ${escapeHtml(l.unit_title)} · ${escapeHtml(l.section_title)}</h2>
+        <div class="lesson-hero-meta">
+          <span class="hero-pill">${escapeHtml(l.grade)}${escapeHtml(l.semester)} · ${escapeHtml(kindMap[l.lesson_kind] || "互动课")}</span>
+          ${kPills}
+        </div>
+      </div>
+      <button class="btn btn-sm" style="background:rgba(255,255,255,0.22);color:#fff;border:1px solid rgba(255,255,255,0.4);" onclick="toggleLessonAnswers()">
+        ${STATE.showLessonAnswers ? "🙈 隐藏微测答案" : "👁️ 查看微测答案"}
+      </button>
+    </div>`;
+
+  // 2) Step 1：生活故事引入卡
+  html += `
+    <div class="story-card">
+      <div class="mascot-avatar">🧑‍🏫</div>
+      <div style="flex:1;">
+        <div class="section-kicker" style="color:#b45309;">🌟 Step 1 · 今日目标与生活小剧场</div>
+        <div class="md">${renderMarkdown(pack.step1_goal_and_hook)}</div>
+      </div>
+    </div>`;
+
+  // 3) 图解课堂双拼区（SVG 矢量数学图 + 人教版真实课本高清原页）
+  const svgHtml = renderMathSVG(pack.visual_diagram);
+  const hasPages = textbookPages && textbookPages.length > 0;
+  html += `<div class="visual-grid ${hasPages ? "" : "single"}">`;
+  html += `
+    <div class="svg-stage">
+      <div class="section-kicker" style="color:#1d4ed8;">🎨 互动数学图解 · ${escapeHtml(pack.visual_diagram?.title || l.section_title)}</div>
+      <div class="svg-box">${svgHtml}</div>
+      ${pack.visual_diagram?.caption ? `<div class="svg-caption">💡 ${escapeHtml(pack.visual_diagram.caption)}</div>` : ""}
+    </div>`;
+  if (hasPages) {
+    html += `
+      <div class="tb-page-card">
+        <div class="section-kicker" style="color:#0f766e;">📖 人教版课本原页（点击放大）</div>
+        <div class="tb-thumbs">
+          ${textbookPages.map(p => `
+            <div class="tb-thumb-wrap" onclick="openLightbox('${escapeHtml(p.url)}', '${escapeHtml(p.label)}')">
+              <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.label)}" loading="lazy" />
+              <div class="tb-thumb-cap">🔍 ${escapeHtml(p.label)}</div>
+            </div>`).join("")}
+        </div>
+      </div>`;
+  }
+  html += `</div>`;
+
+  // 4) Step 2：课本核心拆解卡片组
+  const cps = pack.core_points || [];
+  if (cps.length) {
+    html += `<div class="section-kicker" style="color:#1e3a8a; margin-left:2px;">🧩 Step 2 · 课本核心拆解（${cps.length} 张要点卡）</div>`;
+    html += `<div class="core-grid">`;
+    cps.forEach((cp, idx) => {
+      html += `
+        <div class="core-card">
+          <div style="font-size:14px; font-weight:800; color:#0f172a; margin-bottom:6px;">
+            <span class="core-num">0${idx + 1}</span>${escapeHtml(cp.title)}
+          </div>
+          <div style="font-size:13.5px; line-height:1.65; color:#334155;">${escapeHtml(cp.summary)}</div>
+          ${cp.example ? `<div class="core-example">✏️ 例：${escapeHtml(cp.example)}</div>` : ""}
+        </div>`;
+    });
+    html += `</div>`;
+  } else {
+    html += `<div class="card"><div class="section-kicker" style="color:#1e3a8a;">🧩 Step 2 · 课本核心拆解</div><div class="md">${renderMarkdown(pack.step2_core_breakdown)}</div></div>`;
+  }
+
+  // 5) Step 3：小老师找茬 ❌ vs ✅ 对比卡
+  if (pack.mistake_case || pack.mistake_fix) {
+    html += `<div class="section-kicker" style="color:#be123c; margin-left:2px;">🕵️ Step 3 · 小老师找茬（避坑大作战）</div>`;
+    html += `
+      <div class="vs-grid">
+        <div class="vs-bad">
+          <div style="font-weight:800; color:#be123c; margin-bottom:5px;">❌ 小迷糊踩坑现场</div>
+          <div>${renderMarkdown(pack.mistake_case || pack.step3_spot_the_mistake)}</div>
+        </div>
+        <div class="vs-good">
+          <div style="font-weight:800; color:#15803d; margin-bottom:5px;">✅ 名师火眼金睛纠错</div>
+          <div>${renderMarkdown(pack.mistake_fix || "先圈条件、再验算、最后查单位和化简！")}</div>
+        </div>
+      </div>`;
+  } else {
+    html += `<div class="card"><div class="section-kicker" style="color:#be123c;">🕵️ Step 3 · 小老师找茬</div><div class="md">${renderMarkdown(pack.step3_spot_the_mistake)}</div></div>`;
+  }
+
+  // 6) Step 4：互动过关微测 + 内嵌三阶脚手架提示
+  const quizzes = pack.step4_micro_quiz || [];
+  if (quizzes.length) {
+    html += `<div class="quiz-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div class="section-kicker" style="color:#1d4ed8; margin:0;">⚡ Step 4 · 过关微测（动笔试一试）</div>
+        <span class="tag tag-blue">提交立判 · 卡壳可要三阶提示</span>
+      </div>`;
+    quizzes.forEach((q, idx) => {
+      html += `
+        <div class="quiz-item">
+          <div style="font-size:14px; font-weight:700; margin-bottom:8px;">第 ${idx + 1} 题：${renderMarkdown(q.question).replace(/^<p>|<\/p>$/g, "")}</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input id="mq_input_${idx}" class="input" style="flex:1; min-width:160px;" placeholder="输入你的答案..." />
+            <button class="btn btn-primary btn-sm" onclick="checkMicroQuiz(${idx})">✅ 检查答案</button>
+            <button class="btn btn-amber btn-sm" onclick="requestHintFor(${idx}, 1)">💡 提示 1</button>
+            <button class="btn btn-amber btn-sm" onclick="requestHintFor(${idx}, 2)">🎨 提示 2</button>
+            <button class="btn btn-teal btn-sm" onclick="requestHintFor(${idx}, 3)">🧭 精讲 3</button>
+          </div>
+          ${STATE.showLessonAnswers ? `<div style="margin-top:8px; font-size:12.5px; color:#0f766e; background:#f0fdfa; padding:6px 10px; border-radius:8px;"><b>参考答案：</b><code>${escapeHtml(q.answer)}</code> ｜ ${escapeHtml(q.explanation || "")}</div>` : ""}
+          <div id="mq_fb_${idx}" style="margin-top:8px;"></div>
+        </div>`;
+    });
+    html += `</div>`;
+  }
+
+  // 7) Step 5：黄金记忆口诀横幅
+  html += `
+    <div class="chant-banner">
+      <div style="font-size:12px; font-weight:800; color:#b45309; letter-spacing:0.6px;">🎯 STEP 5 · 1 句黄金记忆口诀</div>
+      <div class="chant-text">${escapeHtml(pack.step5_memory_chant)}</div>
+    </div>`;
+
+  document.getElementById("lessonRichArea").innerHTML = html;
+}
+
+async function openLesson(lessonId) {
+  STATE.showLessonAnswers = false;
+  document.getElementById("lessonRichArea").innerHTML =
+    '<div class="card"><div class="empty-hint" style="padding:30px;">✨ 正在生成生动图解微课并匹配人教版课本原页...</div></div>';
+  try {
+    const data = await apiFetch("/api/lesson/teach", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        lesson_id: lessonId,
+        grade: grade(),
+        semester: semester(),
+        show_answers: false,
+      }),
+    });
+    STATE.currentLessonPack = data.pack;
+    STATE.currentTextbookPages = data.textbook_pages || [];
+    renderSyllabusList();
+    renderRichLesson(data.pack, STATE.currentTextbookPages);
+
+    const docIds = data.pack.lesson.doc_ids || [];
+    const evEl = document.getElementById("lessonEvidence");
+    if (docIds.length) {
+      evEl.innerHTML = `<span style="font-size:12px;color:var(--muted);">📑 原始结构化卡片：</span>` +
+        docIds.slice(0, 5).map((id, i) => `<button class="evidence-btn" onclick="openDocDrawer('${escapeHtml(id)}')">卡片 ${i + 1}</button>`).join("");
+    } else {
+      evEl.innerHTML = "";
+    }
+  } catch (e) {
+    toast("开课失败：" + e.message);
+  }
+}
+
+function toggleLessonAnswers() {
+  if (!STATE.currentLessonPack) return;
+  STATE.showLessonAnswers = !STATE.showLessonAnswers;
+  renderRichLesson(STATE.currentLessonPack, STATE.currentTextbookPages);
+}
+
+async function checkMicroQuiz(idx) {
+  const q = STATE.currentLessonPack?.step4_micro_quiz?.[idx];
+  if (!q) return;
+  const val = document.getElementById(`mq_input_${idx}`).value;
+  try {
+    const res = await apiFetch("/api/lesson/check_quiz", {
+      method: "POST",
+      body: JSON.stringify({ question: q.question, student_answer: val, expected_answer: q.answer }),
+    });
+    const fb = document.getElementById(`mq_fb_${idx}`);
+    fb.innerHTML = res.passed
+      ? `<div class="callout-kid" style="padding:8px 12px;">🎉 <b>回答正确！</b> ${escapeHtml(res.feedback)}</div>`
+      : `<div class="callout-parent" style="padding:8px 12px;">💪 <b>再试一下！</b> ${escapeHtml(res.feedback)}</div>`;
+  } catch (e) {
+    toast("检查失败：" + e.message);
+  }
+}
+
+async function requestHintFor(idx, level) {
+  const mq = STATE.currentLessonPack?.step4_micro_quiz?.[idx];
+  if (!mq) return;
+  const attempt = document.getElementById(`mq_input_${idx}`)?.value || "";
+  try {
+    const data = await apiFetch("/api/lesson/hint", {
+      method: "POST",
+      body: JSON.stringify({
+        question: mq.question,
+        student_attempt: attempt,
+        hint_level: level,
+        grade: `小学${grade()}`,
+        expected_answer: mq.answer,
+        knowledge_key: mq.knowledge_key,
+      }),
+    });
+    let md = `**${data.hint_title}**：${data.hint_content}`;
+    if (data.follow_up_check) md += `\n\n> 👉 **确认微题**：${data.follow_up_check}`;
+    document.getElementById(`mq_fb_${idx}`).innerHTML =
+      `<div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;padding:9px 12px;" class="md">${renderMarkdown(md)}</div>`;
+  } catch (e) {
+    toast("获取提示失败：" + e.message);
+  }
+}
+
+/* ==================== Tab 2: 在线交卷批改 ==================== */
+async function loadDemoExam() {
+  try {
+    const data = await apiFetch("/api/exam/generate", {
+      method: "POST",
+      body: JSON.stringify({ student_id: studentId(), preset: "grade3_demo" }),
+    });
+    renderExamPaper(data);
+    toast("已加载三年级 6 题经典演示卷，可点“一键填入典型错答样例”快速体验！");
+  } catch (e) {
+    toast("加载失败：" + e.message);
+  }
+}
+
+async function generateAutoExam(mode, numQuestions) {
+  try {
+    const data = await apiFetch("/api/exam/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        grade: grade(),
+        semester: semester(),
+        mode,
+        num_questions: numQuestions,
+      }),
+    });
+    renderExamPaper(data);
+    toast(`已按 ${grade()}${semester()} 大纲生成 ${data.paper.questions.length} 题试卷！`);
+  } catch (e) {
+    toast("出卷失败：" + e.message);
+  }
+}
+
+function renderExamPaper(data) {
+  STATE.currentPaper = data.paper;
+  STATE.sampleAnswers = data.sample_answers || {};
+  document.getElementById("gradingReportCard").style.display = "none";
+
+  // 展示 sympy 确定性验算审计条
+  const auditBar = document.getElementById("examAuditBar");
+  const audits = (data.verification_audit || []).filter(a => a.verify_expr);
+  if (audits.length) {
+    const corrected = audits.filter(a => a.status === "auto_corrected").length;
+    auditBar.innerHTML = `<div style="font-size:12.5px; padding:8px 12px; background:var(--teal-soft); border:1px solid #99f6e4; border-radius:9px; color:#115e59;">
+      ✅ <b>Python sympy 确定性验算已质检 ${audits.length} 道数值题</b>（自动约分/纠偏 ${corrected} 题，防超纲拦截 ${data.rejected_out_of_syllabus || 0} 题）
+    </div>`;
+  } else {
+    auditBar.innerHTML = "";
+  }
+
+  const typeMap = {
+    choice: "选择题",
+    fill_blank: "填空题",
+    calculation: "计算题",
+    word_problem: "应用题（4 步采分）",
+    reading_writing: "说理/拓展题",
+  };
+  let html = `<div style="font-weight:700; font-size:15px; margin-bottom:10px;">${escapeHtml(data.paper.title)}（${escapeHtml(data.paper.grade)}）</div>`;
+  for (const q of data.paper.questions) {
+    const isMulti = q.question_type === "word_problem" || q.question_type === "reading_writing";
+    const unitTip = q.require_unit ? `<span class="tag tag-amber">需带单位：${escapeHtml(q.require_unit)}</span>` : "";
+    const kTags = (q.knowledge_keys || []).map(k => `<span class="tag tag-gray">${escapeHtml(k)}</span>`).join(" ");
+    html += `
+      <div class="q-card">
+        <div class="q-head">
+          <div><b>第 ${q.seq_no} 题</b> <span class="tag tag-blue">${typeMap[q.question_type] || q.question_type}</span> ${unitTip} ${kTags}</div>
+          <span style="font-size:12px; color:var(--muted); font-weight:600;">${q.max_score} 分</span>
+        </div>
+        <div class="q-prompt">${escapeHtml(q.prompt)}</div>
+        ${isMulti
+          ? `<textarea class="textarea" rows="3" id="ans_${escapeHtml(q.question_id)}" placeholder="请写出完整算式、计算过程、单位与“答：……”"></textarea>`
+          : `<input class="input" id="ans_${escapeHtml(q.question_id)}" placeholder="输入你的答案（如 B、1/2、20厘米）" />`
+        }
+      </div>`;
+  }
+  document.getElementById("examPaperArea").innerHTML = html;
+  document.getElementById("examActionBar").style.display = "flex";
+  document.getElementById("fillSampleBtn").style.display =
+    Object.keys(STATE.sampleAnswers).length ? "inline-flex" : "none";
+}
+
+function fillSampleAnswers() {
+  for (const [qid, val] of Object.entries(STATE.sampleAnswers)) {
+    const el = document.getElementById(`ans_${qid}`);
+    if (el) el.value = val;
+  }
+  toast("已填入典型学生作答（含 4/16 分母相加、3/6 未约分、漏单位、缺答句）");
+}
+
+async function submitExamForGrading() {
+  if (!STATE.currentPaper) return;
+  const answers = {};
+  for (const q of STATE.currentPaper.questions) {
+    const el = document.getElementById(`ans_${q.question_id}`);
+    answers[q.question_id] = el ? el.value : "";
+  }
+  try {
+    const data = await apiFetch("/api/exam/grade", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        paper: STATE.currentPaper,
+        student_answers: answers,
+        auto_save: true,
+      }),
+    });
+    renderGradingReport(data.report);
+    await loadInfo();
+    toast(`批改完成！实得 ${data.report.total_score}/${data.report.max_score} 分，已自动入错题本`);
+  } catch (e) {
+    toast("批改失败：" + e.message);
+  }
+}
+
+function renderGradingReport(rep) {
+  const card = document.getElementById("gradingReportCard");
+  card.style.display = "block";
+  const pct = (rep.accuracy_rate * 100).toFixed(1);
+  let html = `
+    <div class="score-hero">
+      <div class="stat-box"><div class="stat-num">${rep.total_score} / ${rep.max_score}</div><div class="stat-label">整卷实得总分</div></div>
+      <div class="stat-box"><div class="stat-num" style="color:var(--teal);">${pct}%</div><div class="stat-label">得分率</div></div>
+      <div class="stat-box"><div class="stat-num" style="color:var(--rose);">${rep.auto_recorded_mistakes} 题</div><div class="stat-label">自动沉淀进错题本</div></div>
+    </div>
+    <div class="dual-summary">
+      <div class="callout-kid"><b>🌟 给同学的鼓励</b><div style="margin-top:6px;">${renderMarkdown(rep.summary_for_student)}</div></div>
+      <div class="callout-parent"><b>📊 给家长/老师的诊断</b><div style="margin-top:6px;">${renderMarkdown(rep.summary_for_parent)}</div></div>
+    </div>`;
+
+  for (const qr of rep.question_results) {
+    const badge = qr.is_full_score
+      ? '<span class="tag tag-green">✅ 满分</span>'
+      : (qr.awarded_score > 0 ? '<span class="tag tag-amber">⚠️ 部分得分</span>' : '<span class="tag tag-rose">❌ 需攻克</span>');
+    const tags = (qr.mistake_types || []).map(t => `<span class="tag tag-rose">${escapeHtml(t)}</span>`).join(" ");
+    const stepsHtml = (qr.step_evaluations || []).length
+      ? `<div style="margin:8px 0; padding:8px 10px; background:#f8fafc; border-radius:8px; font-size:12.5px;">
+          <b>分步采分明细：</b><ul style="margin:4px 0 0; padding-left:18px;">
+            ${qr.step_evaluations.map(s => `<li><code>${escapeHtml(s.step_id)}</code> (${escapeHtml(s.status)}): <b>${s.awarded_score}/${s.max_score}</b> — ${escapeHtml(s.comment)}</li>`).join("")}
+          </ul></div>`
+      : "";
+    const evButtons = (qr.evidence_doc_ids || []).map((id, i) => {
+      const label = (qr.evidence_paths || [])[i] || id;
+      return `<button class="evidence-btn" onclick="openDocDrawer('${escapeHtml(id)}')">📖 ${escapeHtml(label)}</button>`;
+    }).join("");
+
+    html += `
+      <div class="q-card">
+        <div class="q-head">
+          <div><b>第 ${qr.seq_no} 题</b> ${badge} ${tags}</div>
+          <span style="font-weight:700;">${qr.awarded_score} / ${qr.max_score} 分</span>
+        </div>
+        <div style="font-size:13.5px; margin-bottom:6px;">${escapeHtml(qr.prompt)}</div>
+        <div style="font-size:13px; color:#334155;"><b>学生作答：</b><code>${escapeHtml(qr.student_answer || "（未作答）")}</code></div>
+        ${stepsHtml}
+        <div style="font-size:13px; margin-top:6px;"><b>老师点评：</b>${escapeHtml(qr.kid_friendly_feedback)}</div>
+        ${!qr.is_full_score && qr.rewrite_demo ? `<div style="font-size:12.5px; color:#15803d; margin-top:5px;"><b>规范示范：</b>${escapeHtml(qr.rewrite_demo)}</div>` : ""}
+        ${evButtons ? `<div style="margin-top:8px;">${evButtons}</div>` : ""}
+      </div>`;
+  }
+  document.getElementById("gradingReportBody").innerHTML = html;
+  card.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+/* ==================== Tab 3: 错题本 & 三步消错 ==================== */
+async function loadMistakes() {
+  try {
+    const data = await apiFetch(`/api/mistakes?student_id=${encodeURIComponent(studentId())}`);
+    // 1) 掌握度进度条
+    const mArea = document.getElementById("masteryArea");
+    if (!data.mastery.length) {
+      mArea.innerHTML = '<div class="empty-hint">暂无掌握度记录，先去「在线交卷批改」交一份卷！</div>';
+    } else {
+      mArea.innerHTML = data.mastery.map(m => {
+        const pct = Math.round(m.mastery_score * 100);
+        const color = pct >= 85 ? "var(--green)" : (pct >= 60 ? "var(--amber)" : "var(--rose)");
+        return `
+          <div class="mastery-row">
+            <div class="mastery-top">
+              <b>${escapeHtml(m.knowledge_key)}</b>
+              <span style="color:${color}; font-weight:700;">${pct}%（错 ${m.wrong_count}/${m.attempt_count}）</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width:${pct}%; background:${color};"></div></div>
+          </div>`;
+      }).join("");
+    }
+    const wArea = document.getElementById("weakOrderArea");
+    if (data.weak_order && data.weak_order.length) {
+      wArea.innerHTML = `<div style="font-size:12px; color:var(--muted); margin-bottom:5px;"><b>🧭 拓扑补弱顺序（前置优先）：</b></div>` +
+        data.weak_order.map(k => `<span class="tag tag-blue" style="margin:2px;">${escapeHtml(k)}</span>`).join(" → ");
+    } else {
+      wArea.innerHTML = "";
+    }
+
+    // 2) 错题卡片列表
+    const lArea = document.getElementById("mistakesListArea");
+    if (!data.mistakes.length) {
+      lArea.innerHTML = '<div class="empty-hint">🎉 错题本空空如也！</div>';
+    } else {
+      const statusTag = {
+        new: '<span class="tag tag-rose">NEW 待攻克</span>',
+        retrying: '<span class="tag tag-amber">RETRYING 重做中</span>',
+        verifying: '<span class="tag tag-blue">VERIFYING 待变式验证</span>',
+        mastered: '<span class="tag tag-green">MASTERED 已掌握</span>',
+      };
+      lArea.innerHTML = data.mistakes.map(mk => `
+        <div class="q-card">
+          <div class="q-head">
+            <div>${statusTag[mk.status] || mk.status} <span class="tag tag-gray">${escapeHtml(mk.knowledge_key)}</span> <span class="tag tag-rose">${escapeHtml(mk.mistake_type)}</span></div>
+            <button class="btn btn-primary btn-sm" onclick="startCoach('${escapeHtml(mk.mistake_id)}')">🔁 开始三步消错</button>
+          </div>
+          <div style="font-size:13.5px; margin-bottom:5px;">${escapeHtml(mk.question_snapshot?.prompt || "")}</div>
+          <div style="font-size:12.5px; color:var(--muted);">原错答：<code>${escapeHtml(mk.student_answer || "空")}</code> ｜ 复测阶段：stage ${mk.review_stage} ｜ 下次复测：${escapeHtml((mk.next_review_at || "").slice(0, 10))}</div>
+          ${mk.pitfall_note ? `<div style="font-size:12.5px; color:#0f766e; margin-top:6px;">💡 <b>避坑口诀：</b>${escapeHtml(mk.pitfall_note)}</div>` : ""}
+        </div>`).join("");
+    }
+  } catch (e) {
+    toast("加载错题本失败：" + e.message);
+  }
+}
+
+function closeCoachPanel() {
+  document.getElementById("coachPanel").style.display = "none";
+}
+
+async function startCoach(mistakeId) {
+  try {
+    const data = await apiFetch("/api/mistakes/retry/start", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        mistake_id: mistakeId,
+        grade: `小学${grade()}`,
+        hint_level: 1,
+      }),
+    });
+    STATE.coachMistake = mistakeId;
+    STATE.coachHintLevel = 1;
+    STATE.coachVariant = null;
+
+    const panel = document.getElementById("coachPanel");
+    panel.style.display = "block";
+    document.getElementById("coachBody").innerHTML = `
+      <div class="md">${renderMarkdown(data.markdown)}</div>
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <input id="coachRetryInput" class="input" placeholder="输入你重做原题后的答案..." />
+        <button class="btn btn-primary" onclick="submitCoachRetry()">提交 Step 1 重做</button>
+      </div>
+      <div id="coachFeedback" style="margin-top:12px;"></div>
+    `;
+    panel.scrollIntoView({ behavior: "smooth" });
+  } catch (e) {
+    toast("启动消错失败：" + e.message);
+  }
+}
+
+async function submitCoachRetry() {
+  const ans = document.getElementById("coachRetryInput").value;
+  try {
+    const data = await apiFetch("/api/mistakes/retry/submit", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        mistake_id: STATE.coachMistake,
+        retry_answer: ans,
+        current_hint_level: STATE.coachHintLevel,
+        grade: `小学${grade()}`,
+        semester: semester(),
+      }),
+    });
+    const out = data.outcome;
+    const fb = document.getElementById("coachFeedback");
+    if (!out.passed) {
+      STATE.coachHintLevel = out.next_hint ? out.next_hint.hint_level : Math.min(3, STATE.coachHintLevel + 1);
+      fb.innerHTML = `
+        <div class="callout-parent">
+          <div><b>还未完全对，再试一次！</b>（${escapeHtml(out.grading.kid_friendly_feedback)}）</div>
+          <div style="margin-top:6px;">${renderMarkdown(out.prereq_advice)}</div>
+          ${out.next_hint ? `<div style="margin-top:6px;"><b>${escapeHtml(out.next_hint.hint_title)}：</b>${escapeHtml(out.next_hint.hint_content)}</div>` : ""}
+        </div>`;
+      return;
+    }
+
+    // Step 1 通过 -> 展示 Step 2 避坑口诀 + Step 3 变式题输入
+    STATE.coachVariant = data.variant_question;
+    fb.innerHTML = `
+      <div class="callout-kid" style="margin-bottom:12px;">
+        <b>✨ Step 2 · 专属避坑口诀（已写入错题本）：</b>
+        <div style="margin-top:4px; font-weight:700;">${escapeHtml(out.pitfall_note)}</div>
+      </div>
+      <div class="q-card">
+        <div class="q-head"><b>🧩 Step 3 · 同考点换场景变式验证题</b><span class="tag tag-blue">通过即 MASTERED</span></div>
+        <div class="q-prompt">${escapeHtml(data.variant_question.prompt)}</div>
+        <div style="display:flex; gap:8px;">
+          <input id="coachVariantInput" class="input" placeholder="输入变式题答案..." />
+          <button class="btn btn-teal" onclick="submitCoachVariant()">提交变式验证</button>
+        </div>
+        <div id="coachVariantResult" style="margin-top:10px;"></div>
+      </div>`;
+    await loadMistakes();
+  } catch (e) {
+    toast("提交重做失败：" + e.message);
+  }
+}
+
+async function submitCoachVariant() {
+  const ans = document.getElementById("coachVariantInput").value;
+  try {
+    const res = await apiFetch("/api/mistakes/variant/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        mistake_id: STATE.coachMistake,
+        variant_question: STATE.coachVariant,
+        student_answer: ans,
+        grade: `小学${grade()}`,
+      }),
+    });
+    document.getElementById("coachVariantResult").innerHTML = `<div class="md">${renderMarkdown(res.summary_markdown)}</div>`;
+    await loadMistakes();
+    await loadInfo();
+    toast(res.passed ? "🎉 变式通过！错题已晋升 MASTERED！" : "继续加油，对照提示再练一次！");
+  } catch (e) {
+    toast("变式验证失败：" + e.message);
+  }
+}
+
+/* ==================== Tab 4: 7/14 天学习方案 ==================== */
+async function generateStudyPlan() {
+  const body = document.getElementById("planBody");
+  body.innerHTML = '<div class="empty-hint">正在按知识图谱前置依赖编排学习方案...</div>';
+  try {
+    const data = await apiFetch("/api/plan/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        student_id: studentId(),
+        horizon_days: Number(document.getElementById("planDays").value),
+        daily_minutes: Number(document.getElementById("planMinutes").value),
+        grade: `小学${grade()}`,
+        semester: semester(),
+      }),
+    });
+    body.innerHTML = renderMarkdown(data.markdown);
+    toast("个性化学习方案已生成并保存至 k12_study.db！");
+  } catch (e) {
+    body.innerHTML = `<div class="empty-hint">生成失败：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+/* ==================== Tab 5: 拓展与深研 ==================== */
+async function runExpand(mode, direction) {
+  const free = (document.getElementById("expandFreeTopic").value || "").trim();
+  const topic = free || document.getElementById("expandTopicSelect").value;
+  const body = document.getElementById("expandBody");
+  body.innerHTML = '<div class="empty-hint">正在结合知识图谱与教材双库生成报告...</div>';
+  try {
+    const data = await apiFetch("/api/expand", {
+      method: "POST",
+      body: JSON.stringify({
+        topic,
+        mode,
+        direction,
+        grade: `小学${grade()}`,
+        semester: semester(),
+      }),
+    });
+    body.innerHTML = renderMarkdown(data.markdown);
+  } catch (e) {
+    body.innerHTML = `<div class="empty-hint">生成失败：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+/* ==================== Textbook Drawer ==================== */
+async function openDocDrawer(docId) {
+  const backdrop = document.getElementById("docDrawerBackdrop");
+  backdrop.classList.add("open");
+  document.getElementById("drawerTitle").textContent = "📖 加载教材卡片中...";
+  document.getElementById("drawerMeta").textContent = docId;
+  document.getElementById("drawerContent").textContent = "";
+  try {
+    const data = await apiFetch(`/api/doc/${encodeURIComponent(docId)}`);
+    document.getElementById("drawerTitle").textContent = `📖 ${data.path}`;
+    document.getElementById("drawerMeta").textContent = `知识库：${data.kb_id} ｜ 类型：${data.node_type} ｜ ID：${data.doc_id}`;
+    document.getElementById("drawerContent").textContent = data.content || "（该卡片正文为空或为结构索引节点）";
+  } catch (e) {
+    document.getElementById("drawerTitle").textContent = "读取失败";
+    document.getElementById("drawerContent").textContent = e.message;
+  }
+}
+function closeDocDrawer() {
+  document.getElementById("docDrawerBackdrop").classList.remove("open");
+}
+
+/* Boot */
+(async function init() {
+  await loadInfo();
+  await loadSyllabus();
+})();
+</script>
+</body>
+</html>

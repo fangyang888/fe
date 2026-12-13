@@ -1767,6 +1767,21 @@ wheels = [
 ]
 
 [[package]]
+name = "imageio-ffmpeg"
+version = "0.8.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/2c/33984d8484293367e34c810e8c871559c48ca8bdb2e1ad153326ad0efcb9/imageio_ffmpeg-0.8.2.tar.gz", hash = "sha256:f818b96bcc4af49ac5fd91c69c9b3b4dbb1ed7a7f2209c27f623ccecf38f2be3", size = 28219, upload-time = "2026-11-27T09:42:37.803Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9a/ba/3fec33193ac1ac28eb1a096d753955fa1db6cb09affc9eb935f3f6abbb2f/imageio_ffmpeg-0.8.2-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5", size = 26974745, upload-time = "2026-11-27T09:42:16.2Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/4d/6dd3d55215c69761ffcdd5042ac761cc8b70f2777f363e0e7850336523d0/imageio_ffmpeg-0.8.2-py3-none-macosx_12_0_arm64.whl", hash = "sha256:113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3", size = 22625837, upload-time = "2026-11-27T09:42:18.8Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/bb/215ed2738b3bc7ecfd2021d6017fcecfdd596615ff2ee4316e04ddd34868/imageio_ffmpeg-0.8.2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:adc2265a001ea60b92b11898c01e47a4d1f3ff8443d7d5992c8e907dbfe8da92", size = 60956994, upload-time = "2026-11-27T09:42:22.027Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/14/3b70aad546d18016d41ab45f41046ea0ab857a9b353fdf12f3f07a7a6f15/imageio_ffmpeg-0.8.2-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1", size = 67998765, upload-time = "2026-11-27T09:42:25.871Z" },
+    { url = "https://files.pythonhosted.org/packages/02/be/ccd6e880df4dd7ced9ffa16c90ee39f15aa1464fe2a9ab5280f6f9e17d35/imageio_ffmpeg-0.8.2-py3-none-win32.whl", hash = "sha256:e969f58f6aff16028943ee3185728a689cb9b74f7d7a43156a7d94318c1ed2cd", size = 19653058, upload-time = "2026-11-27T09:42:28.979Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/07/73b19acba7237928a8199c5526d9370b842bf51db457c4cbe835d7d2b9cd/imageio_ffmpeg-0.8.2-py3-none-win_amd64.whl", hash = "sha256:c5d528e1daa9c17c71d7a600c31e1a0983ca739a20dd014159b2b7431b0b1ea7", size = 38893844, upload-time = "2026-11-27T09:42:32.586Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/d3/577da0f5ad1f7baec1e7c2052bf6a837de4799b634754a36374348da0184/imageio_ffmpeg-0.8.2-py3-none-win_arm64.whl", hash = "sha256:bfff5584740caa1e84375f53d3e7dc2dd12051d5c56e3bc3611c76c6e2300c76", size = 37500044, upload-time = "2026-11-27T09:42:35.531Z" },
+]
+
+[[package]]
 name = "ipykernel"
 version = "7.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2361,6 +2376,7 @@ dependencies = [
     { name = "deepagents" },
     { name = "docling" },
     { name = "e2b" },
+    { name = "imageio-ffmpeg" },
     { name = "langchain" },
     { name = "langchain-anthropic" },
     { name = "langchain-openai" },
@@ -2375,6 +2391,7 @@ dependencies = [
     { name = "mcp" },
     { name = "milvus-lite" },
     { name = "opencv-python-headless" },
+    { name = "playwright" },
     { name = "pydantic-settings" },
     { name = "pymilvus" },
     { name = "pypdf" },
@@ -2393,6 +2410,7 @@ requires-dist = [
     { name = "deepagents", specifier = ">=0.7.29" },
     { name = "docling", specifier = ">=2.156.0" },
     { name = "e2b", specifier = "==2.50.0" },
+    { name = "imageio-ffmpeg", specifier = ">=0.8.2" },
     { name = "langchain", specifier = ">=1.4.3" },
     { name = "langchain-anthropic", specifier = ">=1.7.5" },
     { name = "langchain-openai", specifier = ">=1.6.7" },
@@ -2407,6 +2425,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.15,<2" },
     { name = "milvus-lite", specifier = "==3.2.2" },
     { name = "opencv-python-headless", specifier = "<5" },
+    { name = "playwright", specifier = ">=1.66.0" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pymilvus", specifier = "==3.0.2" },
     { name = "pypdf", specifier = ">=6.21.4" },
@@ -3774,6 +3793,25 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/90/a1/d5f9002a70298c64a789779077d8dd90c10aa1f47fe40c86802df874f2a6/platformdirs-4.12.4.tar.gz", hash = "sha256:63743c02414e755de4e31b8f68125c1407495b86c5a006e203c01ff8b9924250", size = 60010, upload-time = "2026-10-07T23:30:32.426Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f4/ba/223e00b885e960edd5d4b4d178c88acce019bd5b83786093681b8c393492/platformdirs-4.12.4-py3-none-any.whl", hash = "sha256:78bfb9db2a8471ed7eebe3c3c932da413911042994e699b384fbb4493fa872d7", size = 32596, upload-time = "2026-10-07T23:30:30.825Z" },
+]
+
+[[package]]
+name = "playwright"
+version = "1.66.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "greenlet" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5c/30/826d4521a7ec7b0466d1d340ba279e2c4847303274f1caaf33d58ef34a65/playwright-1.66.0.tar.gz", hash = "sha256:fcc49836e79b31e96d8b91e7bd4059d56f74e16640a146f818a10e623a1185ee", size = 10315011, upload-time = "2026-12-10T22:30:48.691Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7d/3a/98f7c75ee7e250c181f5450ddceccf12f6e3651c197a51d95711a0009749/playwright-1.66.0-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:a4e42c37b75ba20e0944d1256b80a6e7157a409aa7bd6d9c43c82d7d8c9e255c", size = 50410227, upload-time = "2026-12-10T22:30:12.889Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/61/7c70264114d9a465261ad6c8d2ec9d57084e9ed102483e0b427c0b51a5ab/playwright-1.66.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:b54c2f7908be95aa443ff74fd1c0f842ca87b0bef008652c339e5ae27e48bf9d", size = 48852668, upload-time = "2026-12-10T22:30:17.325Z" },
+    { url = "https://files.pythonhosted.org/packages/36/7e/4eee7678222104cddbc09582ac639675edac6247537554a8356ca52a08e3/playwright-1.66.0-py3-none-macosx_11_0_universal2.whl", hash = "sha256:48746d5da5a39902c83afb07e0cb800ce056cfcfeccf184f828114202f0e0594", size = 50410233, upload-time = "2026-12-10T22:30:22.804Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/30/4b038b65230a3a1775469c45b8329fff12edd1732b31a3af5af4a38ca6ab/playwright-1.66.0-py3-none-manylinux1_x86_64.whl", hash = "sha256:1c761e39d5b665e38d99abf939781ea41d4d23a18c161683816c353d9726a143", size = 54498368, upload-time = "2026-12-10T22:30:27.606Z" },
+    { url = "https://files.pythonhosted.org/packages/60/19/1c6a627dfb336669a05bf7aab6ffb381befeae6fd15ce3520ed9c872469e/playwright-1.66.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:105f31249b7033963135601b312c7433389845bd2cabbd73e2f5fd6e2b3e67f3", size = 53710333, upload-time = "2026-12-10T22:30:32.635Z" },
+    { url = "https://files.pythonhosted.org/packages/38/ec/ab87ba1ff5dd0bf89e7cebe2dc5e4d42f65ed51a2b847ccf5c0922dc5267/playwright-1.66.0-py3-none-win32.whl", hash = "sha256:0b773e958dd5361820a4743b6f045ba7ac5c5fa2f18319170a7f2c72bae5ac8c", size = 42725279, upload-time = "2026-12-10T22:30:37.049Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/8c/5432c73bf7e2226ec91a2abbe326ac9a626c3191ed9b8eb960f75a110b3b/playwright-1.66.0-py3-none-win_amd64.whl", hash = "sha256:7e5dc3ecbe73242f85dc0379dcb18f39938a9ab2463cc960662bd7cd3becaf7d", size = 42725282, upload-time = "2026-12-10T22:30:41.468Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/6a/b9e28b6b32c1da2afa48fceee664e811de69652920af9e81246de13b6d63/playwright-1.66.0-py3-none-win_arm64.whl", hash = "sha256:1a1a3616a0212d5bba360e695d46d26364c1d02c972169cf2efd268dd83e5431", size = 38234815, upload-time = "2026-12-10T22:30:45.773Z" },
 ]
 
 [[package]]

@@ -1,0 +1,1248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Story Studio · 2.5D 语文绘本动画剧场</title>
+  <style>
+    :root {
+      --bg-app: #111827;
+      --bg-panel: #1f2937;
+      --border: rgba(255, 255, 255, 0.13);
+      --text: #f9fafb;
+      --sub: #9ca3af;
+      --gold: #fbbf24;
+      --crimson: #dc2626;
+      --sky: #38bdf8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-app);
+      color: var(--text);
+      font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Microsoft YaHei", -apple-system, sans-serif;
+      overflow-x: hidden;
+    }
+
+    body.export-mode { background: #000; overflow: hidden; }
+
+    .shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 16px 20px;
+      gap: 12px;
+    }
+
+    body.embed-mode .shell { padding: 8px; gap: 8px; }
+    body.export-mode .shell {
+      padding: 0; gap: 0; width: 100vw; height: 100vh;
+      justify-content: center; align-items: center;
+    }
+
+    body.export-mode .top-bar,
+    body.export-mode .control-dock,
+    body.export-mode .scene-strip,
+    body.export-mode .quiz-modal { display: none !important; }
+    body.embed-mode .top-bar { display: none; }
+
+    .top-bar, .control-dock, .scene-strip {
+      width: 100%;
+      max-width: 1120px;
+    }
+
+    .top-bar {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 15px; }
+    .brand-tag {
+      font-size: 11px; padding: 2px 9px; border-radius: 999px;
+      background: rgba(251, 191, 36, 0.18); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.4);
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.15); }
+    .btn.primary { background: linear-gradient(135deg, #f59e0b, #ea580c); border-color: transparent; color: #fff; }
+    .btn.active { background: rgba(251, 191, 36, 0.25); border-color: #fbbf24; color: #fef3c7; }
+
+    select.ctrl-select {
+      background: #111827; color: #e5e7eb; border: 1px solid var(--border);
+      border-radius: 8px; padding: 5px 8px; font-size: 12.5px; outline: none;
+    }
+
+    /* 主 2.5D 绘本舞台视口 */
+    .stage-viewport {
+      position: relative;
+      width: 100%;
+      max-width: 1120px;
+      aspect-ratio: 16 / 9;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #1c1917;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      user-select: none;
+    }
+
+    .stage-viewport.portrait {
+      max-width: 430px;
+      aspect-ratio: 9 / 16;
+    }
+
+    body.export-mode .stage-viewport {
+      max-width: none; width: 100vw; height: 100vh;
+      aspect-ratio: auto; border-radius: 0; box-shadow: none;
+    }
+
+    /* 绝对定位多层舞台 */
+    .layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    #layer-bg { z-index: 1; overflow: hidden; }
+    #layer-particles { z-index: 2; }
+    #layer-sprites { z-index: 3; }
+    #layer-overlay-svg { z-index: 4; }
+
+    .bg-photo, .bg-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform-origin: center center;
+      will-change: transform;
+      display: block;
+    }
+
+    /* 角色透明 PNG 立绘容器（修复脚底阴影紧贴鞋底、不掉到名牌下方） */
+    .sprite-actor {
+      position: absolute;
+      bottom: 13%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transform-origin: center bottom;
+      will-change: transform, opacity;
+    }
+
+    .sprite-visual-wrap {
+      position: relative;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+    }
+
+    .sprite-visual-wrap img {
+      height: clamp(190px, 46vh, 360px);
+      width: auto;
+      object-fit: contain;
+      filter: drop-shadow(0 10px 16px rgba(0, 0, 0, 0.28));
+      display: block;
+    }
+
+    .stage-viewport.portrait .sprite-visual-wrap img {
+      height: clamp(180px, 34vh, 300px);
+    }
+
+    .sprite-actor.speaking .sprite-visual-wrap img {
+      filter: drop-shadow(0 0 18px rgba(251, 191, 36, 0.5)) drop-shadow(0 12px 18px rgba(0, 0, 0, 0.34));
+    }
+
+    .sprite-shadow {
+      position: absolute;
+      bottom: -4px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 72%;
+      height: 18px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.38) 0%, rgba(0, 0, 0, 0) 72%);
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .sprite-nametag {
+      margin-top: 8px;
+      background: rgba(17, 24, 39, 0.82);
+      border: 1.5px solid rgba(255, 255, 255, 0.25);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 3px 12px;
+      border-radius: 999px;
+      white-space: nowrap;
+      backdrop-filter: blur(4px);
+    }
+
+    .sprite-actor.speaking .sprite-nametag {
+      border-color: #fbbf24;
+      color: #fef3c7;
+    }
+
+    /* 顶部 HUD */
+    .hud-top {
+      position: absolute;
+      top: 14px; left: 16px; right: 16px;
+      display: flex; justify-content: space-between; align-items: center;
+      z-index: 6; pointer-events: none;
+    }
+
+    .hud-pill {
+      background: rgba(17, 24, 39, 0.68);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #fff;
+      padding: 5px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    /* 底部双行字幕 */
+    .sub-wrap {
+      position: absolute;
+      left: 4%; right: 4%; bottom: 16px;
+      display: flex; justify-content: center;
+      z-index: 8; pointer-events: none;
+    }
+    .sub-wrap.hidden { display: none; }
+
+    .sub-box {
+      background: rgba(17, 24, 39, 0.8);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 14px;
+      padding: 9px 20px;
+      text-align: center;
+      max-width: 92%;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+    }
+
+    .sub-primary {
+      font-size: clamp(14px, 1.9vw, 23px);
+      font-weight: 800;
+      color: #ffffff;
+      line-height: 1.4;
+    }
+
+    .sub-secondary {
+      font-size: clamp(12px, 1.25vw, 15.5px);
+      color: #fde68a;
+      margin-top: 3px;
+      line-height: 1.35;
+    }
+
+    /* 互动思考弹窗 */
+    .quiz-modal {
+      position: absolute; inset: 0;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(6px);
+      display: none; align-items: center; justify-content: center;
+      z-index: 20; padding: 18px;
+    }
+    .quiz-modal.show { display: flex; }
+
+    .quiz-card {
+      width: 100%; max-width: 540px;
+      background: #1f2937;
+      border: 2px solid rgba(251, 191, 36, 0.6);
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .quiz-badge {
+      display: inline-block; background: #fbbf24; color: #111827;
+      font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px; margin-bottom: 10px;
+    }
+    .quiz-q { font-size: 18px; font-weight: 800; line-height: 1.5; margin-bottom: 14px; }
+    .quiz-opts { display: flex; flex-direction: column; gap: 9px; margin-bottom: 14px; }
+    .quiz-opt {
+      text-align: left; padding: 11px 14px; border-radius: 12px;
+      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #fff; font-size: 14.5px; font-weight: 600; cursor: pointer;
+    }
+    .quiz-opt:hover { background: rgba(251, 191, 36, 0.22); border-color: #fbbf24; }
+    .quiz-opt.ok { background: rgba(34, 197, 94, 0.28); border-color: #4ade80; }
+    .quiz-opt.err { background: rgba(239, 68, 68, 0.28); border-color: #f87171; }
+    .quiz-fb { display: none; padding: 10px 12px; border-radius: 10px; font-size: 14px; margin-bottom: 12px; line-height: 1.5; }
+    .quiz-fb.ok { display: block; background: rgba(34, 197, 94, 0.2); color: #bbf7d0; border: 1px solid rgba(74, 222, 128, 0.45); }
+    .quiz-fb.err { display: block; background: rgba(239, 68, 68, 0.2); color: #fecaca; border: 1px solid rgba(248, 113, 113, 0.45); }
+
+    /* 控制坞与分镜条 */
+    .control-dock {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .timeline-row { display: flex; align-items: center; gap: 10px; }
+    .time-txt { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--sub); min-width: 88px; text-align: center; }
+    input[type="range"].slider { flex: 1; accent-color: #f59e0b; cursor: pointer; }
+    .ctrl-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .ctrl-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+    .scene-strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .scene-chip {
+      flex: 0 0 auto; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border);
+      border-radius: 10px; padding: 6px 11px; font-size: 12px; color: var(--sub); cursor: pointer;
+    }
+    .scene-chip.active { background: rgba(245, 158, 11, 0.24); border-color: #fbbf24; color: #fef3c7; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="top-bar">
+      <div class="brand">
+        <span>🏮 Story Studio · 语文绘本 2.5D 剧场</span>
+        <span class="brand-tag" id="style-badge">3D/绘本混合引擎</span>
+      </div>
+      <div class="ctrl-grp">
+        <button class="btn" id="btn-story-sz" data-story="shou_zhu_dai_tu">🌾 守株待兔</button>
+        <button class="btn" id="btn-story-cn" data-story="cinderella">✨ 灰姑娘</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#d1d5db;cursor:pointer;">
+          <input type="checkbox" id="chk-bind-tts" /> 后端配音
+        </label>
+      </div>
+    </div>
+
+    <div class="stage-viewport" id="stage-viewport">
+      <div class="hud-top">
+        <div class="hud-pill" id="hud-title">正在准备绘本舞台…</div>
+        <div class="hud-pill" id="hud-scene">第 1 / 1 幕</div>
+      </div>
+
+      <!-- Layer 1: Ken Burns 背景图或内置国风/童话 SVG 背景 -->
+      <div class="layer" id="layer-bg"></div>
+
+      <!-- Layer 2: 确定性前景粒子（秋叶/魔法星光/飘雪） -->
+      <svg class="layer" id="layer-particles" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice"></svg>
+
+      <!-- Layer 3: 2.5D 透明 PNG 角色立绘层 -->
+      <div class="layer" id="layer-sprites"></div>
+
+      <!-- Layer 4: 语文教学浮层（田字格生字卡 / 成语卡 / 古风卷轴 / 道具特效 / 气泡） -->
+      <svg class="layer" id="layer-overlay-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice"></svg>
+
+      <!-- Layer 5: 双行字幕 -->
+      <div class="sub-wrap" id="sub-wrap">
+        <div class="sub-box">
+          <div class="sub-primary" id="sub-primary">欢迎来到语文绘本动画剧场</div>
+          <div class="sub-secondary" id="sub-secondary"></div>
+        </div>
+      </div>
+
+      <!-- 互动停顿思考弹窗 -->
+      <div class="quiz-modal" id="quiz-modal">
+        <div class="quiz-card">
+          <div class="quiz-badge">📖 语文故事小思考</div>
+          <div class="quiz-q" id="quiz-q"></div>
+          <div class="quiz-opts" id="quiz-opts"></div>
+          <div class="quiz-fb" id="quiz-fb"></div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button class="btn" id="quiz-skip">跳过继续 ▶</button>
+            <button class="btn primary" id="quiz-next" style="display:none;">继续看故事 ▶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="control-dock">
+      <div class="timeline-row">
+        <button class="btn primary" id="btn-play">▶ 播放</button>
+        <button class="btn" id="btn-replay">↺ 重播</button>
+        <input type="range" class="slider" id="slider" min="0" max="1000" value="0" />
+        <span class="time-txt" id="time-txt">00:00 / 00:00</span>
+      </div>
+      <div class="ctrl-row">
+        <div class="ctrl-grp">
+          <label style="font-size:12px;color:#9ca3af;">语速</label>
+          <select class="ctrl-select" id="sel-rate">
+            <option value="0.75">0.75x 慢速</option>
+            <option value="1" selected>1.0x 标准</option>
+            <option value="1.25">1.25x 轻快</option>
+          </select>
+          <label style="font-size:12px;color:#9ca3af;margin-left:6px;">画幅</label>
+          <select class="ctrl-select" id="sel-aspect">
+            <option value="16:9" selected>16:9 横屏绘本</option>
+            <option value="9:16">9:16 竖屏故事</option>
+          </select>
+          <label style="font-size:12px;color:#9ca3af;margin-left:6px;">字幕</label>
+          <select class="ctrl-select" id="sel-sub">
+            <option value="both" selected>双行注释字幕</option>
+            <option value="primary">仅主字幕</option>
+            <option value="off">隐藏字幕</option>
+          </select>
+        </div>
+        <div class="ctrl-grp">
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#d1d5db;cursor:pointer;">
+            <input type="checkbox" id="chk-speech" checked /> 浏览器朗读兜底
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#d1d5db;cursor:pointer;">
+            <input type="checkbox" id="chk-quiz" checked /> 故事思考暂停
+          </label>
+          <span style="font-size:12px;color:#fde68a;" id="status-txt">就绪</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="scene-strip" id="scene-strip"></div>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    const qs = new URLSearchParams(window.location.search);
+    const IS_EXPORT = qs.get("export") === "1";
+    const IS_EMBED = qs.get("embed") === "1";
+    if (IS_EXPORT) document.body.classList.add("export-mode");
+    if (IS_EMBED) document.body.classList.add("embed-mode");
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
+    function easeOutBack(t) { t = clamp(t, 0, 1); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+    function actProg(f, a) {
+      const s = Number(a.start_f || 0), e = Number(a.end_f != null ? a.end_f : 1);
+      return e <= s ? (f >= s ? 1 : 0) : clamp((f - s) / (e - s), 0, 1);
+    }
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function fmtTime(ms) {
+      const s = Math.max(0, Math.floor(ms / 1000));
+      return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    }
+    function wrapText(text, maxChars) {
+      const s = String(text || "").trim();
+      if (!s) return [];
+      const out = []; let cur = "", w = 0;
+      for (const ch of s) {
+        const cw = /[\u4e00-\u9fff]/.test(ch) ? 1.0 : 0.56;
+        if (w + cw > maxChars && cur) { out.push(cur); cur = ch; w = cw; }
+        else { cur += ch; w += cw; }
+      }
+      if (cur) out.push(cur);
+      return out;
+    }
+
+    // =========================================================================
+    // 1. 背景层（支持真实绘本图 Ken Burns 推拉镜头 + 6 套精致内置国风/童话 SVG 兜底）
+    // =========================================================================
+    function cameraTransform(camera, localP) {
+      const p = clamp(localP, 0, 1);
+      if (camera === "zoom_in") return `scale(${(1.0 + 0.09 * p).toFixed(4)})`;
+      if (camera === "zoom_out") return `scale(${(1.09 - 0.09 * p).toFixed(4)})`;
+      if (camera === "pan_right") return `scale(1.1) translateX(${(3 - 6 * p).toFixed(3)}%)`;
+      if (camera === "pan_left") return `scale(1.1) translateX(${(-3 + 6 * p).toFixed(3)}%)`;
+      return "scale(1.02)";
+    }
+
+    function fallbackBackdropSVG(theme, W, H) {
+      if (theme === "ink_dusk") {
+        return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+          <defs><linearGradient id="g-dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f59e0b"/><stop offset="45%" stop-color="#fde68a"/><stop offset="100%" stop-color="#d6d3d1"/></linearGradient></defs>
+          <rect width="${W}" height="${H}" fill="url(#g-dusk)"/>
+          <circle cx="${W * 0.72}" cy="${H * 0.25}" r="72" fill="#fb7185" opacity="0.65"/>
+          <path d="M 0 ${H * 0.66} Q ${W * 0.3} ${H * 0.48} ${W * 0.65} ${H * 0.62} T ${W} ${H * 0.56} L ${W} ${H} L 0 ${H} Z" fill="#78716c" opacity="0.45"/>
+          <rect x="0" y="${H * 0.72}" width="${W}" height="${H * 0.3}" fill="#a16207" opacity="0.55"/>
+          <!-- 荒草与老树桩 -->
+          <g transform="translate(${W * 0.64}, ${H * 0.74})">
+            <path d="M -42 36 L -30 -32 L 32 -28 L 46 36 Z" fill="#78350f" stroke="#451a03" stroke-width="3"/>
+            <ellipse cx="1" cy="-30" rx="31" ry="11" fill="#d97706" stroke="#451a03" stroke-width="2.5"/>
+          </g>
+        </svg>`;
+      }
+      if (theme === "ink_scroll") {
+        return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+          <defs><linearGradient id="g-scr" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fef9ec"/><stop offset="100%" stop-color="#f3e8d2"/></linearGradient></defs>
+          <rect width="${W}" height="${H}" fill="url(#g-scr)"/>
+          <path d="M 0 ${H * 0.85} Q ${W * 0.28} ${H * 0.68} ${W * 0.58} ${H * 0.82} T ${W} ${H * 0.72} L ${W} ${H} L 0 ${H} Z" fill="#a8a29e" opacity="0.24"/>
+          <g stroke="#3f6212" stroke-width="5" opacity="0.28">
+            <line x1="66" y1="0" x2="58" y2="${H}"/><line x1="94" y1="0" x2="88" y2="${H}"/>
+            <line x1="${W - 72}" y1="0" x2="${W - 64}" y2="${H}"/>
+          </g>
+        </svg>`;
+      }
+      if (theme === "fairy_cottage") {
+        return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+          <defs><linearGradient id="g-cot" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#451a03"/><stop offset="100%" stop-color="#78350f"/></linearGradient></defs>
+          <rect width="${W}" height="${H}" fill="url(#g-cot)"/>
+          <rect x="${W * 0.68}" y="${H * 0.14}" width="180" height="190" rx="16" fill="#1e3a8a" stroke="#b45309" stroke-width="8"/>
+          <circle cx="${W * 0.68 + 130}" cy="${H * 0.14 + 52}" r="26" fill="#fef08a"/>
+          <rect x="0" y="${H * 0.74}" width="${W}" height="${H * 0.28}" fill="#92400e"/>
+          <path d="M ${W * 0.42} ${H * 0.76} A 95 95 0 0 1 ${W * 0.42 + 190} ${H * 0.76} Z" fill="#f97316" opacity="0.5"/>
+        </svg>`;
+      }
+      if (theme === "fairy_night") {
+        return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+          <defs><linearGradient id="g-nit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="60%" stop-color="#1e3a8a"/><stop offset="100%" stop-color="#312e81"/></linearGradient></defs>
+          <rect width="${W}" height="${H}" fill="url(#g-nit)"/>
+          <circle cx="${W * 0.78}" cy="${H * 0.2}" r="62" fill="#fef9c3" opacity="0.9"/>
+          <ellipse cx="${W * 0.5}" cy="${H * 0.94}" rx="${W * 0.65}" ry="${H * 0.24}" fill="#1e293b"/>
+          <ellipse cx="${W * 0.52}" cy="${H * 0.78}" rx="54" ry="42" fill="#f97316" opacity="0.88"/>
+        </svg>`;
+      }
+      if (theme === "fairy_castle") {
+        return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+          <defs><linearGradient id="g-cas" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1e1b4b"/><stop offset="55%" stop-color="#4338ca"/><stop offset="100%" stop-color="#fef3c7"/></linearGradient></defs>
+          <rect width="${W}" height="${H}" fill="url(#g-cas)"/>
+          <ellipse cx="${W * 0.5}" cy="95" rx="160" ry="38" fill="#fde68a" opacity="0.35"/>
+          <rect x="0" y="${H * 0.74}" width="${W}" height="${H * 0.28}" fill="#fef3c7" opacity="0.72"/>
+          <line x1="0" y1="${H * 0.74}" x2="${W}" y2="${H * 0.74}" stroke="#f59e0b" stroke-width="5"/>
+        </svg>`;
+      }
+      // 默认 ink_field（国风春日水墨田野 + 老树桩）
+      return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+        <defs><linearGradient id="g-ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e0f2fe"/><stop offset="52%" stop-color="#fef9ec"/><stop offset="100%" stop-color="#d9f99d"/></linearGradient></defs>
+        <rect width="${W}" height="${H}" fill="url(#g-ink)"/>
+        <circle cx="${W * 0.8}" cy="${H * 0.2}" r="58" fill="#fde047" opacity="0.85"/>
+        <path d="M 0 ${H * 0.62} Q ${W * 0.25} ${H * 0.36} ${W * 0.55} ${H * 0.56} T ${W} ${H * 0.48} L ${W} ${H} L 0 ${H} Z" fill="#64748b" opacity="0.24"/>
+        <path d="M 0 ${H * 0.72} Q ${W * 0.35} ${H * 0.64} ${W * 0.72} ${H * 0.74} T ${W} ${H * 0.68} L ${W} ${H} L 0 ${H} Z" fill="#84cc16" opacity="0.45"/>
+        <rect x="0" y="${H * 0.76}" width="${W}" height="${H * 0.25}" fill="#65a30d" opacity="0.48"/>
+        <!-- 田边老树桩 -->
+        <g transform="translate(${W * 0.66}, ${H * 0.76})">
+          <path d="M -44 38 L -30 -34 L 32 -30 L 48 38 Z" fill="#78350f" stroke="#451a03" stroke-width="3"/>
+          <ellipse cx="1" cy="-32" rx="32" ry="11" fill="#f59e0b" stroke="#451a03" stroke-width="2.5"/>
+          <ellipse cx="1" cy="-32" rx="18" ry="6" fill="none" stroke="#92400e" stroke-width="1.8"/>
+        </g>
+      </svg>`;
+    }
+
+    // =========================================================================
+    // 2. 确定性前景粒子（秋叶 / 魔法星光 / 飘雪）
+    // =========================================================================
+    function renderParticlesSVG(kind, tMs, W, H) {
+      if (!kind || kind === "none") return "";
+      let out = "";
+      const count = kind === "sparkles" ? 22 : 12;
+      for (let i = 0; i < count; i++) {
+        const seed = i * 137.5;
+        if (kind === "sparkles") {
+          const x = ((seed * 19.3 + tMs * 0.015 * (0.6 + (i % 3) * 0.3)) % W);
+          const y = (H - ((seed * 11.7 + tMs * 0.032 * (0.7 + (i % 4) * 0.25)) % H));
+          const r = 3 + (i % 4) * 2;
+          const op = (0.35 + 0.65 * Math.abs(Math.sin(tMs / 360 + i))).toFixed(2);
+          out += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="#fde047" opacity="${op}"/>`;
+        } else if (kind === "leaves") {
+          const x = ((seed * 23 + tMs * 0.055 * (0.7 + (i % 3) * 0.25)) % (W + 80)) - 40;
+          const y = ((seed * 13 + tMs * 0.048 * (0.8 + (i % 3) * 0.2)) % (H + 80)) - 40;
+          const rot = ((tMs * 0.08 + seed) % 360).toFixed(1);
+          const fill = i % 2 === 0 ? "#ea580c" : "#d97706";
+          out += `<ellipse cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="12" ry="5" fill="${fill}" opacity="0.72" transform="rotate(${rot} ${x.toFixed(1)} ${y.toFixed(1)})"/>`;
+        } else if (kind === "snow") {
+          const x = ((seed * 17 + Math.sin(tMs / 900 + i) * 35) % W + W) % W;
+          const y = ((seed * 11 + tMs * 0.04) % H);
+          out += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${2.5 + (i % 3)}" fill="#ffffff" opacity="0.78"/>`;
+        }
+      }
+      return out;
+    }
+
+    // =========================================================================
+    // 3. 2.5D 透明 PNG 立绘渲染层（含 RMS 音量微晃聚焦 + 魔法换装特效 + 无图兜底）
+    // =========================================================================
+    function lipEnergyAt(env, localP, active) {
+      if (!active) return 0;
+      if (!Array.isArray(env) || !env.length) return Math.abs(Math.sin(localP * Math.PI * 14)) * 0.65;
+      const idx = clamp(Math.floor(localP * env.length), 0, env.length - 1);
+      return clamp(Number(env[idx] || 0), 0, 1);
+    }
+
+    function buildSpritesDOM(scene, isPortrait) {
+      // 当本幕已绑定含角色的整幅 3D 情景图或 Flow/Veo 真动画视频时，自动隐藏冗余静态贴纸立绘！
+      if (scene.has_full_scene_art || scene.video_clip_url) return "";
+      const cues = Array.isArray(scene.characters) ? scene.characters : [];
+      if (!cues.length) return "";
+      const posMap = isPortrait
+        ? { left: "26%", center: "50%", right: "74%" }
+        : { left: "22%", center: "50%", right: "76%" };
+
+      return cues.map((cue, idx) => {
+        const leftCss = posMap[cue.position] || "50%";
+        const flip = cue.flip_x ? -1 : 1;
+        let innerVisual = "";
+        if (cue.sprite_url) {
+          innerVisual = `<img src="${esc(cue.sprite_url)}" alt="${esc(cue.display_name || cue.character_id)}" style="transform:scaleX(${flip});" />`;
+        } else {
+          const emoIcon = { happy: "😄", surprised: "😲", sad: "😢", thinking: "🤔", magical: "✨", neutral: "🙂" }[cue.emotion] || "🙂";
+          innerVisual = `
+            <div style="width:158px;height:218px;border-radius:28px;background:linear-gradient(160deg,#fef3c7,#fde68a);border:4px solid #f59e0b;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;box-shadow:0 16px 32px rgba(0,0,0,0.35);color:#78350f;">
+              <div style="font-size:66px;line-height:1;">${emoIcon}</div>
+              <div style="font-size:18px;font-weight:900;">${esc(cue.display_name || cue.character_id)}</div>
+              <div style="font-size:11px;opacity:0.75;padding:2px 8px;background:rgba(255,255,255,0.65);border-radius:999px;">待导入 3D 立绘</div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="sprite-actor${cue.active_speaker ? " speaking" : ""}" data-cue-idx="${idx}" style="left:${leftCss};">
+            <div class="sprite-visual-wrap">
+              <div class="sprite-shadow"></div>
+              ${innerVisual}
+            </div>
+            <div class="sprite-nametag">${esc(cue.display_name || cue.character_id)}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function updateSpritesMotion(scene, localP, tMs, inPause) {
+      const cues = Array.isArray(scene.characters) ? scene.characters : [];
+      const nodes = $sp.querySelectorAll(".sprite-actor");
+      nodes.forEach((node) => {
+        const idx = Number(node.getAttribute("data-cue-idx") || 0);
+        const cue = cues[idx];
+        if (!cue) return;
+        const energy = lipEnergyAt(scene.lip_envelope, localP, Boolean(cue.active_speaker) && !inPause);
+        const breatheY = Math.sin(tMs / 460 + idx) * 4.2;
+        let dx = 0, dy = breatheY, rot = Math.sin(tMs / 750 + idx) * 1.0;
+        let extraScale = Number(cue.scale || 1.0) * (cue.active_speaker ? (1.03 + energy * 0.04) : 0.92);
+
+        if (cue.motion === "hop") {
+          dy -= Math.abs(Math.sin(tMs / 240)) * 20;
+        } else if (cue.motion === "dash_in") {
+          const ep = easeOutBack(clamp(localP * 2.2, 0, 1));
+          dx = (1 - ep) * (cue.position === "right" ? 260 : -260);
+          rot = (1 - ep) * (cue.position === "right" ? -14 : 14);
+        } else if (cue.motion === "magic_transform") {
+          const pulse = Math.sin(localP * Math.PI * 4) * 0.05;
+          extraScale *= (0.9 + 0.14 * easeOutBack(clamp(localP * 1.6, 0, 1)) + pulse);
+        } else if (cue.motion === "droop") {
+          dy += 8;
+          rot = -3.2 + Math.sin(tMs / 900) * 1.1;
+        }
+        if (cue.active_speaker && !inPause) {
+          dy -= energy * 6.5;
+          rot += Math.sin(tMs / 170) * energy * 2.6;
+        }
+        node.style.opacity = cue.active_speaker ? "1" : "0.86";
+        node.style.transform = `translate(-50%, ${dy.toFixed(1)}px) translateX(${dx.toFixed(1)}px) rotate(${rot.toFixed(2)}deg) scale(${extraScale.toFixed(3)})`;
+      });
+    }
+
+    // =========================================================================
+    // 4. 语文故事专属浮层（田字格生字 / 成语卡 / 古风卷轴 / 道具特效 / 对话气泡）
+    // =========================================================================
+    function renderOverlaysSVG(scene, localP, W, H, isPortrait) {
+      const actions = Array.isArray(scene.overlay_actions) ? scene.overlay_actions : [];
+      let svg = "";
+      const cx = W / 2;
+
+      for (const act of actions) {
+        if (localP < Number(act.start_f || 0) - 0.001) continue;
+        const p = actProg(localP, act);
+        const ep = easeOutCubic(p);
+        const bp = easeOutBack(p);
+        const prm = act.params || {};
+
+        if (act.action_type === "title_banner") {
+          const yTop = isPortrait ? 185 : 145;
+          const bw = isPortrait ? W - 96 : 620;
+          svg += `
+            <g transform="translate(${cx}, ${yTop}) scale(${(0.84 + 0.16 * bp).toFixed(3)})" opacity="${ep.toFixed(2)}">
+              <rect x="${-bw / 2}" y="-74" width="${bw}" height="148" rx="22" fill="rgba(254,249,236,0.94)" stroke="#b45309" stroke-width="4"/>
+              <rect x="-92" y="-90" width="184" height="30" rx="15" fill="#dc2626"/>
+              <text x="0" y="-70" text-anchor="middle" fill="#fff" font-size="14" font-weight="800">${esc(prm.badge || "语文绘本故事")}</text>
+              <text x="0" y="-2" text-anchor="middle" fill="#1c1917" font-size="${isPortrait ? 34 : 42}" font-weight="900">${esc(prm.title || scene.title)}</text>
+              <text x="0" y="42" text-anchor="middle" fill="#78350f" font-size="${isPortrait ? 17 : 20}" font-weight="700">${esc(prm.subtitle || "")}</text>
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "hanzi_card") {
+          // 经典红线虚线田字格生字学习卡（右侧或中上方弹出）
+          const cardW = isPortrait ? 430 : 410;
+          const cardH = 228;
+          const x0 = isPortrait ? (W - cardW) / 2 : W - cardW - 68;
+          const y0 = isPortrait ? 135 : 126;
+          const gx = x0 + 28, gy = y0 + 58, gs = 132;
+          const words = Array.isArray(prm.words) ? prm.words.join(" · ") : "";
+          const tipLines = wrapText(prm.tip || "", 12);
+
+          svg += `
+            <g transform="translate(${x0 + cardW / 2}, ${y0 + cardH / 2}) scale(${(0.82 + 0.18 * bp).toFixed(3)}) translate(${-(x0 + cardW / 2)}, ${-(y0 + cardH / 2)})" opacity="${ep.toFixed(2)}">
+              <rect x="${x0}" y="${y0}" width="${cardW}" height="${cardH}" rx="20" fill="rgba(255,251,235,0.96)" stroke="#dc2626" stroke-width="3.5"/>
+              <rect x="${x0 + 22}" y="${y0 - 15}" width="136" height="30" rx="15" fill="#dc2626"/>
+              <text x="${x0 + 90}" y="${y0 + 5}" text-anchor="middle" fill="#fff" font-size="14" font-weight="800">✍️ 田字格生字</text>
+              <!-- 拼音 -->
+              <text x="${gx + gs / 2}" y="${gy - 12}" text-anchor="middle" fill="#b91c1c" font-size="24" font-weight="800">${esc(prm.pinyin || "")}</text>
+              <!-- 田字格边框与红虚线 -->
+              <rect x="${gx}" y="${gy}" width="${gs}" height="${gs}" fill="#ffffff" stroke="#dc2626" stroke-width="3"/>
+              <line x1="${gx + gs / 2}" y1="${gy}" x2="${gx + gs / 2}" y2="${gy + gs}" stroke="#fca5a5" stroke-width="2" stroke-dasharray="6 5"/>
+              <line x1="${gx}" y1="${gy + gs / 2}" x2="${gx + gs}" y2="${gy + gs / 2}" stroke="#fca5a5" stroke-width="2" stroke-dasharray="6 5"/>
+              <text x="${gx + gs / 2}" y="${gy + gs * 0.76}" text-anchor="middle" fill="#1c1917" font-size="88" font-weight="900">${esc(prm.char || "字")}</text>
+              <!-- 部首与组词 -->
+              <text x="${gx + gs + 22}" y="${gy + 26}" fill="#92400e" font-size="16" font-weight="800">部首：${esc(prm.radical || "—")}</text>
+              <text x="${gx + gs + 22}" y="${gy + 58}" fill="#1e293b" font-size="16" font-weight="700">组词：${esc(words)}</text>
+              ${tipLines.map((ln, idx) => `<text x="${gx + gs + 22}" y="${gy + 92 + idx * 24}" fill="#78350f" font-size="14.5" font-weight="600">${esc(ln)}</text>`).join("")}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "idiom_card") {
+          const cardW = isPortrait ? W - 80 : 620;
+          const x0 = isPortrait ? 40 : W - cardW - 60;
+          const y0 = isPortrait ? 130 : 122;
+          const meanLines = wrapText(prm.meaning || "", isPortrait ? 18 : 24);
+          const exLines = wrapText(prm.example ? `造句：${prm.example}` : "", isPortrait ? 18 : 24);
+          const cardH = 128 + (meanLines.length + exLines.length) * 28;
+          svg += `
+            <g transform="translate(0, ${((1 - ep) * 24).toFixed(1)})" opacity="${ep.toFixed(2)}">
+              <rect x="${x0}" y="${y0}" width="${cardW}" height="${cardH}" rx="22" fill="rgba(255,251,235,0.96)" stroke="#d97706" stroke-width="3.5"/>
+              <text x="${x0 + 28}" y="${y0 + 34}" fill="#b45309" font-size="15" font-weight="800">📚 语文好词成语积累卡</text>
+              <text x="${x0 + 28}" y="${y0 + 76}" fill="#1c1917" font-size="34" font-weight="900">${esc(prm.idiom || "")}</text>
+              <text x="${x0 + 28}" y="${y0 + 104}" fill="#dc2626" font-size="17" font-weight="700">${esc(prm.pinyin || "")}</text>
+              ${meanLines.map((ln, i) => `<text x="${x0 + 28}" y="${y0 + 138 + i * 28}" fill="#334155" font-size="18" font-weight="700">${esc(ln)}</text>`).join("")}
+              ${exLines.map((ln, i) => `<text x="${x0 + 28}" y="${y0 + 148 + meanLines.length * 28 + i * 26}" fill="#0f766e" font-size="16" font-weight="600">${esc(ln)}</text>`).join("")}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "moral_scroll") {
+          // 横向徐徐展开的古风木轴卷轴
+          const maxW = isPortrait ? W - 96 : 690;
+          const curW = Math.max(90, maxW * ep);
+          const xCenter = isPortrait ? cx : W - maxW / 2 - 58;
+          const y0 = isPortrait ? 128 : 118;
+          const exLines = wrapText(prm.excerpt || "", isPortrait ? 17 : 24);
+          const moLines = wrapText(prm.moral || "", isPortrait ? 16 : 22);
+          const sh = 122 + (exLines.length + moLines.length) * 30;
+          const leftX = xCenter - curW / 2;
+
+          svg += `
+            <g opacity="${Math.min(1, ep * 1.4).toFixed(2)}">
+              <rect x="${leftX}" y="${y0}" width="${curW}" height="${sh}" rx="8" fill="#fef3c7" stroke="#92400e" stroke-width="3.5"/>
+              <!-- 左右木质卷轴轴杆 -->
+              <rect x="${leftX - 14}" y="${y0 - 12}" width="18" height="${sh + 24}" rx="8" fill="#78350f" stroke="#451a03" stroke-width="2"/>
+              <rect x="${leftX + curW - 4}" y="${y0 - 12}" width="18" height="${sh + 24}" rx="8" fill="#78350f" stroke="#451a03" stroke-width="2"/>
+              ${ep > 0.35 ? `
+                <g opacity="${easeOutCubic((ep - 0.35) / 0.65).toFixed(2)}">
+                  <text x="${xCenter}" y="${y0 + 40}" text-anchor="middle" fill="#991b1b" font-size="22" font-weight="900">📜 ${esc(prm.title || "故事寓意")}</text>
+                  ${exLines.map((ln, i) => `<text x="${xCenter}" y="${y0 + 78 + i * 30}" text-anchor="middle" fill="#451a03" font-size="19" font-weight="700">${esc(ln)}</text>`).join("")}
+                  <line x1="${leftX + 36}" y1="${y0 + 88 + exLines.length * 30}" x2="${leftX + curW - 36}" y2="${y0 + 88 + exLines.length * 30}" stroke="#d97706" stroke-width="2" stroke-dasharray="6 4"/>
+                  ${moLines.map((ln, i) => `<text x="${xCenter}" y="${y0 + 120 + exLines.length * 30 + i * 30}" text-anchor="middle" fill="#b45309" font-size="20" font-weight="900">${esc(ln)}</text>`).join("")}
+                </g>
+              ` : ""}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "story_dialogue") {
+          const full = String(prm.text || "");
+          const vis = full.slice(0, Math.max(1, Math.ceil(full.length * clamp(p * 1.4, 0, 1))));
+          const lines = wrapText(vis, isPortrait ? 16 : 22);
+          const bw = isPortrait ? W - 100 : 520;
+          const bh = 62 + lines.length * 32;
+          const bx = isPortrait ? (W - bw) / 2 : (prm.side === "right" ? W - bw - 80 : 120);
+          const by = isPortrait ? 120 : 108;
+          svg += `
+            <g opacity="${ep.toFixed(2)}">
+              <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="22" fill="rgba(255,255,255,0.95)" stroke="#f59e0b" stroke-width="4"/>
+              <text x="${bx + 24}" y="${by + 30}" fill="#d97706" font-size="16" font-weight="800">💬 ${esc(prm.speaker || "")}</text>
+              ${lines.map((ln, i) => `<text x="${bx + 24}" y="${by + 64 + i * 32}" fill="#111827" font-size="${isPortrait ? 21 : 24}" font-weight="800">${esc(ln)}</text>`).join("")}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "prop_anim") {
+          const prop = prm.prop || "magic_sparkle";
+          const px = cx, py = isPortrait ? 235 : 195;
+          if (prop === "midnight_clock") {
+            const minAngle = -90 + (1 - ep) * -45;
+            const hrAngle = -90 + (1 - ep) * -12;
+            const r = 68;
+            svg += `
+              <g transform="translate(${px}, ${py}) scale(${(0.8 + 0.2 * bp).toFixed(3)})" opacity="${ep.toFixed(2)}">
+                <circle cx="0" cy="0" r="${r + 8}" fill="#fbbf24" stroke="#78350f" stroke-width="4"/>
+                <circle cx="0" cy="0" r="${r}" fill="#fefce8"/>
+                <text x="0" y="-44" text-anchor="middle" fill="#991b1b" font-size="18" font-weight="900">12</text>
+                <line x1="0" y1="0" x2="${(Math.cos(hrAngle * Math.PI / 180) * 34).toFixed(1)}" y2="${(Math.sin(hrAngle * Math.PI / 180) * 34).toFixed(1)}" stroke="#1e293b" stroke-width="6" stroke-linecap="round"/>
+                <line x1="0" y1="0" x2="${(Math.cos(minAngle * Math.PI / 180) * 50).toFixed(1)}" y2="${(Math.sin(minAngle * Math.PI / 180) * 50).toFixed(1)}" stroke="#dc2626" stroke-width="4" stroke-linecap="round"/>
+                <circle cx="0" cy="0" r="6" fill="#78350f"/>
+                <rect x="-145" y="${r + 18}" width="290" height="38" rx="19" fill="rgba(17,24,39,0.82)" stroke="#fbbf24" stroke-width="2"/>
+                <text x="0" y="${r + 43}" text-anchor="middle" fill="#fef3c7" font-size="17" font-weight="800">${esc(prm.label || "午夜 12 点")}</text>
+              </g>
+            `;
+          } else {
+            const burst = (0.7 + 0.35 * Math.sin(p * Math.PI)).toFixed(3);
+            svg += `
+              <g transform="translate(${px}, ${py}) scale(${burst})" opacity="${ep.toFixed(2)}">
+                <rect x="-175" y="-34" width="350" height="68" rx="34" fill="${prop === "stump_bump" ? "rgba(220,38,38,0.9)" : "rgba(245,158,11,0.92)"}" stroke="#ffffff" stroke-width="3.5"/>
+                <text x="0" y="9" text-anchor="middle" fill="#ffffff" font-size="24" font-weight="900">${esc(prm.label || "✨ 魔法闪耀！")}</text>
+              </g>
+            `;
+          }
+        }
+      }
+
+      // 导出模式下在互动幕末尾平滑展示思考答案提示条（绝不阻塞逐帧步进）
+      if (IS_EXPORT && scene.checkpoint && localP >= 0.78) {
+        const cp = scene.checkpoint;
+        svg += `
+          <g>
+            <rect x="${cx - 280}" y="${H - 188}" width="560" height="58" rx="16" fill="rgba(251,191,36,0.95)" stroke="#fff" stroke-width="3"/>
+            <text x="${cx}" y="${H - 152}" text-anchor="middle" fill="#111827" font-size="19" font-weight="900">💡 ${esc(cp.question_prompt)} → ${esc(cp.expected_answer)}</text>
+          </g>
+        `;
+      }
+
+      return svg;
+    }
+
+    // =========================================================================
+    // 5. 核心时间轴引擎 + window.__loadStoryboard / window.__seekToMs(ms)
+    // =========================================================================
+    const state = {
+      sb: null,
+      timings: [],
+      totalMs: 0,
+      curMs: 0,
+      playing: false,
+      rate: 1.0,
+      aspect: qs.get("aspect") || "16:9",
+      subMode: "both",
+      useSpeech: true,
+      enableQuiz: !IS_EXPORT,
+      activeIdx: -1,
+      mountedKey: "",
+      activeVideoEl: null,
+      doneQuizzes: new Set(),
+      rafId: null,
+      lastWall: 0,
+      audio: new Audio(),
+      audioSceneId: "",
+      spokenSceneId: "",
+    };
+
+    const $vp = document.getElementById("stage-viewport");
+    const $bg = document.getElementById("layer-bg");
+    const $pt = document.getElementById("layer-particles");
+    const $sp = document.getElementById("layer-sprites");
+    const $ov = document.getElementById("layer-overlay-svg");
+    const $hudTitle = document.getElementById("hud-title");
+    const $hudScene = document.getElementById("hud-scene");
+    const $subWrap = document.getElementById("sub-wrap");
+    const $subP = document.getElementById("sub-primary");
+    const $subS = document.getElementById("sub-secondary");
+    const $slider = document.getElementById("slider");
+    const $timeTxt = document.getElementById("time-txt");
+    const $btnPlay = document.getElementById("btn-play");
+    const $strip = document.getElementById("scene-strip");
+    const $selAspect = document.getElementById("sel-aspect");
+    const $statusTxt = document.getElementById("status-txt");
+    const $styleBadge = document.getElementById("style-badge");
+
+    const $qModal = document.getElementById("quiz-modal");
+    const $qText = document.getElementById("quiz-q");
+    const $qOpts = document.getElementById("quiz-opts");
+    const $qFb = document.getElementById("quiz-fb");
+    const $qNext = document.getElementById("quiz-next");
+
+    function computeTimings(sb) {
+      let cur = 0; const out = []; const scenes = sb.scenes || [];
+      scenes.forEach((sc, i) => {
+        const d = Math.max(300, Number(sc.duration_ms || 3000));
+        const p = i < scenes.length - 1 ? Number(sc.pause_after_ms || 500) : Math.min(600, Number(sc.pause_after_ms || 500));
+        out.push({ i, scene_id: sc.scene_id, start_ms: cur, end_ms: cur + d, slot_end_ms: cur + d + p, duration_ms: d });
+        cur += d + p;
+      });
+      return { timings: out, totalMs: cur };
+    }
+
+    function applyAspect(aspect) {
+      state.aspect = aspect === "9:16" ? "9:16" : "16:9";
+      $selAspect.value = state.aspect;
+      const vb = state.aspect === "9:16" ? "0 0 720 1280" : "0 0 1280 720";
+      $vp.classList.toggle("portrait", state.aspect === "9:16");
+      $pt.setAttribute("viewBox", vb);
+      $ov.setAttribute("viewBox", vb);
+      if (state.sb) renderAtMs(state.curMs);
+    }
+
+    function stopSound() {
+      try { state.audio.pause(); } catch (_) {}
+      state.audioSceneId = "";
+      try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch (_) {}
+      state.spokenSceneId = "";
+    }
+
+    function locateAtMs(ms) {
+      const ts = state.timings;
+      if (!ts.length) return { idx: 0, localP: 0, inPause: false };
+      const t = clamp(ms, 0, Math.max(1, state.totalMs));
+      for (let i = 0; i < ts.length; i++) {
+        const it = ts[i];
+        if (t <= it.slot_end_ms || i === ts.length - 1) {
+          return { idx: i, localP: clamp((t - it.start_ms) / Math.max(1, it.duration_ms), 0, 1), inPause: t > it.end_ms };
+        }
+      }
+      return { idx: ts.length - 1, localP: 1, inPause: true };
+    }
+
+    function renderAtMs(ms) {
+      if (!state.sb || !state.sb.scenes || !state.sb.scenes.length) {
+        return { scene_id: "", local_p: 0, ms: 0 };
+      }
+      const sb = state.sb;
+      const tMs = clamp(Number(ms || 0), 0, Math.max(1, state.totalMs));
+      state.curMs = tMs;
+
+      const { idx, localP, inPause } = locateAtMs(tMs);
+      const sc = sb.scenes[idx];
+      const isPortrait = state.aspect === "9:16";
+      const W = isPortrait ? 720 : 1280;
+      const H = isPortrait ? 1280 : 720;
+
+      // 1. 仅在切换幕或画幅时重建背景与角色 DOM，每帧只更新 CSS transform（60fps 丝滑零闪烁）
+      const mountKey = `${sb.story_id}|${sc.scene_id}|${state.aspect}|${sc.video_clip_url || ""}|${sc.background_url || ""}`;
+      if (state.mountedKey !== mountKey) {
+        state.mountedKey = mountKey;
+        state.activeVideoEl = null;
+        if (sc.video_clip_url) {
+          const vol = clamp(Number(sc.video_clip_volume || 0), 0, 1);
+          $bg.innerHTML = `<video class="bg-video" id="scene-video-el" src="${esc(sc.video_clip_url)}" playsinline loop ${vol <= 0.001 ? "muted" : ""} preload="auto"></video>`;
+          const vEl = document.getElementById("scene-video-el");
+          if (vEl) {
+            vEl.volume = vol;
+            vEl.muted = vol <= 0.001;
+            vEl.playbackRate = state.rate;
+            state.activeVideoEl = vEl;
+            if (state.playing && !IS_EXPORT) vEl.play().catch(() => {});
+          }
+        } else if (sc.background_url) {
+          $bg.innerHTML = `<img class="bg-photo" id="scene-bg-target" src="${esc(sc.background_url)}" alt="${esc(sc.title)}" />`;
+        } else {
+          $bg.innerHTML = `<div id="scene-bg-target" style="width:100%;height:100%;transform-origin:center center;">${fallbackBackdropSVG(sc.fallback_theme || "ink_field", W, H)}</div>`;
+        }
+        $sp.innerHTML = buildSpritesDOM(sc, isPortrait);
+      }
+
+      // 1b. 背景 Ken Burns 运镜 / 真动画视频时间同步
+      if (state.activeVideoEl) {
+        const vEl = state.activeVideoEl;
+        const localSec = Math.max(0, (tMs - state.timings[idx].start_ms) / 1000);
+        if (IS_EXPORT) {
+          // 导出模式下由 __seekToMsAsync 统一挂载 seeked 监听并精准定位，避免同步改写导致重复等待
+          try { if (!vEl.paused) vEl.pause(); } catch (_) {}
+        } else if (!state.playing) {
+          try {
+            if (vEl.readyState >= 1 && vEl.duration && isFinite(vEl.duration)) {
+              vEl.currentTime = localSec % vEl.duration;
+            }
+          } catch (_) {}
+        } else if (vEl.paused) {
+          vEl.play().catch(() => {});
+        }
+      } else {
+        const bgTarget = document.getElementById("scene-bg-target");
+        if (bgTarget) bgTarget.style.transform = cameraTransform(sc.camera || "zoom_in", localP);
+      }
+
+      // 2. 粒子层
+      $pt.innerHTML = renderParticlesSVG(sc.particles || "none", tMs, W, H);
+
+      // 3. 2.5D 透明立绘丝滑微动
+      updateSpritesMotion(sc, localP, tMs, inPause);
+
+      // 4. 语文教学浮层
+      $ov.innerHTML = renderOverlaysSVG(sc, localP, W, H, isPortrait);
+
+      // 5. HUD & 字幕
+      $hudTitle.textContent = `📖 ${sb.title}`;
+      $hudScene.textContent = `第 ${idx + 1} / ${sb.scenes.length} 幕 · ${sc.title}`;
+      if (state.subMode === "off") {
+        $subWrap.classList.add("hidden");
+      } else {
+        $subWrap.classList.remove("hidden");
+        $subP.textContent = sc.subtitle_primary || sc.narration || "";
+        $subS.textContent = state.subMode === "both" ? (sc.subtitle_secondary || "") : "";
+        $subS.style.display = (state.subMode === "both" && sc.subtitle_secondary) ? "block" : "none";
+      }
+
+      $slider.max = String(Math.max(100, state.totalMs));
+      $slider.value = String(Math.round(tMs));
+      $timeTxt.textContent = `${fmtTime(tMs)} / ${fmtTime(state.totalMs)}`;
+
+      if (state.activeIdx !== idx) {
+        state.activeIdx = idx;
+        document.querySelectorAll(".scene-chip").forEach((el, cIdx) => el.classList.toggle("active", cIdx === idx));
+      }
+
+      return { scene_id: sc.scene_id, seq_no: sc.seq_no, local_p: Number(localP.toFixed(4)), ms: tMs };
+    }
+
+    function playSceneSound(sc) {
+      if (IS_EXPORT || !state.playing) return;
+      if (sc.audio_url) {
+        if (state.audioSceneId === sc.scene_id) return;
+        stopSound();
+        state.audioSceneId = sc.scene_id;
+        state.audio.src = sc.audio_url;
+        state.audio.playbackRate = state.rate;
+        state.audio.play().catch(() => {});
+        return;
+      }
+      if (state.useSpeech && "speechSynthesis" in window && state.spokenSceneId !== sc.scene_id) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(sc.narration || "");
+          u.lang = "zh-CN";
+          u.rate = state.rate;
+          window.speechSynthesis.speak(u);
+          state.spokenSceneId = sc.scene_id;
+        } catch (_) {}
+      }
+    }
+
+    function openQuiz(sc) {
+      const cp = sc.checkpoint;
+      if (!cp) return;
+      pause();
+      $qText.textContent = cp.question_prompt || "想一想：";
+      $qFb.className = "quiz-fb"; $qFb.textContent = "";
+      $qNext.style.display = "none";
+      $qOpts.innerHTML = "";
+      (cp.options || []).forEach((opt) => {
+        const b = document.createElement("button");
+        b.className = "quiz-opt";
+        b.textContent = opt;
+        b.onclick = () => {
+          const ok = opt.trim().charAt(0).toUpperCase() === String(cp.expected_answer || "").trim().toUpperCase();
+          b.classList.add(ok ? "ok" : "err");
+          $qFb.className = `quiz-fb ${ok ? "ok" : "err"}`;
+          $qFb.textContent = ok ? `🎉 答得真棒！${cp.explanation || ""}` : "再想一想故事里发生了什么哦！";
+          if (ok) $qNext.style.display = "inline-flex";
+        };
+        $qOpts.appendChild(b);
+      });
+      $qModal.classList.add("show");
+    }
+
+    function tick(now) {
+      if (!state.playing) return;
+      if (!state.lastWall) state.lastWall = now;
+      const dt = Math.min(120, now - state.lastWall) * state.rate;
+      state.lastWall = now;
+
+      const prev = locateAtMs(state.curMs);
+      const nextMs = state.curMs + dt;
+      const next = locateAtMs(nextMs);
+
+      const prevSc = state.sb.scenes[prev.idx];
+      if (
+        state.enableQuiz && prevSc && prevSc.checkpoint &&
+        !state.doneQuizzes.has(prevSc.scene_id) &&
+        prev.localP < 0.98 && (next.idx > prev.idx || next.localP >= 0.98)
+      ) {
+        state.doneQuizzes.add(prevSc.scene_id);
+        renderAtMs(state.timings[prev.idx].end_ms);
+        openQuiz(prevSc);
+        return;
+      }
+
+      if (nextMs >= state.totalMs) {
+        renderAtMs(state.totalMs);
+        pause();
+        $statusTxt.textContent = "✅ 故事播放完成";
+        return;
+      }
+
+      renderAtMs(nextMs);
+      const curSc = state.sb.scenes[next.idx];
+      if (curSc && !next.inPause) playSceneSound(curSc);
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    function play() {
+      if (!state.sb || !state.sb.scenes.length) return;
+      if (state.curMs >= state.totalMs - 30) { state.curMs = 0; state.doneQuizzes.clear(); }
+      state.playing = true; state.lastWall = 0;
+      $btnPlay.textContent = "⏸ 暂停"; $statusTxt.textContent = "▶ 播放中";
+      if (state.activeVideoEl) {
+        state.activeVideoEl.playbackRate = state.rate;
+        state.activeVideoEl.play().catch(() => {});
+      }
+      const curSc = state.sb.scenes[locateAtMs(state.curMs).idx];
+      if (curSc) playSceneSound(curSc);
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    function pause() {
+      state.playing = false;
+      if (state.rafId) cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+      if (state.activeVideoEl) {
+        try { state.activeVideoEl.pause(); } catch (_) {}
+      }
+      stopSound();
+      $btnPlay.textContent = "▶ 播放";
+    }
+
+    function loadStoryboard(sb) {
+      pause();
+      state.sb = sb;
+      const { timings, totalMs } = computeTimings(sb);
+      state.timings = timings; state.totalMs = totalMs;
+      state.curMs = 0; state.activeIdx = -1; state.mountedKey = ""; state.activeVideoEl = null; state.doneQuizzes.clear();
+
+      $styleBadge.textContent = `${sb.category || "语文绘本"} · ${sb.style || "animated_3d"}`;
+      applyAspect(sb.aspect_ratio || state.aspect);
+
+      $strip.innerHTML = (sb.scenes || []).map((sc, i) =>
+        `<button class="scene-chip${i === 0 ? " active" : ""}" data-i="${i}">${i + 1}. ${esc(sc.title || sc.scene_id)}</button>`
+      ).join("");
+      $strip.querySelectorAll(".scene-chip").forEach((el) => {
+        el.onclick = () => {
+          const i = Number(el.getAttribute("data-i") || 0);
+          if (state.timings[i]) {
+            stopSound();
+            renderAtMs(state.timings[i].start_ms);
+            if (state.playing) playSceneSound(state.sb.scenes[i]);
+          }
+        };
+      });
+
+      renderAtMs(0);
+      $statusTxt.textContent = `已加载 ${sb.scenes.length} 幕 · ${fmtTime(totalMs)}`;
+      return { ok: true, story_id: sb.story_id, total_duration_ms: totalMs, fps: sb.fps || 30, scene_count: sb.scenes.length };
+    }
+
+    // 暴露给 Playwright 逐帧导出器与 S4 Web iframe 的确定性接口
+    window.__loadStoryboard = loadStoryboard;
+    window.__seekToMs = (ms) => renderAtMs(ms);
+    window.__seekToMsAsync = async (ms) => {
+      const info = renderAtMs(ms);
+      const vEl = state.activeVideoEl;
+      if (vEl) {
+        // 仅在视频元素首次挂载尚未解码出首帧（firstFrameReady !== "1"）时等待 loadeddata/canplay，
+        // 既保证第 1 帧（封面帧）绝不黑屏，又避免后续每次 seek 后 readyState=1 触发死等
+        if (vEl.dataset.firstFrameReady !== "1") {
+          if (vEl.readyState < 2) {
+            await new Promise((resolve) => {
+              const done = () => {
+                vEl.removeEventListener("loadeddata", done);
+                vEl.removeEventListener("canplay", done);
+                resolve();
+              };
+              vEl.addEventListener("loadeddata", done, { once: true });
+              vEl.addEventListener("canplay", done, { once: true });
+              setTimeout(done, 1500);
+            });
+          }
+          vEl.dataset.firstFrameReady = "1";
+        }
+        const { idx } = locateAtMs(state.curMs);
+        const tm = state.timings[idx];
+        const dur = (vEl.duration && isFinite(vEl.duration) && vEl.duration > 0.1) ? vEl.duration : 4.0;
+        const localSec = Math.max(0, (state.curMs - (tm ? tm.start_ms : 0)) / 1000);
+        const targetSec = localSec % dur;
+        if (vEl.seeking || Math.abs((vEl.currentTime || 0) - targetSec) > 0.004) {
+          await new Promise((resolve) => {
+            const done = () => { vEl.removeEventListener("seeked", done); resolve(); };
+            vEl.addEventListener("seeked", done, { once: true });
+            try { vEl.currentTime = targetSec; } catch (_) { done(); }
+            setTimeout(done, 350);
+          });
+        }
+        // 等浏览器完成一次画面绘制
+        await new Promise((r) => requestAnimationFrame(() => r()));
+      }
+      return info;
+    };
+    window.__getStageInfo = () => ({
+      loaded: Boolean(state.sb),
+      story_id: state.sb ? state.sb.story_id : "",
+      total_duration_ms: state.totalMs,
+      fps: state.sb ? (state.sb.fps || 30) : 30,
+      aspect_ratio: state.aspect,
+      export_mode: IS_EXPORT,
+    });
+
+    window.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "LOAD_STORYBOARD" && ev.data.storyboard) {
+        loadStoryboard(ev.data.storyboard);
+      }
+    });
+
+    // 控件事件绑定
+    $btnPlay.onclick = () => (state.playing ? pause() : play());
+    document.getElementById("btn-replay").onclick = () => { state.curMs = 0; state.doneQuizzes.clear(); renderAtMs(0); play(); };
+    $slider.oninput = () => { stopSound(); renderAtMs(Number($slider.value || 0)); };
+    document.getElementById("sel-rate").onchange = (e) => { state.rate = Number(e.target.value || 1); state.audio.playbackRate = state.rate; };
+    $selAspect.onchange = (e) => applyAspect(e.target.value);
+    document.getElementById("sel-sub").onchange = (e) => { state.subMode = e.target.value; renderAtMs(state.curMs); };
+    document.getElementById("chk-speech").onchange = (e) => { state.useSpeech = Boolean(e.target.checked); };
+    document.getElementById("chk-quiz").onchange = (e) => { state.enableQuiz = Boolean(e.target.checked); };
+    $qNext.onclick = () => { $qModal.classList.remove("show"); play(); };
+    document.getElementById("quiz-skip").onclick = () => { $qModal.classList.remove("show"); play(); };
+
+    async function fetchStory(key) {
+      $statusTxt.textContent = "⏳ 加载故事分镜与立绘…";
+      try {
+        const res = await fetch("/api/story/storyboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            story: key,
+            aspect_ratio: state.aspect,
+            bind_tts: Boolean(document.getElementById("chk-bind-tts").checked),
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        loadStoryboard(data.storyboard);
+      } catch (e) {
+        $statusTxt.textContent = `加载失败：${e.message}`;
+      }
+    }
+
+    document.querySelectorAll("[data-story]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("[data-story]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        fetchStory(btn.getAttribute("data-story"));
+      };
+    });
+
+    if (!IS_EXPORT && !IS_EMBED) {
+      const initKey = qs.get("story") || "shou_zhu_dai_tu";
+      if (qs.get("bind_tts") === "1") document.getElementById("chk-bind-tts").checked = true;
+      fetchStory(initKey);
+    }
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Comedy Studio · 9:16 双人脱口秀舞台</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #090b12;
+      font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, sans-serif;
+      color: #fff;
+      user-select: none;
+    }
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 25%, #231838 0%, #0d101c 65%, #06070c 100%);
+    }
+
+    /* 背景层：支持真 3D Flow 动作视频 或 定妆双人图智能分镜缩放 */
+    #mediaLayer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      transform-origin: center center;
+      will-change: transform;
+    }
+    #bgImage, #bgVideo {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 42%;
+    }
+    #bgVideo { display: none; }
+    #cutawayVideo {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+      z-index: 2;
+    }
+    #danmakuLayer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 13;
+    }
+    .dm-pill {
+      position: absolute;
+      white-space: nowrap;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 2px solid rgba(250, 204, 21, 0.72);
+      color: #fef9c3;
+      font-size: clamp(13px, 2.5vw, 28px);
+      font-weight: 800;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+    }
+    .emoji-pop {
+      position: absolute;
+      font-size: clamp(22px, 4.4vw, 48px);
+      filter: drop-shadow(0 4px 10px rgba(0,0,0,0.65));
+    }
+
+    /* 上下电影级暗角渐变，保证综艺花字 100% 清晰可读 */
+    .vignette-top {
+      position: absolute; top: 0; left: 0; right: 0; height: 22%;
+      background: linear-gradient(180deg, rgba(6,8,16,0.86) 0%, rgba(6,8,16,0.35) 55%, rgba(6,8,16,0) 100%);
+      pointer-events: none; z-index: 3;
+    }
+    .vignette-bottom {
+      position: absolute; bottom: 0; left: 0; right: 0; height: 48%;
+      background: linear-gradient(0deg, rgba(6,8,16,0.95) 0%, rgba(6,8,16,0.72) 55%, rgba(6,8,16,0) 100%);
+      pointer-events: none; z-index: 3;
+    }
+
+    /* 顶部进度条 */
+    #topProgressTrack {
+      position: absolute; top: 0; left: 0; right: 0; height: 6px;
+      background: rgba(255,255,255,0.14); z-index: 20;
+    }
+    #topProgressFill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #facc15, #fb923c, #f43f5e);
+    }
+
+    /* 顶部节目栏目胶囊 */
+    .top-bar {
+      position: absolute; top: 3.4%; left: 4.5%; right: 4.5%;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      z-index: 10;
+    }
+    .show-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 8px 16px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 2px solid rgba(250, 204, 21, 0.75);
+      font-size: clamp(14px, 2.5vw, 28px);
+      font-weight: 900; color: #fef08a;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+      letter-spacing: 0.5px;
+    }
+    .beat-pill {
+      padding: 7px 14px; border-radius: 999px;
+      background: rgba(244, 63, 94, 0.88);
+      font-size: clamp(13px, 2.2vw, 24px);
+      font-weight: 900; color: #fff;
+      box-shadow: 0 4px 16px rgba(244, 63, 94, 0.45);
+    }
+
+    /* 综艺吐槽梗卡弹窗（抖音爆款黄黑贴纸风） */
+    #calloutWrap {
+      position: absolute;
+      top: 13.5%;
+      left: 5%;
+      right: 5%;
+      display: flex;
+      justify-content: center;
+      z-index: 12;
+      pointer-events: none;
+    }
+    #calloutCard {
+      display: none;
+      max-width: 92%;
+      padding: 12px 24px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #facc15 0%, #f59e0b 100%);
+      color: #111827;
+      border: 4px solid #111827;
+      box-shadow: 6px 8px 0 #111827, 0 14px 30px rgba(0,0,0,0.5);
+      font-size: clamp(17px, 3.6vw, 40px);
+      font-weight: 900;
+      text-align: center;
+      line-height: 1.25;
+      transform: rotate(-1.5deg);
+    }
+
+    /* 说话人铭牌 + 动态跳动声波（避开抖音底部 UI，位于 58%~84% 黄金视觉区） */
+    #subtitleZone {
+      position: absolute;
+      left: 5%;
+      right: 5%;
+      bottom: 13.5%;
+      z-index: 14;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .speaker-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 20px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 3px solid #38bdf8;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+    }
+    .speaker-dot {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #38bdf8;
+    }
+    .speaker-name {
+      font-size: clamp(16px, 3.0vw, 34px);
+      font-weight: 900;
+      color: #fff;
+    }
+    .speaker-role {
+      font-size: clamp(12px, 2.1vw, 22px);
+      font-weight: 800;
+      padding: 2px 10px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.14);
+      color: #e2e8f0;
+    }
+    .wave-bars {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 22px;
+      margin-left: 4px;
+    }
+    .wave-bar {
+      width: 5px;
+      border-radius: 3px;
+      background: #facc15;
+      height: 8px;
+    }
+
+    /* 综艺大字爆梗花字 */
+    #captionBox {
+      width: 100%;
+      padding: 16px 20px;
+      border-radius: 22px;
+      background: rgba(9, 13, 24, 0.62);
+      backdrop-filter: blur(6px);
+      text-align: center;
+      font-size: clamp(22px, 4.9vw, 56px);
+      font-weight: 900;
+      line-height: 1.32;
+      color: #ffffff;
+      -webkit-text-stroke: 2px #0f172a;
+      paint-order: stroke fill;
+      text-shadow: 0 5px 0 #090d18, 0 10px 26px rgba(0,0,0,0.85);
+      letter-spacing: 1px;
+    }
+    .hl-word {
+      display: inline-block;
+      color: #fde047;
+      font-size: 1.15em;
+      transform: rotate(-2deg) scale(1.04);
+      margin: 0 3px;
+      text-shadow: 0 5px 0 #7c2d12, 0 10px 24px rgba(245, 158, 11, 0.55);
+    }
+
+    /* 音效弹幕贴纸（如 💥咚哧 / 🐦嘎嘎嘎 / ⚡震惊） */
+    #sfxBadge {
+      position: absolute;
+      right: 5%;
+      top: 25%;
+      z-index: 15;
+      display: none;
+      padding: 10px 18px;
+      border-radius: 16px;
+      background: #ef4444;
+      color: #fff;
+      border: 3px solid #fff;
+      font-size: clamp(16px, 3.3vw, 38px);
+      font-weight: 900;
+      box-shadow: 0 10px 24px rgba(239, 68, 68, 0.55);
+      transform: rotate(7deg);
+    }
+
+    /* 底部轻互动提示 */
+    #footerHint {
+      position: absolute;
+      bottom: 4.5%;
+      left: 6%;
+      right: 6%;
+      text-align: center;
+      z-index: 12;
+      font-size: clamp(12px, 2.2vw, 24px);
+      font-weight: 700;
+      color: rgba(248, 250, 252, 0.82);
+      text-shadow: 0 2px 8px rgba(0,0,0,0.85);
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="topProgressTrack"><div id="topProgressFill"></div></div>
+    <div id="mediaLayer">
+      <img id="bgImage" alt="host duo" />
+      <video id="bgVideo" muted playsinline preload="auto"></video>
+    </div>
+    <video id="cutawayVideo" muted playsinline preload="auto"></video>
+    <div class="vignette-top"></div>
+    <div class="vignette-bottom"></div>
+
+    <div id="calloutWrap"><div id="calloutCard"></div></div>
+    <div id="danmakuLayer"></div>
+    <div id="sfxBadge"></div>
+
+    <div id="subtitleZone">
+      <div id="captionBox">准备开麦...</div>
+    </div>
+
+    <div id="footerHint"></div>
+  </div>
+
+  <script>
+    const IS_EXPORT = new URLSearchParams(location.search).get("export") === "1";
+    const KIND_LABELS = {
+      hook: "🔥 3秒暴击",
+      setup: "🎤 铺垫",
+      escalation: "📈 加码",
+      punchline: "💥 甩包袱",
+      callback: "🎯 神收尾"
+    };
+    const SFX_STICKERS = {
+      rimshot: "🥁 咚哧!",
+      vine_boom: "⚡ 扎心暴击!",
+      crow: "🐦 嘎…嘎…嘎…",
+      laugh: "😂 全场爆笑!",
+      record_scratch: "🛑 等等不对!",
+      bleep: "🤬 哔——!",
+      ding: "💡 翻译上线!",
+      whoosh: ""
+    };
+
+    let EPISODE = null;
+    let MEDIA_MAP = { host_image: "", slot_clips: {}, beat_clips: {}, audience_clips: {} };
+    let TIMELINE = [];
+    let TOTAL_MS = 1000;
+    let currentVideoSrc = "";
+    let currentCutawaySrc = "";
+    const REACTION_EMOJIS = {
+      laugh: ["😂", "🤣", "👏", "😂", "🔥"],
+      shock: ["😱", "🤯", "☕", "😱", "⚡"],
+      confused: ["❓", "🐦", "👀", "❓", "😅"],
+      cheer: ["👏", "🔥", "👍", "🎉", "⭐"],
+    };
+    let playTimer = null;
+    let playStartTs = 0;
+    let activeAudio = null;
+    let activeAudioBeatIdx = -1;
+
+    function escHtml(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderHighlightedLine(line, words) {
+      let html = escHtml(line || "");
+      const uniq = [...new Set((words || []).filter(w => w && w.length >= 2))].sort((a, b) => b.length - a.length);
+      for (const w of uniq) {
+        const safeW = escHtml(w);
+        html = html.split(safeW).join(`<span class="hl-word">${safeW}</span>`);
+      }
+      return html;
+    }
+
+    function buildTimeline(ep) {
+      const rows = [];
+      let cursor = 0;
+      const beats = ep.beats || [];
+      for (let i = 0; i < beats.length; i++) {
+        const dur = Math.max(1200, Number(beats[i].audio_duration_ms || 3800));
+        rows.push({ idx: i, beat: beats[i], startMs: cursor, endMs: cursor + dur, durMs: dur });
+        cursor += dur;
+      }
+      TIMELINE = rows;
+      TOTAL_MS = Math.max(1200, cursor);
+    }
+
+    function findBeatAtMs(ms) {
+      const clamped = Math.max(0, Math.min(TOTAL_MS - 1, ms));
+      for (const row of TIMELINE) {
+        if (clamped >= row.startMs && clamped < row.endMs) return row;
+      }
+      return TIMELINE[TIMELINE.length - 1] || null;
+    }
+
+    function resolveClipForBeat(beat) {
+      if (MEDIA_MAP.beat_clips && MEDIA_MAP.beat_clips[beat.beat_id]) {
+        return MEDIA_MAP.beat_clips[beat.beat_id];
+      }
+      if (MEDIA_MAP.slot_clips && MEDIA_MAP.slot_clips[beat.motion_slot]) {
+        return MEDIA_MAP.slot_clips[beat.motion_slot];
+      }
+      if (MEDIA_MAP.slot_clips && MEDIA_MAP.slot_clips.idle_banter) {
+        return MEDIA_MAP.slot_clips.idle_banter;
+      }
+      return "";
+    }
+
+    function computeCameraTransform(beat, localMs, durMs) {
+      const p = Math.max(0, Math.min(1, localMs / Math.max(1, durMs)));
+      // 智能左右说话人视角偏移（逗哏在左、捧哏在右，即使 0 积分静态双人图也能演出双机位感！）
+      const focusX = beat.speaker_id === "roaster" ? 5.5 : -5.5;
+      let scale = 1.09 + 0.05 * Math.sin(p * Math.PI);
+      let tx = focusX;
+      let ty = 0;
+      let rot = 0;
+
+      if (beat.camera_fx === "zoom_punch") {
+        scale = 1.12 + 0.12 * Math.min(1, p * 3.2);
+      } else if (beat.camera_fx === "slow_zoom") {
+        scale = 1.07 + 0.14 * p;
+      } else if (beat.camera_fx === "shake") {
+        const amp = Math.max(0, 1 - p * 2.2);
+        tx += Math.sin(localMs * 0.09) * 1.8 * amp;
+        ty += Math.cos(localMs * 0.11) * 1.3 * amp;
+        rot = Math.sin(localMs * 0.08) * 1.1 * amp;
+        scale = 1.15;
+      } else if (beat.camera_fx === "flash_cut") {
+        scale = p < 0.15 ? 1.24 : 1.11;
+      }
+      return `translate(${tx.toFixed(2)}%, ${ty.toFixed(2)}%) scale(${scale.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`;
+    }
+
+    function renderDanmakuAndEmojis(beat, localMs, durMs) {
+      const layer = document.getElementById("danmakuLayer");
+      if (!layer) return;
+      const reaction = beat.audience_reaction || "none";
+      const dmList = beat.audience_danmaku || [];
+      const ratio = Math.max(0, Math.min(1, localMs / Math.max(1, durMs)));
+      if ((reaction === "none" && !dmList.length) || ratio < 0.22) {
+        layer.innerHTML = "";
+        return;
+      }
+      const p = (ratio - 0.22) / 0.78;
+      let html = "";
+      dmList.slice(0, 2).forEach((txt, i) => {
+        const laneTop = 18.5 + i * 6.5;
+        const speedP = Math.max(0, Math.min(1.15, p * 1.15 - i * 0.14));
+        const leftPct = 104 - speedP * 130;
+        const op = speedP > 0 && speedP < 1.05 ? 0.96 : 0;
+        if (op > 0) {
+          html += `<div class="dm-pill" style="top:${laneTop}%;left:${leftPct.toFixed(1)}%;opacity:${op};">💬 ${escHtml(txt)}</div>`;
+        }
+      });
+      const emojis = REACTION_EMOJIS[reaction] || [];
+      emojis.forEach((em, ei) => {
+        const ep = Math.max(0, Math.min(1, p * 1.35 - ei * 0.13));
+        if (ep > 0.02 && ep < 0.98) {
+          const bottomPct = 26 + ep * 42;
+          const rightPct = 5 + ((ei * 7) % 16) + Math.sin(ep * 6 + ei) * 3.5;
+          const scale = 0.75 + Math.sin(ep * Math.PI) * 0.45;
+          const op = Math.sin(ep * Math.PI);
+          html += `<div class="emoji-pop" style="bottom:${bottomPct.toFixed(1)}%;right:${rightPct.toFixed(1)}%;opacity:${op.toFixed(2)};transform:scale(${scale.toFixed(2)});">${em}</div>`;
+        }
+      });
+      layer.innerHTML = html;
+    }
+
+    function shouldShowFlowCutaway(beat, localMs, durMs) {
+      const reaction = beat.audience_reaction || "none";
+      const audMap = (MEDIA_MAP && MEDIA_MAP.audience_clips) ? MEDIA_MAP.audience_clips : {};
+      const clipUrl = audMap[reaction] || "";
+      if (!clipUrl) return { active: false, clipUrl: "", clipLocalSec: 0 };
+      const cutWindowMs = Math.min(1450, Math.floor(durMs * 0.42));
+      const cutStart = Math.max(600, durMs - cutWindowMs);
+      if (localMs >= cutStart) {
+        return { active: true, clipUrl, clipLocalSec: (localMs - cutStart) / 1000.0 };
+      }
+      return { active: false, clipUrl: "", clipLocalSec: 0 };
+    }
+
+    function renderAtMs(ms) {
+      if (!EPISODE || !TIMELINE.length) return;
+      const row = findBeatAtMs(ms);
+      if (!row) return;
+      const { idx, beat, startMs, durMs } = row;
+      const localMs = Math.max(0, ms - startMs);
+      const localRatio = Math.max(0, Math.min(1, localMs / Math.max(1, durMs)));
+
+      // 顶部进度（已移除顶部标题胶囊与节拍标签）
+      const pf = document.getElementById("topProgressFill");
+      if (pf) pf.style.width = `${Math.min(100, (ms / TOTAL_MS) * 100).toFixed(2)}%`;
+
+      // 背景媒体（Flow 循环视频或双人定妆图）
+      const clipUrl = resolveClipForBeat(beat);
+      const vEl = document.getElementById("bgVideo");
+      const iEl = document.getElementById("bgImage");
+      if (clipUrl) {
+        if (currentVideoSrc !== clipUrl) {
+          currentVideoSrc = clipUrl;
+          vEl.dataset.firstFrameReady = "0";
+          vEl.src = clipUrl;
+          vEl.load();
+        }
+        vEl.style.display = "block";
+        iEl.style.display = "none";
+        if (!IS_EXPORT && vEl.paused && vEl.readyState >= 2) {
+          vEl.loop = true;
+          vEl.play().catch(() => {});
+        }
+      } else {
+        vEl.style.display = "none";
+        iEl.style.display = "block";
+        if (MEDIA_MAP.host_image && iEl.getAttribute("src") !== MEDIA_MAP.host_image) {
+          iEl.src = MEDIA_MAP.host_image;
+        }
+      }
+
+      // 镜头运镜
+      document.getElementById("mediaLayer").style.transform = computeCameraTransform(beat, localMs, durMs);
+
+      // 爆梗瞬间无缝切镜到 Gemini Flow 电影级台下观众反打镜头（4/4 已就绪自动触发！）
+      const cutInfo = shouldShowFlowCutaway(beat, localMs, durMs);
+      const cutVid = document.getElementById("cutawayVideo");
+      if (cutVid) {
+        if (cutInfo.active) {
+          if (currentCutawaySrc !== cutInfo.clipUrl) {
+            currentCutawaySrc = cutInfo.clipUrl;
+            cutVid.dataset.firstFrameReady = "0";
+            cutVid.src = cutInfo.clipUrl;
+            cutVid.load();
+          }
+          cutVid.style.display = "block";
+          if (!IS_EXPORT && cutVid.paused && cutVid.readyState >= 2) {
+            cutVid.loop = true;
+            cutVid.play().catch(() => {});
+          }
+        } else {
+          cutVid.style.display = "none";
+          if (!IS_EXPORT && !cutVid.paused) {
+            try { cutVid.pause(); } catch (_) {}
+          }
+        }
+      }
+
+      // 吐槽梗卡
+      const cardEl = document.getElementById("calloutCard");
+      if (beat.callout_card) {
+        cardEl.style.display = "block";
+        cardEl.textContent = `📌 ${beat.callout_card}`;
+        const popScale = localRatio < 0.14 ? 0.72 + (localRatio / 0.14) * 0.34 : 1.0;
+        cardEl.style.transform = `rotate(-1.5deg) scale(${popScale.toFixed(3)})`;
+      } else {
+        cardEl.style.display = "none";
+      }
+
+      // 音效视觉贴纸（与声音卡点同步）
+      const sfxEl = document.getElementById("sfxBadge");
+      const sticker = SFX_STICKERS[beat.sfx] || "";
+      const showSfx = sticker && (
+        beat.sfx_timing === "start" ? localRatio < 0.42 : localRatio > 0.56
+      );
+      if (showSfx) {
+        sfxEl.style.display = "block";
+        sfxEl.textContent = sticker;
+      } else {
+        sfxEl.style.display = "none";
+      }
+
+      renderDanmakuAndEmojis(beat, localMs, durMs);
+
+      // 综艺花字台词（已移除说话人铭牌）
+      document.getElementById("captionBox").innerHTML = renderHighlightedLine(beat.line, beat.highlight_words);
+
+      // 底部互动提示（仅最后一拍展示评论钩子）
+      const hint = (idx === TIMELINE.length - 1 && EPISODE.douyin_copy && EPISODE.douyin_copy.comment_bait)
+        ? `💬 ${EPISODE.douyin_copy.comment_bait}`
+        : "";
+      const fh = document.getElementById("footerHint");
+      if (fh) fh.textContent = hint;
+    }
+
+    window.__loadComedyEpisode = function(episode, mediaMap) {
+      EPISODE = episode;
+      MEDIA_MAP = mediaMap || { host_image: "", slot_clips: {}, beat_clips: {}, audience_clips: {} };
+      currentVideoSrc = "";
+      currentCutawaySrc = "";
+      buildTimeline(EPISODE);
+      renderAtMs(0);
+      return { ok: true, total_ms: TOTAL_MS, beats: TIMELINE.length };
+    };
+
+    window.__getTotalDurationMs = function() {
+      return TOTAL_MS;
+    };
+
+    window.__seekToMsAsync = async function(ms) {
+      renderAtMs(ms);
+      const row = findBeatAtMs(ms);
+      const cutVid = document.getElementById("cutawayVideo");
+      if (cutVid && cutVid.style.display !== "none" && currentCutawaySrc && row) {
+        if (cutVid.dataset.firstFrameReady !== "1") {
+          await new Promise((resolve) => {
+            if (cutVid.readyState >= 2) { cutVid.dataset.firstFrameReady = "1"; return resolve(); }
+            const done = () => { cutVid.dataset.firstFrameReady = "1"; resolve(); };
+            cutVid.addEventListener("loadeddata", done, { once: true });
+            setTimeout(done, 1500);
+          });
+        }
+        const localMs = Math.max(0, ms - row.startMs);
+        const ci = shouldShowFlowCutaway(row.beat, localMs, row.durMs);
+        const dur = Number.isFinite(cutVid.duration) && cutVid.duration > 0.2 ? cutVid.duration : 4.0;
+        const targetT = ci.clipLocalSec % dur;
+        if (Math.abs((cutVid.currentTime || 0) - targetT) > 0.025) {
+          await new Promise((resolve) => {
+            cutVid.addEventListener("seeked", () => resolve(), { once: true });
+            try { cutVid.currentTime = targetT; } catch (_) { resolve(); }
+            setTimeout(resolve, 250);
+          });
+        }
+      } else {
+        const vEl = document.getElementById("bgVideo");
+        if (vEl && vEl.style.display !== "none" && currentVideoSrc) {
+          if (vEl.dataset.firstFrameReady !== "1") {
+            await new Promise((resolve) => {
+              if (vEl.readyState >= 2) {
+                vEl.dataset.firstFrameReady = "1";
+                return resolve();
+              }
+              const done = () => {
+                vEl.dataset.firstFrameReady = "1";
+                resolve();
+              };
+              vEl.addEventListener("loadeddata", done, { once: true });
+              setTimeout(done, 1500);
+            });
+          }
+          const localSec = row ? Math.max(0, (ms - row.startMs) / 1000) : 0;
+          const dur = Number.isFinite(vEl.duration) && vEl.duration > 0.2 ? vEl.duration : 4.0;
+          const targetT = localSec % dur;
+          if (Math.abs((vEl.currentTime || 0) - targetT) > 0.025) {
+            await new Promise((resolve) => {
+              const done = () => resolve();
+              vEl.addEventListener("seeked", done, { once: true });
+              try { vEl.currentTime = targetT; } catch (_) { resolve(); }
+              setTimeout(done, 250);
+            });
+          }
+        }
+      }
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return true;
+    };
+
+    // 浏览器预览模式支持实时播放 + 配音
+    window.__playPreview = function() {
+      if (!EPISODE || !TIMELINE.length) return;
+      if (playTimer) cancelAnimationFrame(playTimer);
+      playStartTs = performance.now();
+      activeAudioBeatIdx = -1;
+      const tick = (now) => {
+        const elapsed = now - playStartTs;
+        if (elapsed >= TOTAL_MS) {
+          renderAtMs(TOTAL_MS - 1);
+          return;
+        }
+        renderAtMs(elapsed);
+        const row = findBeatAtMs(elapsed);
+        if (row && row.idx !== activeAudioBeatIdx) {
+          activeAudioBeatIdx = row.idx;
+          if (activeAudio) { try { activeAudio.pause(); } catch (_) {} }
+          if (row.beat.audio_url) {
+            activeAudio = new Audio(row.beat.audio_url);
+            activeAudio.play().catch(() => {});
+          }
+        }
+        playTimer = requestAnimationFrame(tick);
+      };
+      playTimer = requestAnimationFrame(tick);
+    };
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === "loadComedyEpisode" && msg.episode) {
+        window.__loadComedyEpisode(msg.episode, msg.mediaMap);
+        if (msg.autoPlay) window.__playPreview();
+      } else if (msg.type === "playPreview") {
+        window.__playPreview();
+      } else if (msg.type === "seekMs" && typeof msg.ms === "number") {
+        renderAtMs(msg.ms);
+      }
+    });
+  </script>
+</body>
+</html>

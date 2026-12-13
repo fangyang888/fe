@@ -72,6 +72,7 @@ from .lesson_tutor import (
 )
 from .llm import (
     BaseK12LLM,
+    FallbackK12LLM,
     LLMResponse,
     MockCallRecord,
     MockK12LLM,
@@ -161,7 +162,10 @@ from .vocab_trainer import (
 
 _TTS_EXPORTS = {
     "DEFAULT_AUDIO_CACHE_DIR",
+    "DEFAULT_TTS_MODEL",
     "DEFAULT_COSYVOICE_MODEL",
+    "DEFAULT_GEMINI_TTS_MODEL",
+    "GEMINI_TTS_VOICE_PRESETS",
     "VOICE_PRESETS",
     "AudioAsset",
     "DialogueTurn",
@@ -171,14 +175,21 @@ _TTS_EXPORTS = {
     "BaseK12TTS",
     "MockK12TTS",
     "MacOSSayFallbackTTS",
+    "GeminiTTSProvider",
     "DashScopeCosyVoiceTTS",
+    "FallbackTTSProvider",
     "RemoteAudioCacheBackend",
     "InMemoryRemoteAudioCache",
     "FeishuDriveAudioCache",
     "K12TTSService",
     "build_default_tts",
+    "is_live_tts_provider",
+    "describe_tts_provider",
     "compute_audio_cache_key",
+    "pcm_to_wav_bytes",
     "resolve_dashscope_api_key",
+    "resolve_gemini_api_key",
+    "resolve_gemini_tts_voice",
 }
 
 
@@ -232,6 +243,7 @@ __all__ = [
     "StructuredCallResult",
     "BaseK12LLM",
     "OpenAIK12LLM",
+    "FallbackK12LLM",
     "MockK12LLM",
     "MockCallRecord",
     "extract_json_payload",
@@ -337,9 +349,12 @@ __all__ = [
     "VocabDictationItem",
     "VocabReviewOutcome",
     "VocabTrainer",
-    # tts (E1)
+    # tts (E1 / 优化 1)
     "DEFAULT_AUDIO_CACHE_DIR",
+    "DEFAULT_TTS_MODEL",
     "DEFAULT_COSYVOICE_MODEL",
+    "DEFAULT_GEMINI_TTS_MODEL",
+    "GEMINI_TTS_VOICE_PRESETS",
     "VOICE_PRESETS",
     "AudioAsset",
     "DialogueTurn",
@@ -349,12 +364,19 @@ __all__ = [
     "BaseK12TTS",
     "MockK12TTS",
     "MacOSSayFallbackTTS",
+    "GeminiTTSProvider",
     "DashScopeCosyVoiceTTS",
+    "FallbackTTSProvider",
     "RemoteAudioCacheBackend",
     "InMemoryRemoteAudioCache",
     "FeishuDriveAudioCache",
     "K12TTSService",
     "build_default_tts",
+    "is_live_tts_provider",
+    "describe_tts_provider",
     "compute_audio_cache_key",
+    "pcm_to_wav_bytes",
     "resolve_dashscope_api_key",
+    "resolve_gemini_api_key",
+    "resolve_gemini_tts_voice",
 ]

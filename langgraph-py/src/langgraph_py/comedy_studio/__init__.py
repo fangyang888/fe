@@ -1,0 +1,142 @@
+"""`langgraph_py.comedy_studio` — 双人一捧一逗脱口秀与社会讽刺短视频工坊。
+
+已拍板 IP 路由规则：
+- 职场赛道（`workplace`）→ 方案 A `workplace_human_duo`（打工人小王 × 画饼经理老张）
+- 其他赛道（消费/AI/社交/育儿/日常）→ 方案 B `pet_talkshow_duo`（毒舌老柴 × 懵圈大橘）
+"""
+
+from .audience_library import (
+    AUDIENCE_REACTION_SPECS,
+    DEFAULT_AUDIENCE_CLIPS_DIR,
+    AudienceReactionLibrary,
+    default_danmaku_for_reaction,
+    infer_audience_reaction,
+)
+from .compliance import ComplianceGuard
+from .exporter import (
+    DEFAULT_COMEDY_PUBLISH_DIR,
+    DEFAULT_COMEDY_VIDEOS_DIR,
+    ComedyExportResult,
+    ComedyVideoExporter,
+    bind_comedy_tts,
+    build_comedy_srt,
+    format_comedy_douyin_post_txt,
+    mix_comedy_audio_track,
+)
+from .host_library import DEFAULT_HOST_CLIPS_DIR, SLOT_DESCRIPTIONS, HostMotionLibrary
+from .lipsync import build_episode_lipsync_map, extract_beat_lipsync
+from .knowledge_base import (
+    CLASSIC_HOTSPOT_SEEDS,
+    COMEDY_ANGLES,
+    DEFAULT_COMEDY_KB_DIR,
+    ComedyAngleFormula,
+    ComedyKnowledgeBase,
+    GoldenScriptRecord,
+    fetch_live_hot_topics,
+)
+from .pipeline import ComedyPipelineRunner, ComedyPipelineState
+from .schemas import (
+    DEFAULT_COMEDY_ASSETS_DIR,
+    DEFAULT_COMEDY_HOSTS_DIR,
+    HOST_DUO_PRESETS,
+    TRACK_LABELS,
+    VOICE_STYLE_PRESETS,
+    AudienceReactionType,
+    BeatKind,
+    ComedyBeat,
+    ComedyDouyinCopy,
+    ComedyEpisode,
+    ComedySfxTag,
+    ComedyTrack,
+    ComedyVoiceStyle,
+    ComplianceReport,
+    DuoPresetId,
+    HostDuoPreset,
+    HostRole,
+    MotionClipSlot,
+    apply_voice_style_to_episode,
+    auto_select_duo_for_track,
+    estimate_comedy_beat_ms,
+    get_host_duo_preset,
+    get_voice_style_preset,
+    infer_comedy_track,
+)
+from .sfx_pack import (
+    DEFAULT_COMEDY_BGM_DIR,
+    DEFAULT_COMEDY_SFX_DIR,
+    ensure_comedy_bgm_wav,
+    ensure_comedy_sfx_wav,
+)
+from .web_app import create_comedy_web_app
+from .writer import (
+    CURATED_TOPIC_IDEAS,
+    DEFAULT_COMEDY_SCRIPTS_DIR,
+    ComedyWriter,
+    build_builtin_pet_satire_episode,
+    build_builtin_workplace_episode,
+    make_episode_id,
+)
+
+__all__ = [
+    "AUDIENCE_REACTION_SPECS",
+    "AudienceReactionLibrary",
+    "AudienceReactionType",
+    "BeatKind",
+    "CLASSIC_HOTSPOT_SEEDS",
+    "COMEDY_ANGLES",
+    "CURATED_TOPIC_IDEAS",
+    "ComedyAngleFormula",
+    "ComedyBeat",
+    "ComedyDouyinCopy",
+    "ComedyEpisode",
+    "ComedyExportResult",
+    "ComedyKnowledgeBase",
+    "ComedyPipelineRunner",
+    "ComedyPipelineState",
+    "ComedySfxTag",
+    "ComedyTrack",
+    "ComedyVideoExporter",
+    "ComedyVoiceStyle",
+    "ComedyWriter",
+    "ComplianceGuard",
+    "ComplianceReport",
+    "DEFAULT_AUDIENCE_CLIPS_DIR",
+    "DEFAULT_COMEDY_ASSETS_DIR",
+    "DEFAULT_COMEDY_BGM_DIR",
+    "DEFAULT_COMEDY_HOSTS_DIR",
+    "DEFAULT_COMEDY_KB_DIR",
+    "DEFAULT_COMEDY_PUBLISH_DIR",
+    "DEFAULT_COMEDY_SCRIPTS_DIR",
+    "DEFAULT_COMEDY_SFX_DIR",
+    "DEFAULT_COMEDY_VIDEOS_DIR",
+    "DEFAULT_HOST_CLIPS_DIR",
+    "DuoPresetId",
+    "GoldenScriptRecord",
+    "HOST_DUO_PRESETS",
+    "HostDuoPreset",
+    "HostMotionLibrary",
+    "HostRole",
+    "MotionClipSlot",
+    "SLOT_DESCRIPTIONS",
+    "TRACK_LABELS",
+    "VOICE_STYLE_PRESETS",
+    "apply_voice_style_to_episode",
+    "auto_select_duo_for_track",
+    "bind_comedy_tts",
+    "build_builtin_pet_satire_episode",
+    "build_builtin_workplace_episode",
+    "build_comedy_srt",
+    "build_episode_lipsync_map",
+    "create_comedy_web_app",
+    "ensure_comedy_bgm_wav",
+    "ensure_comedy_sfx_wav",
+    "estimate_comedy_beat_ms",
+    "extract_beat_lipsync",
+    "fetch_live_hot_topics",
+    "format_comedy_douyin_post_txt",
+    "get_host_duo_preset",
+    "get_voice_style_preset",
+    "infer_comedy_track",
+    "make_episode_id",
+    "mix_comedy_audio_track",
+]

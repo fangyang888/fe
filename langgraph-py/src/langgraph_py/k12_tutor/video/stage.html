@@ -1,0 +1,1857 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K12 卡通动画微课剧场 · Stage Player</title>
+  <style>
+    :root {
+      --bg-app: #0f172a;
+      --bg-panel: #1e293b;
+      --border: rgba(255, 255, 255, 0.12);
+      --text-main: #f8fafc;
+      --text-sub: #94a3b8;
+      --accent: #38bdf8;
+      --accent-warm: #fbbf24;
+      --accent-pink: #f472b6;
+      --accent-teal: #2dd4bf;
+      --accent-green: #4ade80;
+      --accent-red: #f87171;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-app);
+      color: var(--text-main);
+      font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      overflow-x: hidden;
+    }
+
+    body.export-mode {
+      background: #000;
+      overflow: hidden;
+    }
+
+    .app-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 16px 20px;
+      gap: 12px;
+    }
+
+    body.embed-mode .app-shell {
+      padding: 8px;
+      gap: 8px;
+    }
+
+    body.export-mode .app-shell {
+      padding: 0;
+      gap: 0;
+      width: 100vw;
+      height: 100vh;
+      justify-content: center;
+      align-items: center;
+    }
+
+    body.export-mode .top-bar,
+    body.export-mode .control-dock,
+    body.export-mode .scene-strip,
+    body.export-mode .quiz-modal {
+      display: none !important;
+    }
+
+    /* 顶部预设与参数栏 */
+    .top-bar {
+      width: 100%;
+      max-width: 1120px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    body.embed-mode .top-bar {
+      display: none;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 15px;
+      color: #f8fafc;
+    }
+
+    .brand-badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .preset-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-main);
+      padding: 6px 12px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .btn.primary {
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      border-color: transparent;
+      color: #fff;
+    }
+
+    .btn.primary:hover {
+      filter: brightness(1.08);
+    }
+
+    .btn.active {
+      background: rgba(251, 191, 36, 0.22);
+      border-color: rgba(251, 191, 36, 0.65);
+      color: #fde68a;
+    }
+
+    select.ctrl-select {
+      background: #0f172a;
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 12.5px;
+      outline: none;
+    }
+
+    /* 主舞台视口容器 */
+    .stage-wrapper {
+      position: relative;
+      width: 100%;
+      max-width: 1120px;
+      aspect-ratio: 16 / 9;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #143628;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.1);
+      user-select: none;
+    }
+
+    .stage-wrapper.portrait {
+      max-width: 440px;
+      aspect-ratio: 9 / 16;
+    }
+
+    body.export-mode .stage-wrapper {
+      max-width: none;
+      width: 100vw;
+      height: 100vh;
+      aspect-ratio: auto;
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    #stage-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* 舞台顶部浮动信息条 */
+    .stage-hud-top {
+      position: absolute;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+      z-index: 6;
+    }
+
+    .hud-pill {
+      background: rgba(15, 23, 42, 0.68);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #f8fafc;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hud-verified {
+      background: rgba(22, 163, 74, 0.25);
+      border-color: rgba(74, 222, 128, 0.45);
+      color: #bbf7d0;
+    }
+
+    /* 字幕条 */
+    .subtitle-overlay {
+      position: absolute;
+      left: 5%;
+      right: 5%;
+      bottom: 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      pointer-events: none;
+      z-index: 8;
+      text-align: center;
+    }
+
+    .subtitle-box {
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 14px;
+      padding: 8px 18px;
+      max-width: 92%;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    .subtitle-primary {
+      font-size: clamp(14px, 1.85vw, 22px);
+      font-weight: 700;
+      color: #ffffff;
+      line-height: 1.38;
+      text-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+    }
+
+    .subtitle-secondary {
+      font-size: clamp(12px, 1.3vw, 16px);
+      color: #fde68a;
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    .subtitle-overlay.hidden { display: none; }
+
+    /* 角色配音静音提示条 */
+    .dub-banner {
+      position: absolute;
+      top: 56px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: linear-gradient(135deg, #ec4899, #f59e0b);
+      color: #fff;
+      padding: 7px 18px;
+      border-radius: 999px;
+      font-weight: 800;
+      font-size: 14px;
+      box-shadow: 0 8px 24px rgba(236, 72, 153, 0.45);
+      z-index: 9;
+      display: none;
+      align-items: center;
+      gap: 8px;
+    }
+    .dub-banner.show { display: inline-flex; }
+
+    /* 互动停顿测验/配音弹窗（仅交互模式） */
+    .quiz-modal {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.76);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      padding: 18px;
+    }
+
+    .quiz-modal.show { display: flex; }
+
+    .quiz-card {
+      width: 100%;
+      max-width: 520px;
+      background: #1e293b;
+      border: 2px solid rgba(251, 191, 36, 0.55);
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+      color: #f8fafc;
+    }
+
+    .quiz-tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      color: #0f172a;
+      background: #fbbf24;
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+
+    .quiz-prompt {
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.5;
+      margin-bottom: 14px;
+    }
+
+    .quiz-options {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-bottom: 14px;
+    }
+
+    .quiz-opt {
+      text-align: left;
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #f8fafc;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .quiz-opt:hover { background: rgba(56, 189, 248, 0.22); border-color: #38bdf8; }
+    .quiz-opt.correct { background: rgba(34, 197, 94, 0.28); border-color: #4ade80; color: #dcfce7; }
+    .quiz-opt.wrong { background: rgba(239, 68, 68, 0.25); border-color: #f87171; color: #fee2e2; }
+
+    .quiz-feedback {
+      font-size: 14px;
+      line-height: 1.5;
+      padding: 10px 12px;
+      border-radius: 10px;
+      margin-bottom: 12px;
+      display: none;
+    }
+    .quiz-feedback.ok { display: block; background: rgba(34, 197, 94, 0.18); color: #bbf7d0; border: 1px solid rgba(74, 222, 128, 0.4); }
+    .quiz-feedback.err { display: block; background: rgba(239, 68, 68, 0.18); color: #fecaca; border: 1px solid rgba(248, 113, 113, 0.4); }
+
+    .quiz-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* 播放控制坞 */
+    .control-dock {
+      width: 100%;
+      max-width: 1120px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .timeline-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .time-label {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--text-sub);
+      min-width: 88px;
+      text-align: center;
+    }
+
+    input[type="range"].timeline-slider {
+      flex: 1;
+      accent-color: #38bdf8;
+      cursor: pointer;
+      height: 6px;
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .ctrl-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* 分镜胶囊导航条 */
+    .scene-strip {
+      width: 100%;
+      max-width: 1120px;
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .scene-chip {
+      flex: 0 0 auto;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 11px;
+      font-size: 12px;
+      color: var(--text-sub);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .scene-chip:hover {
+      background: rgba(255, 255, 255, 0.11);
+      color: #f8fafc;
+    }
+
+    .scene-chip.active {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: #38bdf8;
+      color: #e0f2fe;
+      font-weight: 700;
+    }
+
+    .status-toast {
+      font-size: 12px;
+      color: #93c5fd;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部预设栏（独立预览页显示，嵌入/导出模式自动隐藏） -->
+    <div class="top-bar">
+      <div class="brand">
+        <span>🎬 K12 卡通动画微课剧场</span>
+        <span class="brand-badge" id="layout-badge">双舞台 SVG 引擎</span>
+      </div>
+      <div class="preset-group">
+        <button class="btn" id="btn-preset-frac" data-preset="math_frac">🥧 数学·分数加法</button>
+        <button class="btn" id="btn-preset-rect" data-preset="math_rect">📐 数学·长方形周长</button>
+        <button class="btn" id="btn-preset-vert" data-preset="math_vert">🔢 数学·竖式加法</button>
+        <button class="btn" id="btn-preset-en" data-preset="en_u1">🎭 英语·PEP Unit 1</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#cbd5e1;margin-left:4px;cursor:pointer;">
+          <input type="checkbox" id="chk-bind-tts" /> 后端语音
+        </label>
+      </div>
+    </div>
+
+    <!-- 主 SVG 动画舞台 -->
+    <div class="stage-wrapper" id="stage-wrapper">
+      <div class="stage-hud-top">
+        <div class="hud-pill" id="hud-title">加载中…</div>
+        <div class="hud-pill hud-verified" id="hud-scene">第 1 / 1 幕</div>
+      </div>
+
+      <div class="dub-banner" id="dub-banner">🎤 轮到你配音啦！大声读出字幕吧！</div>
+
+      <svg id="stage-svg" viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="bg-math-grad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#133a2c" />
+            <stop offset="55%" stop-color="#194d3b" />
+            <stop offset="100%" stop-color="#0f2d22" />
+          </linearGradient>
+          <linearGradient id="bg-sky-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#7dd3fc" />
+            <stop offset="65%" stop-color="#e0f2fe" />
+            <stop offset="100%" stop-color="#fef9c3" />
+          </linearGradient>
+          <linearGradient id="bg-classroom-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#fff7ed" />
+            <stop offset="100%" stop-color="#fde68a" />
+          </linearGradient>
+          <linearGradient id="bg-party-grad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#fdf2f8" />
+            <stop offset="50%" stop-color="#fef3c7" />
+            <stop offset="100%" stop-color="#e0f2fe" />
+          </linearGradient>
+          <linearGradient id="gold-banner-grad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#f59e0b" />
+            <stop offset="50%" stop-color="#fbbf24" />
+            <stop offset="100%" stop-color="#f59e0b" />
+          </linearGradient>
+          <filter id="soft-shadow" x="-15%" y="-15%" width="130%" height="130%">
+            <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.28" />
+          </filter>
+          <filter id="glow-amber" x="-25%" y="-25%" width="150%" height="150%">
+            <feGaussianBlur stdDeviation="5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        <!-- 舞台图层（严格分层：背景 → 教具板书 → 卡通纸偶 → 对话气泡/特效） -->
+        <g id="layer-backdrop"></g>
+        <g id="layer-board"></g>
+        <g id="layer-puppets"></g>
+        <g id="layer-overlay"></g>
+      </svg>
+
+      <!-- 双语字幕层 -->
+      <div class="subtitle-overlay" id="subtitle-overlay">
+        <div class="subtitle-box">
+          <div class="subtitle-primary" id="subtitle-primary">准备播放卡通动画微课…</div>
+          <div class="subtitle-secondary" id="subtitle-secondary"></div>
+        </div>
+      </div>
+
+      <!-- 互动暂停弹窗（quiz / dubbing） -->
+      <div class="quiz-modal" id="quiz-modal">
+        <div class="quiz-card">
+          <div class="quiz-tag" id="quiz-tag">💡 互动停顿小测</div>
+          <div class="quiz-prompt" id="quiz-prompt"></div>
+          <div class="quiz-options" id="quiz-options"></div>
+          <div class="quiz-feedback" id="quiz-feedback"></div>
+          <div class="quiz-actions">
+            <button class="btn" id="quiz-skip-btn">跳过继续 ▶</button>
+            <button class="btn primary" id="quiz-continue-btn" style="display:none;">答对啦，继续播放 ▶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 底部播控条 -->
+    <div class="control-dock">
+      <div class="timeline-row">
+        <button class="btn primary" id="btn-play">▶ 播放</button>
+        <button class="btn" id="btn-replay">↺ 重播</button>
+        <input type="range" id="timeline-slider" class="timeline-slider" min="0" max="1000" value="0" />
+        <span class="time-label" id="time-label">00:00 / 00:00</span>
+      </div>
+      <div class="controls-row">
+        <div class="ctrl-group">
+          <label style="font-size:12px;color:#94a3b8;">语速</label>
+          <select class="ctrl-select" id="sel-rate">
+            <option value="0.75">0.75x 慢速跟读</option>
+            <option value="1" selected>1.0x 标准</option>
+            <option value="1.25">1.25x 轻快</option>
+          </select>
+
+          <label style="font-size:12px;color:#94a3b8;margin-left:6px;">画幅</label>
+          <select class="ctrl-select" id="sel-aspect">
+            <option value="16:9" selected>16:9 横屏微课</option>
+            <option value="9:16">9:16 竖屏短视频</option>
+          </select>
+
+          <label style="font-size:12px;color:#94a3b8;margin-left:6px;">字幕</label>
+          <select class="ctrl-select" id="sel-sub">
+            <option value="both" selected>双语字幕</option>
+            <option value="primary">仅主字幕</option>
+            <option value="off">隐藏字幕</option>
+          </select>
+
+          <label style="font-size:12px;color:#94a3b8;margin-left:6px;" id="lbl-dub-role">配音静音</label>
+          <select class="ctrl-select" id="sel-mute-speaker">
+            <option value="">不静音（全员配音）</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group">
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#cbd5e1;cursor:pointer;">
+            <input type="checkbox" id="chk-webspeech" checked /> 浏览器朗读兜底
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#cbd5e1;cursor:pointer;">
+            <input type="checkbox" id="chk-interactive" checked /> 互动停顿
+          </label>
+          <span class="status-toast" id="status-toast">就绪</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 分镜章节条 -->
+    <div class="scene-strip" id="scene-strip"></div>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    // =========================================================================
+    // 1. 缓动与工具函数（完全确定性，零随机数，供网页播放与 V3 逐帧导出共用）
+    // =========================================================================
+    const params = new URLSearchParams(window.location.search);
+    const IS_EXPORT = params.get("export") === "1";
+    const IS_EMBED = params.get("embed") === "1";
+    if (IS_EXPORT) document.body.classList.add("export-mode");
+    if (IS_EMBED) document.body.classList.add("embed-mode");
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
+    function easeOutBack(t) {
+      t = clamp(t, 0, 1);
+      const c1 = 1.70158, c3 = c1 + 1;
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+    }
+    function actionProgress(f, action) {
+      const s = Number(action.start_f || 0);
+      const e = Number(action.end_f != null ? action.end_f : 1);
+      if (e <= s) return f >= s ? 1 : 0;
+      return clamp((f - s) / (e - s), 0, 1);
+    }
+    function esc(str) {
+      return String(str == null ? "" : str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+    function fmtTime(ms) {
+      const s = Math.max(0, Math.floor(ms / 1000));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
+
+    // 文本按字符宽度换行，避免 SVG 文字溢出
+    function wrapText(text, maxChars) {
+      const s = String(text || "").trim();
+      if (!s) return [];
+      const lines = [];
+      let cur = "";
+      let weight = 0;
+      for (const ch of s) {
+        const w = /[\u4e00-\u9fff]/.test(ch) ? 1.0 : 0.56;
+        if (weight + w > maxChars && cur) {
+          lines.push(cur);
+          cur = ch;
+          weight = w;
+        } else {
+          cur += ch;
+          weight += w;
+        }
+      }
+      if (cur) lines.push(cur);
+      return lines;
+    }
+
+    // =========================================================================
+    // 2. 分层 SVG 纸偶角色引擎（Papermorph 思路：5 套矢量角色 + 眨眼 + 5 情绪 + 4 档嘴型）
+    // =========================================================================
+    const PUPPET_PALETTES = {
+      owl_teacher: { kind: "owl", primary: "#b45309", belly: "#fef3c7", accent: "#f59e0b", outfit: "#1e3a8a", badge: "博士" },
+      bear_teacher: { kind: "bear", primary: "#92400e", belly: "#fde68a", accent: "#ef4444", outfit: "#047857", badge: "暖心熊" },
+      sarah: { kind: "human", skin: "#fde2c8", hair: "#ea580c", outfit: "#fb7185", hairStyle: "pigtails", cheek: "#fda4af" },
+      mike: { kind: "human", skin: "#fbd7b8", hair: "#1e293b", outfit: "#3b82f6", hairStyle: "spiky", cheek: "#fca5a5" },
+      miss_white: { kind: "human", skin: "#fef0e1", hair: "#7c2d12", outfit: "#14b8a6", hairStyle: "wavy", cheek: "#fbcfe8" },
+    };
+
+    function mouthLevelFromEnvelope(env, localP, isSpeaking) {
+      if (!isSpeaking) return 0;
+      if (!Array.isArray(env) || env.length === 0) {
+        // 无包络时的确定性自然口型波动
+        const wave = Math.abs(Math.sin(localP * Math.PI * 16));
+        return wave > 0.72 ? 3 : wave > 0.42 ? 2 : wave > 0.15 ? 1 : 0;
+      }
+      const idx = clamp(Math.floor(localP * env.length), 0, env.length - 1);
+      const val = Number(env[idx] || 0);
+      if (val >= 0.65) return 3; // wide
+      if (val >= 0.36) return 2; // medium
+      if (val >= 0.14) return 1; // small
+      return 0;                  // closed
+    }
+
+    function renderEyesAndBrows(mood, blinkClosed, yEye, isOwl) {
+      const browY = yEye - (isOwl ? 22 : 18);
+      let brows = "";
+      if (mood === "surprised") {
+        brows = `
+          <path d="M -30 ${browY - 6} Q -18 ${browY - 14} -7 ${browY - 5}" fill="none" stroke="#1e293b" stroke-width="3.6" stroke-linecap="round"/>
+          <path d="M 7 ${browY - 5} Q 18 ${browY - 14} 30 ${browY - 6}" fill="none" stroke="#1e293b" stroke-width="3.6" stroke-linecap="round"/>
+          <path d="M 46 ${yEye - 22} C 52 ${yEye - 12}, 52 ${yEye - 4}, 46 ${yEye - 4} C 40 ${yEye - 4}, 40 ${yEye - 12}, 46 ${yEye - 22} Z" fill="#38bdf8" opacity="0.9"/>
+        `;
+      } else if (mood === "thinking") {
+        brows = `
+          <path d="M -30 ${browY} Q -18 ${browY - 6} -7 ${browY - 2}" fill="none" stroke="#1e293b" stroke-width="3.4" stroke-linecap="round"/>
+          <path d="M 7 ${browY - 7} Q 18 ${browY - 11} 30 ${browY - 3}" fill="none" stroke="#1e293b" stroke-width="3.4" stroke-linecap="round"/>
+        `;
+      } else if (mood === "happy" || mood === "cheer") {
+        brows = `
+          <path d="M -30 ${browY - 3} Q -18 ${browY - 10} -7 ${browY - 3}" fill="none" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M 7 ${browY - 3} Q 18 ${browY - 10} 30 ${browY - 3}" fill="none" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+        `;
+      } else {
+        brows = `
+          <path d="M -29 ${browY} Q -18 ${browY - 4} -8 ${browY}" fill="none" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M 8 ${browY} Q 18 ${browY - 4} 29 ${browY}" fill="none" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+        `;
+      }
+
+      if (blinkClosed || mood === "cheer") {
+        return `
+          ${brows}
+          <path d="M -28 ${yEye} Q -18 ${yEye - 10} -8 ${yEye}" fill="none" stroke="#1e293b" stroke-width="4" stroke-linecap="round"/>
+          <path d="M 8 ${yEye} Q 18 ${yEye - 10} 28 ${yEye}" fill="none" stroke="#1e293b" stroke-width="4" stroke-linecap="round"/>
+        `;
+      }
+
+      const pupilR = mood === "surprised" ? 5.5 : 7.5;
+      const pupilDx = mood === "thinking" ? 3 : 0;
+      const pupilDy = mood === "thinking" ? -2.5 : 0;
+      const eyeRing = isOwl
+        ? `<circle cx="-18" cy="${yEye}" r="15" fill="#fff" stroke="#78350f" stroke-width="2.5"/>
+           <circle cx="18" cy="${yEye}" r="15" fill="#fff" stroke="#78350f" stroke-width="2.5"/>`
+        : `<ellipse cx="-18" cy="${yEye}" rx="10" ry="11.5" fill="#fff"/>
+           <ellipse cx="18" cy="${yEye}" rx="10" ry="11.5" fill="#fff"/>`;
+
+      return `
+        ${brows}
+        ${eyeRing}
+        <circle cx="${-18 + pupilDx}" cy="${yEye + pupilDy}" r="${pupilR}" fill="#0f172a"/>
+        <circle cx="${18 + pupilDx}" cy="${yEye + pupilDy}" r="${pupilR}" fill="#0f172a"/>
+        <circle cx="${-20 + pupilDx}" cy="${yEye - 3 + pupilDy}" r="2.6" fill="#ffffff"/>
+        <circle cx="${16 + pupilDx}" cy="${yEye - 3 + pupilDy}" r="2.6" fill="#ffffff"/>
+      `;
+    }
+
+    function renderMouth(level, mood, yMouth, isOwl) {
+      if (isOwl) {
+        // 猫头鹰喙部 4 档开合
+        const openPx = [0, 5, 10, 15][level] || 0;
+        return `
+          <polygon points="-10,${yMouth - 6} 10,${yMouth - 6} 0,${yMouth + 5}" fill="#f59e0b" stroke="#b45309" stroke-width="1.5"/>
+          ${openPx > 0 ? `<ellipse cx="0" cy="${yMouth + 4 + openPx * 0.35}" rx="${5 + openPx * 0.25}" ry="${openPx * 0.5}" fill="#991b1b"/>` : ""}
+          <polygon points="-7,${yMouth + 3 + openPx * 0.5} 7,${yMouth + 3 + openPx * 0.5} 0,${yMouth + 11 + openPx * 0.65}" fill="#fbbf24" stroke="#b45309" stroke-width="1.4"/>
+        `;
+      }
+      if (level === 0) {
+        if (mood === "surprised") {
+          return `<circle cx="0" cy="${yMouth + 2}" r="6" fill="#991b1b" stroke="#7f1d1d" stroke-width="1.5"/>`;
+        }
+        return `<path d="M -13 ${yMouth} Q 0 ${yMouth + (mood === "thinking" ? 2 : 10)} 13 ${yMouth}" fill="none" stroke="#7c2d12" stroke-width="3.4" stroke-linecap="round"/>`;
+      }
+      const rx = [8, 10, 14, 17][level];
+      const ry = [3, 5.5, 9.5, 13.5][level];
+      return `
+        <ellipse cx="0" cy="${yMouth + 3}" rx="${rx}" ry="${ry}" fill="#991b1b" stroke="#7c2d12" stroke-width="2"/>
+        <ellipse cx="0" cy="${yMouth + 3 + ry * 0.42}" rx="${rx * 0.65}" ry="${ry * 0.38}" fill="#fb7185"/>
+        ${level >= 2 ? `<rect x="${-rx * 0.58}" y="${yMouth + 3 - ry + 1}" width="${rx * 1.16}" height="4" rx="2" fill="#ffffff"/>` : ""}
+      `;
+    }
+
+    function renderPuppetSVG(cue, opts) {
+      const { x, y, scale, tMs, localP, lipEnv, isMuted } = opts;
+      const cid = cue.character_id || "owl_teacher";
+      const pal = PUPPET_PALETTES[cid] || PUPPET_PALETTES.owl_teacher;
+      const mood = cue.mood || "explain";
+      const gesture = cue.gesture || "idle";
+      const speaking = Boolean(cue.active_speaker) && !isMuted;
+
+      // 确定性呼吸 + 眨眼 + 手臂挥动（完全基于 tMs）
+      const breathY = Math.sin(tMs / 460) * 3.2;
+      const headTilt = speaking ? Math.sin(tMs / 240) * 2.8 : Math.sin(tMs / 900) * 1.1;
+      const blinkCycle = (tMs + (cid.length * 430)) % 3600;
+      const blinkClosed = blinkCycle > 3430;
+      const mouthLvl = mouthLevelFromEnvelope(lipEnv, localP, speaking);
+
+      const waveAngle = gesture === "wave" ? -28 + Math.sin(tMs / 130) * 18
+        : gesture === "point_board" ? -42 + Math.sin(tMs / 220) * 6
+        : gesture === "clap" ? -18 + Math.sin(tMs / 95) * 16
+        : Math.sin(tMs / 650) * 4;
+      const leftArmAngle = gesture === "clap" ? 18 - Math.sin(tMs / 95) * 16 : -Math.sin(tMs / 650) * 4;
+
+      const focusScale = scale * (cue.active_speaker ? 1.05 : 0.93);
+      const opacity = cue.active_speaker ? 1.0 : 0.86;
+      const spotlight = cue.active_speaker
+        ? `<ellipse cx="0" cy="112" rx="74" ry="18" fill="rgba(251,191,36,0.28)"/>`
+        : `<ellipse cx="0" cy="112" rx="64" ry="14" fill="rgba(0,0,0,0.22)"/>`;
+
+      let bodyHtml = "";
+      if (pal.kind === "owl") {
+        bodyHtml = `
+          <!-- 身体与翅膀 -->
+          <g transform="translate(0, ${breathY.toFixed(2)})">
+            <ellipse cx="0" cy="48" rx="56" ry="62" fill="${pal.primary}" stroke="#78350f" stroke-width="3"/>
+            <ellipse cx="0" cy="58" rx="38" ry="44" fill="${pal.belly}"/>
+            <!-- 领结 -->
+            <polygon points="-16,12 0,20 -16,28" fill="#ef4444"/>
+            <polygon points="16,12 0,20 16,28" fill="#ef4444"/>
+            <circle cx="0" cy="20" r="5" fill="#fbbf24"/>
+            <!-- 左翼 -->
+            <g transform="translate(-52, 26) rotate(${leftArmAngle.toFixed(1)})">
+              <ellipse cx="-10" cy="24" rx="18" ry="38" fill="${pal.primary}" stroke="#78350f" stroke-width="2.5"/>
+            </g>
+            <!-- 右翼（指黑板/挥手） -->
+            <g transform="translate(52, 26) rotate(${waveAngle.toFixed(1)})">
+              <ellipse cx="10" cy="24" rx="18" ry="38" fill="${pal.primary}" stroke="#78350f" stroke-width="2.5"/>
+              ${gesture === "point_board" ? `<line x1="18" y1="8" x2="66" y2="-28" stroke="#fde68a" stroke-width="5" stroke-linecap="round"/><circle cx="68" cy="-30" r="6" fill="#f87171"/>` : ""}
+            </g>
+            <!-- 头部 -->
+            <g transform="translate(0, -34) rotate(${headTilt.toFixed(2)})">
+              <polygon points="-44,-34 -32,-62 -14,-42" fill="${pal.primary}" stroke="#78350f" stroke-width="2.5"/>
+              <polygon points="44,-34 32,-62 14,-42" fill="${pal.primary}" stroke="#78350f" stroke-width="2.5"/>
+              <circle cx="0" cy="-6" r="52" fill="${pal.primary}" stroke="#78350f" stroke-width="3"/>
+              <ellipse cx="0" cy="2" rx="40" ry="33" fill="${pal.belly}"/>
+              <!-- 博士帽 -->
+              <polygon points="0,-78 52,-58 0,-42 -52,-58" fill="#1e293b" stroke="#0f172a" stroke-width="2"/>
+              <rect x="-26" y="-56" width="52" height="12" rx="4" fill="#1e293b"/>
+              <line x1="42" y1="-55" x2="48" y2="-26" stroke="#fbbf24" stroke-width="3"/>
+              <circle cx="48" cy="-23" r="5" fill="#fbbf24"/>
+              ${renderEyesAndBrows(mood, blinkClosed, -10, true)}
+              <!-- 圆眼镜 -->
+              <circle cx="-18" cy="-10" r="17" fill="none" stroke="#0f172a" stroke-width="2.8"/>
+              <circle cx="18" cy="-10" r="17" fill="none" stroke="#0f172a" stroke-width="2.8"/>
+              <line x1="-1" y1="-10" x2="1" y2="-10" stroke="#0f172a" stroke-width="3"/>
+              ${renderMouth(mouthLvl, mood, 12, true)}
+            </g>
+          </g>
+        `;
+      } else if (pal.kind === "bear") {
+        bodyHtml = `
+          <g transform="translate(0, ${breathY.toFixed(2)})">
+            <ellipse cx="0" cy="52" rx="54" ry="58" fill="${pal.outfit}" stroke="#064e3b" stroke-width="3"/>
+            <ellipse cx="0" cy="58" rx="30" ry="38" fill="${pal.belly}" opacity="0.28"/>
+            <polygon points="-14,14 0,21 -14,28" fill="#ef4444"/>
+            <polygon points="14,14 0,21 14,28" fill="#ef4444"/>
+            <g transform="translate(-50, 28) rotate(${leftArmAngle.toFixed(1)})">
+              <ellipse cx="-8" cy="24" rx="16" ry="34" fill="${pal.primary}" stroke="#451a03" stroke-width="2.5"/>
+            </g>
+            <g transform="translate(50, 28) rotate(${waveAngle.toFixed(1)})">
+              <ellipse cx="8" cy="24" rx="16" ry="34" fill="${pal.primary}" stroke="#451a03" stroke-width="2.5"/>
+            </g>
+            <g transform="translate(0, -32) rotate(${headTilt.toFixed(2)})">
+              <circle cx="-38" cy="-42" r="18" fill="${pal.primary}" stroke="#451a03" stroke-width="2.5"/>
+              <circle cx="-38" cy="-42" r="9" fill="${pal.belly}"/>
+              <circle cx="38" cy="-42" r="18" fill="${pal.primary}" stroke="#451a03" stroke-width="2.5"/>
+              <circle cx="38" cy="-42" r="9" fill="${pal.belly}"/>
+              <circle cx="0" cy="-6" r="50" fill="${pal.primary}" stroke="#451a03" stroke-width="3"/>
+              <ellipse cx="0" cy="14" rx="26" ry="20" fill="${pal.belly}"/>
+              <ellipse cx="0" cy="4" rx="8" ry="6" fill="#1e293b"/>
+              ${renderEyesAndBrows(mood, blinkClosed, -12, false)}
+              ${renderMouth(mouthLvl, mood, 16, false)}
+            </g>
+          </g>
+        `;
+      } else {
+        // 人物纸偶：Sarah / Mike / Miss White
+        let hairBack = "";
+        let hairFront = "";
+        if (pal.hairStyle === "pigtails") {
+          hairBack = `
+            <circle cx="-54" cy="-12" r="22" fill="${pal.hair}" stroke="#9a3412" stroke-width="2"/>
+            <circle cx="54" cy="-12" r="22" fill="${pal.hair}" stroke="#9a3412" stroke-width="2"/>
+            <circle cx="-44" cy="-24" r="7" fill="#fbbf24"/>
+            <circle cx="44" cy="-24" r="7" fill="#fbbf24"/>
+          `;
+          hairFront = `<path d="M -46 -18 C -44 -58, 44 -58, 46 -18 C 30 -32, 12 -24, 0 -30 C -12 -24, -30 -32, -46 -18 Z" fill="${pal.hair}"/>`;
+        } else if (pal.hairStyle === "spiky") {
+          hairFront = `<path d="M -46 -14 C -48 -52, -24 -64, -8 -54 L 2 -68 L 16 -54 L 34 -62 L 46 -22 C 30 -34, -24 -34, -46 -14 Z" fill="${pal.hair}"/>`;
+        } else {
+          hairBack = `<ellipse cx="0" cy="-2" rx="58" ry="58" fill="${pal.hair}"/>`;
+          hairFront = `<path d="M -48 -14 C -44 -56, 44 -56, 48 -14 C 28 -30, 8 -28, -4 -36 C -18 -24, -34 -26, -48 -14 Z" fill="${pal.hair}"/>`;
+        }
+
+        bodyHtml = `
+          <g transform="translate(0, ${breathY.toFixed(2)})">
+            <!-- 身体服装 -->
+            <path d="M -42 20 C -46 58, -50 96, -44 108 L 44 108 C 50 96, 46 58, 42 20 Q 0 6 -42 20 Z" fill="${pal.outfit}" stroke="#0f172a" stroke-width="2.5"/>
+            <!-- 领口 -->
+            <path d="M -16 14 L 0 30 L 16 14 Z" fill="#ffffff"/>
+            <!-- 左手 -->
+            <g transform="translate(-44, 28) rotate(${leftArmAngle.toFixed(1)})">
+              <rect x="-12" y="0" width="22" height="52" rx="11" fill="${pal.outfit}" stroke="#0f172a" stroke-width="2"/>
+              <circle cx="-1" cy="54" r="10" fill="${pal.skin}" stroke="#0f172a" stroke-width="1.8"/>
+            </g>
+            <!-- 右手 -->
+            <g transform="translate(44, 28) rotate(${waveAngle.toFixed(1)})">
+              <rect x="-10" y="0" width="22" height="52" rx="11" fill="${pal.outfit}" stroke="#0f172a" stroke-width="2"/>
+              <circle cx="1" cy="54" r="10" fill="${pal.skin}" stroke="#0f172a" stroke-width="1.8"/>
+            </g>
+            <!-- 头部 -->
+            <g transform="translate(0, -34) rotate(${headTilt.toFixed(2)})">
+              ${hairBack}
+              <circle cx="0" cy="-4" r="46" fill="${pal.skin}" stroke="#9a6b4c" stroke-width="2.2"/>
+              <!-- 腮红 -->
+              <ellipse cx="-26" cy="8" rx="9" ry="5" fill="${pal.cheek}" opacity="0.65"/>
+              <ellipse cx="26" cy="8" rx="9" ry="5" fill="${pal.cheek}" opacity="0.65"/>
+              ${hairFront}
+              ${renderEyesAndBrows(mood, blinkClosed, -6, false)}
+              ${renderMouth(mouthLvl, mood, 16, false)}
+            </g>
+          </g>
+        `;
+      }
+
+      const nameTag = `
+        <g transform="translate(0, 126)">
+          <rect x="-58" y="-15" width="116" height="28" rx="14" fill="rgba(15,23,42,0.82)" stroke="${cue.active_speaker ? "#fbbf24" : "rgba(255,255,255,0.22)"}" stroke-width="2"/>
+          <text x="0" y="4" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">${esc(cue.display_name || cid)}</text>
+        </g>
+      `;
+
+      const cheerStars = mood === "cheer"
+        ? `<g fill="#fbbf24" opacity="${(0.65 + 0.35 * Math.sin(tMs / 150)).toFixed(2)}">
+             <text x="-74" y="-76" font-size="24">✨</text>
+             <text x="52" y="-84" font-size="22">⭐</text>
+           </g>`
+        : "";
+
+      return `
+        <g transform="translate(${x}, ${y}) scale(${focusScale.toFixed(3)})" opacity="${opacity}" filter="url(#soft-shadow)">
+          ${spotlight}
+          ${bodyHtml}
+          ${cheerStars}
+          ${nameTag}
+        </g>
+      `;
+    }
+
+    // =========================================================================
+    // 3. 舞台背景渲染（数学黑板 vs 英语教室/动物园/派对/公园）
+    // =========================================================================
+    function renderBackdrop(layout, backdrop, W, H, isPortrait) {
+      if (layout === "math_board") {
+        // 温暖木框黑板 + 轻微粉笔网格
+        const bx = isPortrait ? 32 : 250;
+        const by = isPortrait ? 78 : 68;
+        const bw = isPortrait ? W - 64 : W - 286;
+        const bh = isPortrait ? H * 0.54 : H - 186;
+        let grid = "";
+        for (let gx = bx + 48; gx < bx + bw; gx += 48) {
+          grid += `<line x1="${gx}" y1="${by}" x2="${gx}" y2="${by + bh}" stroke="rgba(255,255,255,0.035)" stroke-width="1"/>`;
+        }
+        for (let gy = by + 48; gy < by + bh; gy += 48) {
+          grid += `<line x1="${bx}" y1="${gy}" x2="${bx + bw}" y2="${gy}" stroke="rgba(255,255,255,0.035)" stroke-width="1"/>`;
+        }
+        return `
+          <rect x="0" y="0" width="${W}" height="${H}" fill="#1e293b"/>
+          <rect x="0" y="${H - 110}" width="${W}" height="110" fill="#334155"/>
+          <rect x="${bx - 12}" y="${by - 12}" width="${bw + 24}" height="${bh + 24}" rx="22" fill="#92400e" filter="url(#soft-shadow)"/>
+          <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="14" fill="url(#bg-math-grad)" stroke="#b45309" stroke-width="3"/>
+          ${grid}
+          <!-- 粉笔槽与彩色粉笔 -->
+          <rect x="${bx + 40}" y="${by + bh + 2}" width="180" height="10" rx="5" fill="#78350f"/>
+          <rect x="${bx + 56}" y="${by + bh - 4}" width="38" height="7" rx="3" fill="#ffffff"/>
+          <rect x="${bx + 104}" y="${by + bh - 4}" width="34" height="7" rx="3" fill="#fde047"/>
+          <rect x="${bx + 148}" y="${by + bh - 4}" width="30" height="7" rx="3" fill="#f472b6"/>
+        `;
+      }
+
+      // 英语情景剧场背景
+      if (backdrop === "zoo_park" || backdrop === "park_sunny") {
+        return `
+          <rect x="0" y="0" width="${W}" height="${H}" fill="url(#bg-sky-grad)"/>
+          <circle cx="${W - 130}" cy="110" r="56" fill="#fde047" opacity="0.9"/>
+          <!-- 白云 -->
+          <g fill="#ffffff" opacity="0.88">
+            <ellipse cx="180" cy="110" rx="64" ry="26"/><ellipse cx="220" cy="96" rx="44" ry="24"/>
+            <ellipse cx="${W * 0.56}" cy="92" rx="58" ry="22"/><ellipse cx="${W * 0.6}" cy="80" rx="38" ry="20"/>
+          </g>
+          <!-- 远山与草地 -->
+          <ellipse cx="${W * 0.28}" cy="${H * 0.85}" rx="${W * 0.45}" ry="${H * 0.28}" fill="#86efac"/>
+          <ellipse cx="${W * 0.78}" cy="${H * 0.88}" rx="${W * 0.45}" ry="${H * 0.25}" fill="#4ade80"/>
+          <rect x="0" y="${H * 0.78}" width="${W}" height="${H * 0.24}" fill="#22c55e"/>
+          <!-- 木栅栏 -->
+          ${Array.from({ length: 12 }).map((_, i) => `<rect x="${i * (W / 11)}" y="${H * 0.70}" width="14" height="62" rx="4" fill="#d97706" opacity="0.72"/>`).join("")}
+          <rect x="0" y="${H * 0.73}" width="${W}" height="10" fill="#b45309" opacity="0.68"/>
+        `;
+      }
+
+      if (backdrop === "bakery_party") {
+        return `
+          <rect x="0" y="0" width="${W}" height="${H}" fill="url(#bg-party-grad)"/>
+          <!-- 彩旗 -->
+          <path d="M 0 65 Q ${W * 0.5} 125 ${W} 65" fill="none" stroke="#f59e0b" stroke-width="4"/>
+          ${Array.from({ length: 10 }).map((_, i) => {
+            const px = (i + 0.5) * (W / 10);
+            const colors = ["#fb7185", "#fbbf24", "#38bdf8", "#4ade80", "#a78bfa"];
+            return `<polygon points="${px - 22},74 ${px + 22},74 ${px},112" fill="${colors[i % colors.length]}"/>`;
+          }).join("")}
+          <rect x="0" y="${H * 0.76}" width="${W}" height="${H * 0.26}" fill="#fed7aa"/>
+          <line x1="0" y1="${H * 0.76}" x2="${W}" y2="${H * 0.76}" stroke="#fb923c" stroke-width="5"/>
+        `;
+      }
+
+      // 默认 classroom_warm
+      return `
+        <rect x="0" y="0" width="${W}" height="${H}" fill="url(#bg-classroom-grad)"/>
+        <!-- 阳光窗户 -->
+        <rect x="70" y="88" width="180" height="190" rx="12" fill="#bae6fd" stroke="#d97706" stroke-width="8"/>
+        <line x1="160" y1="88" x2="160" y2="278" stroke="#d97706" stroke-width="6"/>
+        <line x1="70" y1="183" x2="250" y2="183" stroke="#d97706" stroke-width="6"/>
+        <!-- 教室黑板背景装饰 -->
+        <rect x="${W * 0.26}" y="82" width="${W * 0.48}" height="${H * 0.34}" rx="14" fill="#166534" stroke="#b45309" stroke-width="8" opacity="0.22"/>
+        <!-- 地板 -->
+        <rect x="0" y="${H * 0.76}" width="${W}" height="${H * 0.25}" fill="#f59e0b" opacity="0.28"/>
+        <line x1="0" y1="${H * 0.76}" x2="${W}" y2="${H * 0.76}" stroke="#d97706" stroke-width="4" opacity="0.5"/>
+      `;
+    }
+
+    // =========================================================================
+    // 4. 动态黑板 & 英语词卡/气泡渲染器（严格按 BoardAction [start_f, end_f] 驱动）
+    // =========================================================================
+    function renderBoardActions(scene, localP, layout, W, H, isPortrait) {
+      const actions = Array.isArray(scene.board_actions) ? scene.board_actions : [];
+      // 数学黑板绘制安全区域
+      const box = layout === "math_board"
+        ? (isPortrait
+            ? { x: 54, y: 98, w: W - 108, h: H * 0.50 }
+            : { x: 282, y: 94, w: W - 346, h: H - 238 })
+        : (isPortrait
+            ? { x: 42, y: 92, w: W - 84, h: H * 0.44 }
+            : { x: 180, y: 88, w: W - 360, h: H * 0.42 });
+
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      let boardSvg = "";
+      let overlaySvg = "";
+
+      for (const act of actions) {
+        const p = actionProgress(localP, act);
+        if (localP < Number(act.start_f || 0) - 0.001) continue;
+        const ep = easeOutCubic(p);
+        const bp = easeOutBack(p);
+        const prm = act.params || {};
+
+        if (act.action_type === "title_card") {
+          const hasFollowup = actions.some((a) => a.action_type !== "title_card" && a.action_type !== "scene_backdrop" && Number(a.start_f || 0) > Number(act.start_f || 0));
+          const cardY = hasFollowup && localP > Number(act.end_f || 1) ? box.y + 42 : cy - 10;
+          const cardScale = hasFollowup && localP > Number(act.end_f || 1) ? 0.68 : (0.85 + 0.15 * bp);
+          const isDark = layout === "math_board";
+          boardSvg += `
+            <g transform="translate(${cx}, ${cardY}) scale(${cardScale.toFixed(3)})" opacity="${ep.toFixed(2)}">
+              <rect x="-330" y="-86" width="660" height="172" rx="24" fill="${isDark ? "rgba(15,23,42,0.62)" : "rgba(255,255,255,0.92)"}" stroke="#fbbf24" stroke-width="3" filter="url(#soft-shadow)"/>
+              <rect x="-110" y="-102" width="220" height="32" rx="16" fill="#fbbf24"/>
+              <text x="0" y="-81" text-anchor="middle" fill="#0f172a" font-size="15" font-weight="800">${esc(prm.badge || "卡通动画微课")}</text>
+              <text x="0" y="-8" text-anchor="middle" fill="${isDark ? "#ffffff" : "#0f172a"}" font-size="${isPortrait ? 28 : 34}" font-weight="800">${esc(prm.title || scene.title)}</text>
+              <text x="0" y="42" text-anchor="middle" fill="${isDark ? "#fde68a" : "#475569"}" font-size="${isPortrait ? 18 : 22}" font-weight="600">${esc(prm.subtitle || "")}</text>
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "fraction_pie_cut") {
+          const den = Math.max(2, Number(prm.denominator || 8));
+          const partA = Number(prm.part_a || 0);
+          const partB = Number(prm.part_b || 0);
+          const r = Math.min(box.w, box.h) * 0.30;
+          const pieCx = cx - (partA || partB ? box.w * 0.12 : 0);
+          const pieCy = cy + 28;
+          let slices = "";
+          const shownSlices = Math.ceil(ep * den);
+          for (let i = 0; i < den; i++) {
+            const a0 = -Math.PI / 2 + (i * 2 * Math.PI) / den;
+            const a1 = -Math.PI / 2 + ((i + 1) * 2 * Math.PI) / den;
+            const x0 = pieCx + r * Math.cos(a0), y0 = pieCy + r * Math.sin(a0);
+            const x1 = pieCx + r * Math.cos(a1), y1 = pieCy + r * Math.sin(a1);
+            let fill = "#fde68a";
+            let pop = 0;
+            if (i < partA && p >= (i + 0.3) / Math.max(1, partA + partB)) {
+              fill = "#f472b6";
+              pop = 8 * easeOutCubic(clamp((p - i * 0.12) * 2.5, 0, 1));
+            } else if (i >= partA && i < partA + partB && p >= (i + 0.3) / Math.max(1, partA + partB)) {
+              fill = "#2dd4bf";
+              pop = 8 * easeOutCubic(clamp((p - i * 0.12) * 2.5, 0, 1));
+            }
+            const mid = (a0 + a1) / 2;
+            const dx = Math.cos(mid) * pop, dy = Math.sin(mid) * pop;
+            slices += `<path d="M ${pieCx + dx} ${pieCy + dy} L ${x0 + dx} ${y0 + dy} A ${r} ${r} 0 0 1 ${x1 + dx} ${y1 + dy} Z" fill="${fill}" stroke="#78350f" stroke-width="2.6" opacity="${i < shownSlices ? 1 : 0.2}"/>`;
+          }
+          let legend = "";
+          if (prm.label_a || prm.label_b) {
+            const lx = pieCx + r + 36;
+            legend = `
+              <g opacity="${ep.toFixed(2)}">
+                <rect x="${lx}" y="${pieCy - 56}" width="196" height="44" rx="12" fill="rgba(244,114,182,0.22)" stroke="#f472b6" stroke-width="2"/>
+                <circle cx="${lx + 24}" cy="${pieCy - 34}" r="10" fill="#f472b6"/>
+                <text x="${lx + 44}" y="${pieCy - 27}" fill="#fff" font-size="20" font-weight="700">${esc(prm.label_a || `部分A ${partA}/${den}`)}</text>
+                <rect x="${lx}" y="${pieCy + 8}" width="196" height="44" rx="12" fill="rgba(45,212,191,0.22)" stroke="#2dd4bf" stroke-width="2"/>
+                <circle cx="${lx + 24}" cy="${pieCy + 30}" r="10" fill="#2dd4bf"/>
+                <text x="${lx + 44}" y="${pieCy + 37}" fill="#fff" font-size="20" font-weight="700">${esc(prm.label_b || `部分B ${partB}/${den}`)}</text>
+              </g>
+            `;
+          } else if (prm.label) {
+            legend = `<text x="${pieCx}" y="${pieCy + r + 36}" text-anchor="middle" fill="#fde68a" font-size="22" font-weight="700">${esc(prm.label)}</text>`;
+          }
+          boardSvg += `<g filter="url(#soft-shadow)">${slices}${legend}</g>`;
+        }
+
+        else if (act.action_type === "fraction_bar_merge") {
+          const den = Math.max(2, Number(prm.denominator || 8));
+          const partA = Number(prm.part_a || 1);
+          const partB = Number(prm.part_b || 3);
+          const barW = Math.min(box.w - 80, 620);
+          const barH = 54;
+          const bx0 = cx - barW / 2;
+          const by0 = box.y + 46;
+          const cellW = barW / den;
+          const slide = easeOutCubic(clamp(p * 1.4, 0, 1));
+          let cells = "";
+          for (let i = 0; i < den; i++) {
+            cells += `<rect x="${bx0 + i * cellW}" y="${by0}" width="${cellW}" height="${barH}" fill="rgba(255,255,255,0.08)" stroke="#cbd5e1" stroke-width="2"/>`;
+          }
+          // 粉色块（partA）+ 蓝绿块（partB 滑入拼接）
+          const bOffset = (1 - slide) * 90;
+          for (let i = 0; i < partA; i++) {
+            cells += `<rect x="${bx0 + i * cellW + 2}" y="${by0 + 2}" width="${cellW - 4}" height="${barH - 4}" rx="5" fill="#f472b6"/>`;
+          }
+          for (let i = 0; i < partB; i++) {
+            cells += `<rect x="${bx0 + (partA + i) * cellW + 2 + bOffset}" y="${by0 + 2}" width="${cellW - 4}" height="${barH - 4}" rx="5" fill="#2dd4bf" opacity="${slide.toFixed(2)}"/>`;
+          }
+          const showSimp = p > 0.65;
+          boardSvg += `
+            <g>
+              <text x="${cx}" y="${by0 - 14}" text-anchor="middle" fill="#fde68a" font-size="20" font-weight="700">分数条拼接：${partA}/${den} + ${partB}/${den} = ${esc(prm.raw_result || `${partA + partB}/${den}`)}</text>
+              ${cells}
+              ${showSimp && prm.simplified_result ? `
+                <rect x="${bx0}" y="${by0 + barH + 18}" width="${barW / 2}" height="34" rx="8" fill="#fbbf24" opacity="${easeOutCubic((p - 0.65) / 0.35).toFixed(2)}"/>
+                <text x="${bx0 + barW / 4}" y="${by0 + barH + 41}" text-anchor="middle" fill="#0f172a" font-size="18" font-weight="800">约分最简 = ${esc(prm.simplified_result)}</text>
+              ` : ""}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "rect_perimeter_trace") {
+          const L = Number(prm.length || 6);
+          const Wd = Number(prm.width || 4);
+          const unit = prm.unit || "厘米";
+          const rw = Math.min(box.w * 0.56, 360);
+          const rh = Math.max(120, rw * (Wd / Math.max(1, L)));
+          const rx = cx - rw / 2;
+          const ry = box.y + 70;
+          const perimPx = 2 * (rw + rh);
+          const drawn = perimPx * ep;
+          // 计算小红点当前位置
+          let dotX = rx, dotY = ry, distVal = 0;
+          const totalNum = 2 * (L + Wd);
+          distVal = Math.round(totalNum * ep);
+          if (drawn <= rw) { dotX = rx + drawn; dotY = ry; }
+          else if (drawn <= rw + rh) { dotX = rx + rw; dotY = ry + (drawn - rw); }
+          else if (drawn <= 2 * rw + rh) { dotX = rx + rw - (drawn - rw - rh); dotY = ry + rh; }
+          else { dotX = rx; dotY = ry + rh - (drawn - 2 * rw - rh); }
+
+          boardSvg += `
+            <g>
+              <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="4" fill="rgba(56,189,248,0.16)" stroke="rgba(255,255,255,0.4)" stroke-width="3" stroke-dasharray="8 6"/>
+              <path d="M ${rx} ${ry} H ${rx + rw} V ${ry + rh} H ${rx} Z" fill="none" stroke="#fbbf24" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="${perimPx}" stroke-dashoffset="${(perimPx - drawn).toFixed(1)}"/>
+              <circle cx="${dotX.toFixed(1)}" cy="${dotY.toFixed(1)}" r="11" fill="#f87171" stroke="#fff" stroke-width="3" filter="url(#glow-amber)"/>
+              <text x="${cx}" y="${ry - 16}" text-anchor="middle" fill="#fde68a" font-size="22" font-weight="700">长 = ${L} ${esc(unit)}</text>
+              <text x="${rx + rw + 18}" y="${ry + rh / 2 + 7}" fill="#7dd3fc" font-size="22" font-weight="700">宽 = ${Wd} ${esc(unit)}</text>
+              <rect x="${cx - 120}" y="${ry + rh + 18}" width="240" height="40" rx="20" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" stroke-width="2"/>
+              <text x="${cx}" y="${ry + rh + 45}" text-anchor="middle" fill="#fff" font-size="20" font-weight="800">已绕行：${distVal} ${esc(unit)}</text>
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "vertical_calc_step") {
+          const aStr = String(prm.a != null ? prm.a : 380);
+          const bStr = String(prm.b != null ? prm.b : 550);
+          const rStr = String(prm.result != null ? prm.result : 930);
+          const cols = Math.max(aStr.length, bStr.length, rStr.length);
+          const cell = 64;
+          const startX = cx - (cols * cell) / 2;
+          const topY = box.y + 84;
+          const aPad = aStr.padStart(cols, " ");
+          const bPad = bStr.padStart(cols, " ");
+          const rPad = rStr.padStart(cols, " ");
+          let digits = "";
+          for (let i = 0; i < cols; i++) {
+            const dx = startX + i * cell + cell / 2;
+            digits += `<text x="${dx}" y="${topY}" text-anchor="middle" fill="#fff" font-size="44" font-weight="800">${esc(aPad[i])}</text>`;
+            digits += `<text x="${dx}" y="${topY + 66}" text-anchor="middle" fill="#7dd3fc" font-size="44" font-weight="800">${esc(bPad[i])}</text>`;
+            // 结果从右往左逐位浮现
+            const colOrder = cols - 1 - i;
+            const revealAt = (colOrder + 0.5) / (cols + 0.8);
+            if (p >= revealAt) {
+              digits += `<text x="${dx}" y="${topY + 148}" text-anchor="middle" fill="#4ade80" font-size="46" font-weight="900">${esc(rPad[i])}</text>`;
+            }
+          }
+          const showCarry = Boolean(prm.show_carry) && p >= 0.35;
+          boardSvg += `
+            <g>
+              <rect x="${startX - 70}" y="${topY - 56}" width="${cols * cell + 110}" height="240" rx="20" fill="rgba(15,23,42,0.45)" stroke="rgba(255,255,255,0.2)" stroke-width="2"/>
+              <text x="${startX - 30}" y="${topY + 64}" text-anchor="middle" fill="#fbbf24" font-size="40" font-weight="800">+</text>
+              <line x1="${startX - 46}" y1="${topY + 88}" x2="${startX + cols * cell + 16}" y2="${topY + 88}" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+              ${digits}
+              ${showCarry ? `
+                <circle cx="${startX + cell * 0.5}" cy="${topY + 80}" r="15" fill="#ef4444" stroke="#fff" stroke-width="2"/>
+                <text x="${startX + cell * 0.5}" y="${topY + 86}" text-anchor="middle" fill="#fff" font-size="18" font-weight="800">1</text>
+              ` : ""}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "formula_steps") {
+          const steps = Array.isArray(prm.steps) ? prm.steps : [];
+          const hasAbove = actions.some((a) => a.action_type !== "formula_steps" && Number(a.start_f || 0) <= Number(act.start_f || 0));
+          const startY = hasAbove ? box.y + box.h * 0.58 : box.y + 92;
+          const stepH = 54;
+          steps.forEach((st, idx) => {
+            const thresh = idx / Math.max(1, steps.length);
+            if (p < thresh) return;
+            const sp = easeOutCubic(clamp((p - thresh) * steps.length, 0, 1));
+            const sy = startY + idx * stepH;
+            boardSvg += `
+              <g transform="translate(0, ${((1 - sp) * 18).toFixed(1)})" opacity="${sp.toFixed(2)}">
+                <rect x="${box.x + 26}" y="${sy - 32}" width="${box.w - 52}" height="44" rx="12" fill="rgba(15,23,42,0.52)" stroke="${idx === steps.length - 1 ? "#4ade80" : "rgba(255,255,255,0.22)"}" stroke-width="2"/>
+                <text x="${cx}" y="${sy - 3}" text-anchor="middle" fill="${idx === steps.length - 1 ? "#bbf7d0" : "#ffffff"}" font-size="${isPortrait ? 20 : 24}" font-weight="700">${esc(st)}</text>
+              </g>
+            `;
+          });
+        }
+
+        else if (act.action_type === "mistake_alert") {
+          const shakeX = p < 0.35 ? Math.sin(p * Math.PI * 10) * 6 : 0;
+          const showRight = p >= 0.42;
+          const rightP = easeOutCubic(clamp((p - 0.42) / 0.4, 0, 1));
+          const wCard = Math.min(box.w - 40, 680);
+          const xCard = cx - wCard / 2;
+          const yWrong = box.y + 44;
+          boardSvg += `
+            <g transform="translate(${shakeX.toFixed(1)}, 0)" opacity="${ep.toFixed(2)}">
+              <rect x="${xCard}" y="${yWrong}" width="${wCard}" height="92" rx="18" fill="rgba(239,68,68,0.25)" stroke="#f87171" stroke-width="3"/>
+              <text x="${xCard + 24}" y="${yWrong + 32}" fill="#fecaca" font-size="16" font-weight="800">⚠️ 小迷糊错例警示</text>
+              <text x="${cx}" y="${yWrong + 68}" text-anchor="middle" fill="#ffffff" font-size="${isPortrait ? 20 : 25}" font-weight="800">${esc(prm.wrong || "")}</text>
+            </g>
+          `;
+          if (showRight) {
+            const yRight = yWrong + 114;
+            boardSvg += `
+              <g transform="translate(0, ${((1 - rightP) * 20).toFixed(1)})" opacity="${rightP.toFixed(2)}">
+                <rect x="${xCard}" y="${yRight}" width="${wCard}" height="106" rx="18" fill="rgba(34,197,94,0.24)" stroke="#4ade80" stroke-width="3"/>
+                <text x="${xCard + 24}" y="${yRight + 32}" fill="#bbf7d0" font-size="16" font-weight="800">✅ 正确示范</text>
+                <text x="${cx}" y="${yRight + 66}" text-anchor="middle" fill="#ffffff" font-size="${isPortrait ? 20 : 25}" font-weight="800">${esc(prm.right || "")}</text>
+                <text x="${cx}" y="${yRight + 94}" text-anchor="middle" fill="#fde68a" font-size="16" font-weight="600">${esc(prm.reason || "")}</text>
+              </g>
+            `;
+          }
+        }
+
+        else if (act.action_type === "chant_banner") {
+          const chantLines = wrapText(prm.chant || "", isPortrait ? 16 : 22);
+          const bh = 68 + chantLines.length * 36;
+          const bw = Math.min(box.w - 30, 720);
+          boardSvg += `
+            <g transform="translate(${cx}, ${cy}) scale(${(0.8 + 0.2 * bp).toFixed(3)})" opacity="${ep.toFixed(2)}" filter="url(#soft-shadow)">
+              <rect x="${-bw / 2}" y="${-bh / 2}" width="${bw}" height="${bh}" rx="24" fill="url(#gold-banner-grad)" stroke="#fef3c7" stroke-width="4"/>
+              <text x="0" y="${-bh / 2 + 34}" text-anchor="middle" fill="#78350f" font-size="18" font-weight="900">🌟 黄金记忆口诀 🌟</text>
+              ${chantLines.map((ln, idx) => `<text x="0" y="${-bh / 2 + 76 + idx * 36}" text-anchor="middle" fill="#0f172a" font-size="${isPortrait ? 22 : 26}" font-weight="900">${esc(ln)}</text>`).join("")}
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "word_card_pop") {
+          const cw = Math.min(box.w - 24, 560);
+          const ch = 186;
+          const yCard = box.y + 10;
+          boardSvg += `
+            <g transform="translate(${cx}, ${yCard + ch / 2}) scale(${(0.75 + 0.25 * bp).toFixed(3)})" opacity="${ep.toFixed(2)}" filter="url(#soft-shadow)">
+              <rect x="${-cw / 2}" y="${-ch / 2}" width="${cw}" height="${ch}" rx="24" fill="#ffffff" stroke="#38bdf8" stroke-width="4"/>
+              <text x="0" y="-32" text-anchor="middle" fill="#0f172a" font-size="48" font-weight="900">${esc(prm.word || "")}</text>
+              <text x="0" y="8" text-anchor="middle" fill="#0284c7" font-size="22" font-weight="700">${esc(prm.phonetic || "")}   ·   ${esc(prm.meaning_cn || "")}</text>
+              <text x="0" y="54" text-anchor="middle" fill="#475569" font-size="19" font-weight="600">${esc(prm.example || "")}</text>
+            </g>
+          `;
+        }
+
+        else if (act.action_type === "phonics_split") {
+          const parts = Array.isArray(prm.parts) ? prm.parts : [];
+          const colors = ["#fb7185", "#f59e0b", "#38bdf8", "#4ade80", "#a78bfa"];
+          const tileW = 104, gap = 14;
+          const totalW = parts.length * tileW + Math.max(0, parts.length - 1) * gap;
+          const startX = cx - totalW / 2;
+          const yTile = box.y + 236;
+          parts.forEach((pt, idx) => {
+            const tStart = idx / Math.max(1, parts.length);
+            if (p < tStart) return;
+            const tp = easeOutBack(clamp((p - tStart) * parts.length, 0, 1));
+            const bounceY = -12 * Math.sin(clamp((p - tStart) * parts.length, 0, 1) * Math.PI);
+            const tx = startX + idx * (tileW + gap);
+            boardSvg += `
+              <g transform="translate(${tx + tileW / 2}, ${yTile + bounceY}) scale(${tp.toFixed(3)})" filter="url(#soft-shadow)">
+                <rect x="${-tileW / 2}" y="-32" width="${tileW}" height="64" rx="16" fill="${colors[idx % colors.length]}" stroke="#ffffff" stroke-width="3"/>
+                <text x="0" y="10" text-anchor="middle" fill="#ffffff" font-size="30" font-weight="900">${esc(pt)}</text>
+              </g>
+            `;
+          });
+        }
+
+        else if (act.action_type === "dialogue_bubble") {
+          const side = prm.side === "right" ? "right" : "left";
+          const fullText = String(prm.text || "");
+          const visLen = Math.max(1, Math.ceil(fullText.length * clamp(p * 1.35, 0, 1)));
+          const shownText = fullText.slice(0, visLen);
+          const lines = wrapText(shownText, isPortrait ? 18 : 26);
+          const bw = isPortrait ? W - 110 : 540;
+          const bh = 62 + lines.length * 32;
+          const bx = isPortrait
+            ? (W - bw) / 2
+            : (side === "left" ? 110 : W - bw - 110);
+          const by = isPortrait ? 120 : 120;
+          const tailX = side === "left" ? bx + 110 : bx + bw - 110;
+          overlaySvg += `
+            <g opacity="${ep.toFixed(2)}" filter="url(#soft-shadow)">
+              <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="22" fill="#ffffff" stroke="${side === "left" ? "#fb7185" : "#3b82f6"}" stroke-width="4"/>
+              <polygon points="${tailX - 16},${by + bh - 2} ${tailX + 16},${by + bh - 2} ${tailX},${by + bh + 24}" fill="#ffffff" stroke="${side === "left" ? "#fb7185" : "#3b82f6"}" stroke-width="4"/>
+              <rect x="${tailX - 18}" y="${by + bh - 8}" width="36" height="10" fill="#ffffff"/>
+              <text x="${bx + 24}" y="${by + 30}" fill="${side === "left" ? "#e11d48" : "#2563eb"}" font-size="16" font-weight="800">${esc(prm.speaker || "")}</text>
+              ${lines.map((ln, idx) => `<text x="${bx + 24}" y="${by + 64 + idx * 32}" fill="#0f172a" font-size="${isPortrait ? 22 : 25}" font-weight="800">${esc(ln)}</text>`).join("")}
+            </g>
+          `;
+        }
+      }
+
+      return { boardSvg, overlaySvg };
+    }
+
+    // =========================================================================
+    // 5. 核心舞台播放器状态与确定性渲染入口 window.__seekToMs(ms)
+    // =========================================================================
+    const state = {
+      storyboard: null,
+      timings: [],
+      totalMs: 0,
+      curMs: 0,
+      playing: false,
+      rate: 1.0,
+      aspect: params.get("aspect") || "16:9",
+      subMode: "both",
+      muteSpeaker: "",
+      useWebSpeech: true,
+      enableInteractive: !IS_EXPORT,
+      activeSceneIdx: -1,
+      triggeredCheckpoints: new Set(),
+      rafId: null,
+      lastWallTs: 0,
+      audioEl: new Audio(),
+      audioSceneId: "",
+      spokenSceneId: "",
+    };
+
+    const $wrapper = document.getElementById("stage-wrapper");
+    const $svg = document.getElementById("stage-svg");
+    const $layerBg = document.getElementById("layer-backdrop");
+    const $layerBoard = document.getElementById("layer-board");
+    const $layerPuppets = document.getElementById("layer-puppets");
+    const $layerOverlay = document.getElementById("layer-overlay");
+    const $hudTitle = document.getElementById("hud-title");
+    const $hudScene = document.getElementById("hud-scene");
+    const $subOverlay = document.getElementById("subtitle-overlay");
+    const $subPrimary = document.getElementById("subtitle-primary");
+    const $subSecondary = document.getElementById("subtitle-secondary");
+    const $dubBanner = document.getElementById("dub-banner");
+    const $slider = document.getElementById("timeline-slider");
+    const $timeLabel = document.getElementById("time-label");
+    const $btnPlay = document.getElementById("btn-play");
+    const $sceneStrip = document.getElementById("scene-strip");
+    const $selAspect = document.getElementById("sel-aspect");
+    const $selMute = document.getElementById("sel-mute-speaker");
+    const $statusToast = document.getElementById("status-toast");
+    const $layoutBadge = document.getElementById("layout-badge");
+
+    const $quizModal = document.getElementById("quiz-modal");
+    const $quizTag = document.getElementById("quiz-tag");
+    const $quizPrompt = document.getElementById("quiz-prompt");
+    const $quizOptions = document.getElementById("quiz-options");
+    const $quizFeedback = document.getElementById("quiz-feedback");
+    const $quizContinue = document.getElementById("quiz-continue-btn");
+    const $quizSkip = document.getElementById("quiz-skip-btn");
+
+    function computeTimings(sb) {
+      let cursor = 0;
+      const list = [];
+      const scenes = sb.scenes || [];
+      scenes.forEach((sc, idx) => {
+        const dur = Math.max(300, Number(sc.duration_ms || 2500));
+        const pause = idx < scenes.length - 1 ? Number(sc.pause_after_ms || 450) : Math.min(600, Number(sc.pause_after_ms || 450));
+        list.push({
+          idx,
+          scene_id: sc.scene_id,
+          start_ms: cursor,
+          end_ms: cursor + dur,
+          slot_end_ms: cursor + dur + pause,
+          duration_ms: dur,
+          pause_after_ms: pause,
+        });
+        cursor += dur + pause;
+      });
+      return { timings: list, totalMs: cursor };
+    }
+
+    function applyAspect(aspect) {
+      state.aspect = aspect === "9:16" ? "9:16" : "16:9";
+      $selAspect.value = state.aspect;
+      if (state.aspect === "9:16") {
+        $wrapper.classList.add("portrait");
+        $svg.setAttribute("viewBox", "0 0 720 1280");
+      } else {
+        $wrapper.classList.remove("portrait");
+        $svg.setAttribute("viewBox", "0 0 1280 720");
+      }
+      if (state.storyboard) renderAtMs(state.curMs);
+    }
+
+    function stopAudioAndSpeech() {
+      try { state.audioEl.pause(); } catch (_) {}
+      state.audioSceneId = "";
+      try {
+        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      } catch (_) {}
+      state.spokenSceneId = "";
+    }
+
+    function findSceneAtMs(ms) {
+      const timings = state.timings;
+      if (!timings.length) return { idx: 0, localP: 0, inPause: false };
+      const t = clamp(ms, 0, Math.max(1, state.totalMs));
+      for (let i = 0; i < timings.length; i++) {
+        const it = timings[i];
+        if (t <= it.slot_end_ms || i === timings.length - 1) {
+          const inPause = t > it.end_ms;
+          const localP = clamp((t - it.start_ms) / Math.max(1, it.duration_ms), 0, 1);
+          return { idx: i, localP, inPause };
+        }
+      }
+      return { idx: timings.length - 1, localP: 1, inPause: true };
+    }
+
+    function renderAtMs(ms) {
+      if (!state.storyboard || !state.storyboard.scenes || !state.storyboard.scenes.length) {
+        return { scene_id: "", local_p: 0, lip_level: 0, ms: 0 };
+      }
+      const sb = state.storyboard;
+      const clampedMs = clamp(Number(ms || 0), 0, Math.max(1, state.totalMs));
+      state.curMs = clampedMs;
+
+      const { idx, localP, inPause } = findSceneAtMs(clampedMs);
+      const scene = sb.scenes[idx];
+      const isPortrait = state.aspect === "9:16";
+      const W = isPortrait ? 720 : 1280;
+      const H = isPortrait ? 1280 : 720;
+
+      // 1. 背景层
+      $layerBg.innerHTML = renderBackdrop(sb.layout, scene.backdrop || "classroom_warm", W, H, isPortrait);
+
+      // 2. 板书/词卡/对话气泡层
+      const { boardSvg, overlaySvg } = renderBoardActions(scene, localP, sb.layout, W, H, isPortrait);
+      $layerBoard.innerHTML = boardSvg;
+
+      // 3. 卡通纸偶层
+      const avatars = Array.isArray(scene.avatars) ? scene.avatars : [];
+      const isMutedRole = Boolean(state.muteSpeaker && scene.speaker === state.muteSpeaker);
+      let puppetsHtml = "";
+      avatars.forEach((cue, aIdx) => {
+        let px = 140, py = H - 220, sc = 1.05;
+        if (sb.layout === "math_board") {
+          px = isPortrait ? 140 : 132;
+          py = isPortrait ? H * 0.77 : H - 230;
+          sc = isPortrait ? 1.05 : 1.02;
+        } else {
+          // 英语剧场站位
+          if (cue.position === "corner_left" && avatars.length === 1) {
+            px = isPortrait ? 150 : 168;
+            py = isPortrait ? H * 0.77 : H - 210;
+            sc = 1.05;
+          } else if (cue.position === "right" || (aIdx === 1 && cue.position !== "left")) {
+            px = isPortrait ? W - 165 : W - 260;
+            py = isPortrait ? H * 0.76 : H - 215;
+            sc = isPortrait ? 1.08 : 1.18;
+          } else {
+            px = isPortrait ? 165 : 260;
+            py = isPortrait ? H * 0.76 : H - 215;
+            sc = isPortrait ? 1.08 : 1.18;
+          }
+        }
+        puppetsHtml += renderPuppetSVG(cue, {
+          x: px,
+          y: py,
+          scale: sc,
+          tMs: clampedMs,
+          localP,
+          lipEnv: inPause ? [] : scene.lip_envelope,
+          isMuted: isMutedRole || inPause,
+        });
+      });
+      $layerPuppets.innerHTML = puppetsHtml;
+
+      // 4. 顶层对话气泡 + 导出模式互动提示条
+      let extraOverlay = overlaySvg;
+      if (IS_EXPORT && scene.checkpoint && localP >= 0.78) {
+        const cp = scene.checkpoint;
+        extraOverlay += `
+          <g filter="url(#soft-shadow)">
+            <rect x="${W / 2 - 260}" y="${H - 190}" width="520" height="58" rx="16" fill="rgba(251,191,36,0.94)" stroke="#ffffff" stroke-width="3"/>
+            <text x="${W / 2}" y="${H - 154}" text-anchor="middle" fill="#0f172a" font-size="20" font-weight="900">💡 ${esc(cp.question_prompt || "想一想答案吧！")} → ${esc(cp.expected_answer || "")}</text>
+          </g>
+        `;
+      }
+      $layerOverlay.innerHTML = extraOverlay;
+
+      // 5. HUD 与字幕更新
+      $hudTitle.textContent = `${sb.subject === "英语" ? "🎭" : "🧮"} ${sb.title}`;
+      $hudScene.textContent = `${sb.math_verified ? "✅" : "⚠️"} 第 ${idx + 1} / ${sb.scenes.length} 幕 · ${scene.title}`;
+      $dubBanner.classList.toggle("show", isMutedRole && !IS_EXPORT);
+
+      if (state.subMode === "off") {
+        $subOverlay.classList.add("hidden");
+      } else {
+        $subOverlay.classList.remove("hidden");
+        $subPrimary.textContent = scene.subtitle_primary || scene.narration || "";
+        $subSecondary.textContent = state.subMode === "both" ? (scene.subtitle_secondary || "") : "";
+        $subSecondary.style.display = (state.subMode === "both" && scene.subtitle_secondary) ? "block" : "none";
+      }
+
+      // 6. 更新进度条与激活幕胶囊
+      $slider.max = String(Math.max(100, state.totalMs));
+      $slider.value = String(Math.round(clampedMs));
+      $timeLabel.textContent = `${fmtTime(clampedMs)} / ${fmtTime(state.totalMs)}`;
+      if (state.activeSceneIdx !== idx) {
+        state.activeSceneIdx = idx;
+        document.querySelectorAll(".scene-chip").forEach((el, cIdx) => {
+          el.classList.toggle("active", cIdx === idx);
+        });
+      }
+
+      const lipLvl = mouthLevelFromEnvelope(scene.lip_envelope, localP, !inPause && !isMutedRole);
+      return { scene_id: scene.scene_id, seq_no: scene.seq_no, local_p: Number(localP.toFixed(4)), lip_level: lipLvl, ms: clampedMs };
+    }
+
+    function triggerSceneAudio(scene) {
+      if (IS_EXPORT || !state.playing) return;
+      const isMutedRole = Boolean(state.muteSpeaker && scene.speaker === state.muteSpeaker);
+      if (isMutedRole) {
+        stopAudioAndSpeech();
+        return;
+      }
+      if (scene.audio_url) {
+        if (state.audioSceneId === scene.scene_id) return;
+        stopAudioAndSpeech();
+        state.audioSceneId = scene.scene_id;
+        state.audioEl.src = scene.audio_url;
+        state.audioEl.playbackRate = state.rate;
+        state.audioEl.play().catch(() => {});
+        return;
+      }
+      // 无后端 WAV 时使用浏览器 Web Speech 兜底朗读（0 API 费用）
+      if (state.useWebSpeech && "speechSynthesis" in window && state.spokenSceneId !== scene.scene_id) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(scene.narration || "");
+          u.lang = /[a-zA-Z]{3,}/.test(scene.narration || "") && !/[\u4e00-\u9fff]{4,}/.test(scene.narration || "") ? "en-US" : "zh-CN";
+          u.rate = state.rate;
+          window.speechSynthesis.speak(u);
+          state.spokenSceneId = scene.scene_id;
+        } catch (_) {}
+      }
+    }
+
+    function openCheckpointModal(scene) {
+      const cp = scene.checkpoint;
+      if (!cp) return;
+      pausePlayback();
+      $quizFeedback.className = "quiz-feedback";
+      $quizFeedback.textContent = "";
+      $quizContinue.style.display = "none";
+      $quizOptions.innerHTML = "";
+
+      if (cp.checkpoint_type === "dubbing") {
+        $quizTag.textContent = "🎤 情景配音跟读停顿";
+        $quizPrompt.textContent = cp.question_prompt || `请你大声朗读：${cp.expected_answer}`;
+        $quizContinue.textContent = "我读完啦，继续播放 ▶";
+        $quizContinue.style.display = "inline-flex";
+      } else {
+        $quizTag.textContent = "💡 互动停顿小测";
+        $quizPrompt.textContent = cp.question_prompt || "选出正确答案：";
+        (cp.options || []).forEach((opt) => {
+          const b = document.createElement("button");
+          b.className = "quiz-opt";
+          b.textContent = opt;
+          b.onclick = () => {
+            const letter = opt.trim().charAt(0).toUpperCase();
+            const exp = String(cp.expected_answer || "").trim().toUpperCase();
+            const isOk = letter === exp || opt.trim() === String(cp.expected_answer || "").trim();
+            b.classList.add(isOk ? "correct" : "wrong");
+            if (isOk) {
+              $quizFeedback.className = "quiz-feedback ok";
+              $quizFeedback.textContent = `🎉 答对啦！${cp.explanation || ""}`;
+              $quizContinue.textContent = "太棒了，继续播放 ▶";
+              $quizContinue.style.display = "inline-flex";
+            } else {
+              $quizFeedback.className = "quiz-feedback err";
+              $quizFeedback.textContent = "再仔细想一想哦，提示：注意看黑板上的推导步骤！";
+            }
+          };
+          $quizOptions.appendChild(b);
+        });
+      }
+      $quizModal.classList.add("show");
+    }
+
+    function closeCheckpointAndResume() {
+      $quizModal.classList.remove("show");
+      startPlayback();
+    }
+
+    function tick(wallTs) {
+      if (!state.playing) return;
+      if (!state.lastWallTs) state.lastWallTs = wallTs;
+      const dt = Math.min(120, wallTs - state.lastWallTs) * state.rate;
+      state.lastWallTs = wallTs;
+
+      const prevInfo = findSceneAtMs(state.curMs);
+      const nextMs = state.curMs + dt;
+      const nextInfo = findSceneAtMs(nextMs);
+
+      // 检测是否刚好完成带互动停顿的幕
+      const prevScene = state.storyboard.scenes[prevInfo.idx];
+      if (
+        state.enableInteractive &&
+        prevScene &&
+        prevScene.checkpoint &&
+        !state.triggeredCheckpoints.has(prevScene.scene_id) &&
+        prevInfo.localP < 0.98 &&
+        (nextInfo.idx > prevInfo.idx || nextInfo.localP >= 0.98)
+      ) {
+        state.triggeredCheckpoints.add(prevScene.scene_id);
+        renderAtMs(state.timings[prevInfo.idx].end_ms);
+        openCheckpointModal(prevScene);
+        return;
+      }
+
+      if (nextMs >= state.totalMs) {
+        renderAtMs(state.totalMs);
+        pausePlayback();
+        $statusToast.textContent = "✅ 本节动画课播放完成";
+        return;
+      }
+
+      renderAtMs(nextMs);
+      const curScene = state.storyboard.scenes[nextInfo.idx];
+      if (curScene && !nextInfo.inPause) triggerSceneAudio(curScene);
+
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    function startPlayback() {
+      if (!state.storyboard || !state.storyboard.scenes.length) return;
+      if (state.curMs >= state.totalMs - 30) {
+        state.curMs = 0;
+        state.triggeredCheckpoints.clear();
+      }
+      state.playing = true;
+      state.lastWallTs = 0;
+      $btnPlay.textContent = "⏸ 暂停";
+      $statusToast.textContent = "▶ 播放中";
+      const info = findSceneAtMs(state.curMs);
+      const curScene = state.storyboard.scenes[info.idx];
+      if (curScene) triggerSceneAudio(curScene);
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    function pausePlayback() {
+      state.playing = false;
+      if (state.rafId) cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+      stopAudioAndSpeech();
+      $btnPlay.textContent = "▶ 播放";
+    }
+
+    function loadStoryboard(sb) {
+      pausePlayback();
+      state.storyboard = sb;
+      const { timings, totalMs } = computeTimings(sb);
+      state.timings = timings;
+      state.totalMs = totalMs;
+      state.curMs = 0;
+      state.activeSceneIdx = -1;
+      state.triggeredCheckpoints.clear();
+      state.muteSpeaker = "";
+
+      $layoutBadge.textContent = sb.layout === "english_theater" ? "🎭 英语情景剧场" : "🧮 数学动态黑板";
+      applyAspect(sb.aspect_ratio || state.aspect);
+
+      // 填充可静音配音的角色列表
+      const speakers = Array.from(new Set((sb.scenes || []).map((s) => s.speaker).filter(Boolean)));
+      $selMute.innerHTML = `<option value="">不静音（全员配音）</option>` + speakers.map((sp) => `<option value="${esc(sp)}">静音 ${esc(sp)}（我来配音）</option>`).join("");
+
+      // 渲染章节跳转胶囊
+      $sceneStrip.innerHTML = (sb.scenes || []).map((sc, idx) =>
+        `<button class="scene-chip${idx === 0 ? " active" : ""}" data-idx="${idx}">${idx + 1}. ${esc(sc.title || sc.scene_id)}</button>`
+      ).join("");
+      $sceneStrip.querySelectorAll(".scene-chip").forEach((el) => {
+        el.onclick = () => {
+          const i = Number(el.getAttribute("data-idx") || 0);
+          const tm = state.timings[i];
+          if (tm) {
+            stopAudioAndSpeech();
+            renderAtMs(tm.start_ms);
+            if (state.playing) triggerSceneAudio(state.storyboard.scenes[i]);
+          }
+        };
+      });
+
+      renderAtMs(0);
+      $statusToast.textContent = `已加载 ${sb.scenes.length} 幕 · 总长 ${fmtTime(totalMs)}`;
+      return {
+        ok: true,
+        storyboard_id: sb.storyboard_id,
+        total_duration_ms: totalMs,
+        fps: sb.fps || 30,
+        scene_count: (sb.scenes || []).length,
+      };
+    }
+
+    // 暴露给 V3 Playwright 逐帧渲染器与外部 iframe 的标准确定性 API
+    window.__loadStoryboard = loadStoryboard;
+    window.__seekToMs = (ms) => renderAtMs(ms);
+    window.__getStageInfo = () => ({
+      loaded: Boolean(state.storyboard),
+      storyboard_id: state.storyboard ? state.storyboard.storyboard_id : "",
+      total_duration_ms: state.totalMs,
+      fps: state.storyboard ? (state.storyboard.fps || 30) : 30,
+      aspect_ratio: state.aspect,
+      export_mode: IS_EXPORT,
+    });
+
+    // 支持父页面（web_ui.html iframe）通过 postMessage 注入分镜
+    window.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "LOAD_STORYBOARD" && ev.data.storyboard) {
+        loadStoryboard(ev.data.storyboard);
+      }
+    });
+
+    // =========================================================================
+    // 6. 后端分镜请求 & 交互控件绑定
+    // =========================================================================
+    async function fetchAndLoadStoryboard(payload) {
+      $statusToast.textContent = "⏳ 正在生成动画分镜…";
+      try {
+        const res = await fetch("/api/video/storyboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        loadStoryboard(data.storyboard);
+      } catch (err) {
+        $statusToast.textContent = `加载失败：${err.message}`;
+      }
+    }
+
+    $btnPlay.onclick = () => (state.playing ? pausePlayback() : startPlayback());
+    document.getElementById("btn-replay").onclick = () => {
+      state.curMs = 0;
+      state.triggeredCheckpoints.clear();
+      renderAtMs(0);
+      startPlayback();
+    };
+    $slider.oninput = () => {
+      stopAudioAndSpeech();
+      renderAtMs(Number($slider.value || 0));
+    };
+    document.getElementById("sel-rate").onchange = (e) => {
+      state.rate = Number(e.target.value || 1);
+      state.audioEl.playbackRate = state.rate;
+    };
+    $selAspect.onchange = (e) => applyAspect(e.target.value);
+    document.getElementById("sel-sub").onchange = (e) => {
+      state.subMode = e.target.value;
+      renderAtMs(state.curMs);
+    };
+    $selMute.onchange = (e) => {
+      state.muteSpeaker = e.target.value;
+      renderAtMs(state.curMs);
+    };
+    document.getElementById("chk-webspeech").onchange = (e) => {
+      state.useWebSpeech = Boolean(e.target.checked);
+    };
+    document.getElementById("chk-interactive").onchange = (e) => {
+      state.enableInteractive = Boolean(e.target.checked);
+    };
+    $quizContinue.onclick = closeCheckpointAndResume;
+    $quizSkip.onclick = closeCheckpointAndResume;
+
+    const PRESETS = {
+      math_frac: { subject: "数学", topic: "08_分数加减法", grade: 3, semester: "上册" },
+      math_rect: { subject: "数学", topic: "18_平面图形与周长", grade: 3, semester: "上册" },
+      math_vert: { subject: "数学", topic: "02_加法和减法", grade: 3, semester: "上册" },
+      en_u1: { subject: "英语", unit_hint: "Unit 1", grade: 3, semester: "上册" },
+    };
+
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("[data-preset]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const key = btn.getAttribute("data-preset");
+        const bindTts = Boolean(document.getElementById("chk-bind-tts").checked);
+        fetchAndLoadStoryboard({
+          ...PRESETS[key],
+          aspect_ratio: state.aspect,
+          bind_tts: bindTts,
+        });
+      };
+    });
+
+    // 启动初始化：export 模式下静默等待 Playwright 调用 window.__loadStoryboard；
+    // 浏览器直接访问时自动按 URL 参数或默认样片加载。
+    if (!IS_EXPORT && !IS_EMBED) {
+      const subj = params.get("subject");
+      const bindTts = params.get("bind_tts") === "1" || params.get("bind_tts") === "true";
+      document.getElementById("chk-bind-tts").checked = bindTts;
+      if (subj) {
+        fetchAndLoadStoryboard({
+          subject: subj,
+          topic: params.get("topic") || "",
+          unit_hint: params.get("unit_hint") || "Unit 1",
+          lesson_id: params.get("lesson_id") || "",
+          grade: params.get("grade") || 3,
+          semester: params.get("semester") || "上册",
+          aspect_ratio: state.aspect,
+          bind_tts: bindTts,
+        });
+      } else {
+        document.getElementById("btn-preset-frac").classList.add("active");
+        fetchAndLoadStoryboard({
+          ...PRESETS.math_frac,
+          aspect_ratio: state.aspect,
+          bind_tts: bindTts,
+        });
+      }
+    }
+  })();
+  </script>
+</body>
+</html>

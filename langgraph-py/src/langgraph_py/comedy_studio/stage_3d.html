@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Comedy Studio · 3D TalkingHead 实时对口型手舞足蹈舞台</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #090b12;
+      font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, sans-serif;
+      color: #fff;
+      user-select: none;
+    }
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #0d101c;
+    }
+    #glCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 1;
+    }
+    /* Gemini Flow 电影级台下观众反打切镜层（高能包袱瞬间全屏切镜 1.35 秒） */
+    #cutawayVideo {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+      z-index: 3;
+    }
+    /* 实时观众弹幕气泡与笑哭表情喷泉层（按 ms 精确帧驱，导出 30fps 丝滑） */
+    #danmakuLayer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 13;
+    }
+    .dm-pill {
+      position: absolute;
+      white-space: nowrap;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 2px solid rgba(250, 204, 21, 0.72);
+      color: #fef9c3;
+      font-size: clamp(13px, 2.5vw, 28px);
+      font-weight: 800;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+    }
+    .emoji-pop {
+      position: absolute;
+      font-size: clamp(22px, 4.4vw, 48px);
+      filter: drop-shadow(0 4px 10px rgba(0,0,0,0.65));
+    }
+    .vignette-top {
+      position: absolute; top: 0; left: 0; right: 0; height: 20%;
+      background: linear-gradient(180deg, rgba(6,8,16,0.78) 0%, rgba(6,8,16,0.22) 60%, rgba(6,8,16,0) 100%);
+      pointer-events: none; z-index: 4;
+    }
+    .vignette-bottom {
+      position: absolute; bottom: 0; left: 0; right: 0; height: 42%;
+      background: linear-gradient(0deg, rgba(6,8,16,0.94) 0%, rgba(6,8,16,0.62) 55%, rgba(6,8,16,0) 100%);
+      pointer-events: none; z-index: 4;
+    }
+    #topProgressTrack {
+      position: absolute; top: 0; left: 0; right: 0; height: 6px;
+      background: rgba(255,255,255,0.14); z-index: 20;
+    }
+    #topProgressFill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #facc15, #fb923c, #f43f5e);
+    }
+    .top-bar {
+      position: absolute; top: 3.2%; left: 4.5%; right: 4.5%;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      z-index: 10;
+    }
+    .show-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 8px 16px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.80);
+      border: 2px solid rgba(250, 204, 21, 0.78);
+      font-size: clamp(13px, 2.4vw, 27px);
+      font-weight: 900; color: #fef08a;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    }
+    .beat-pill {
+      padding: 7px 14px; border-radius: 999px;
+      background: rgba(244, 63, 94, 0.90);
+      font-size: clamp(12px, 2.1vw, 23px);
+      font-weight: 900; color: #fff;
+      box-shadow: 0 4px 16px rgba(244, 63, 94, 0.45);
+    }
+    #calloutWrap {
+      position: absolute; top: 12.2%; left: 5%; right: 5%;
+      display: flex; justify-content: center;
+      z-index: 12; pointer-events: none;
+    }
+    #calloutCard {
+      display: none; max-width: 92%;
+      padding: 11px 22px; border-radius: 16px;
+      background: linear-gradient(135deg, #facc15 0%, #f59e0b 100%);
+      color: #111827; border: 4px solid #111827;
+      box-shadow: 6px 8px 0 #111827, 0 14px 30px rgba(0,0,0,0.5);
+      font-size: clamp(16px, 3.5vw, 38px);
+      font-weight: 900; text-align: center; line-height: 1.25;
+      transform: rotate(-1.5deg);
+    }
+    #sfxBadge {
+      position: absolute; right: 5%; top: 23%;
+      z-index: 15; display: none;
+      padding: 10px 18px; border-radius: 16px;
+      background: #ef4444; color: #fff; border: 3px solid #fff;
+      font-size: clamp(15px, 3.2vw, 36px); font-weight: 900;
+      box-shadow: 0 10px 24px rgba(239, 68, 68, 0.55);
+      transform: rotate(7deg);
+    }
+    #subtitleZone {
+      position: absolute; left: 5%; right: 5%; bottom: 12.5%;
+      z-index: 14; display: flex; flex-direction: column; align-items: center; gap: 12px;
+    }
+    .speaker-row {
+      display: inline-flex; align-items: center; gap: 10px;
+      padding: 7px 18px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 3px solid #38bdf8;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+    }
+    .speaker-dot { width: 13px; height: 13px; border-radius: 50%; background: #38bdf8; }
+    .speaker-name { font-size: clamp(15px, 2.9vw, 32px); font-weight: 900; color: #fff; }
+    .speaker-role {
+      font-size: clamp(11px, 2.0vw, 21px); font-weight: 800;
+      padding: 2px 9px; border-radius: 999px;
+      background: rgba(255,255,255,0.14); color: #e2e8f0;
+    }
+    .wave-bars { display: inline-flex; align-items: flex-end; gap: 4px; height: 20px; margin-left: 4px; }
+    .wave-bar { width: 5px; border-radius: 3px; background: #facc15; height: 8px; }
+    #captionBox {
+      width: 100%; padding: 15px 18px; border-radius: 20px;
+      background: rgba(9, 13, 24, 0.68);
+      backdrop-filter: blur(6px);
+      text-align: center;
+      font-size: clamp(21px, 4.8vw, 54px);
+      font-weight: 900; line-height: 1.32; color: #ffffff;
+      -webkit-text-stroke: 2px #0f172a; paint-order: stroke fill;
+      text-shadow: 0 5px 0 #090d18, 0 10px 26px rgba(0,0,0,0.85);
+      letter-spacing: 1px;
+    }
+    .hl-word {
+      display: inline-block; color: #fde047; font-size: 1.15em;
+      transform: rotate(-2deg) scale(1.04); margin: 0 3px;
+      text-shadow: 0 5px 0 #7c2d12, 0 10px 24px rgba(245, 158, 11, 0.55);
+    }
+    #footerHint {
+      position: absolute; bottom: 4.0%; left: 6%; right: 6%;
+      text-align: center; z-index: 12;
+      font-size: clamp(12px, 2.1vw, 23px); font-weight: 700;
+      color: rgba(248, 250, 252, 0.84);
+      text-shadow: 0 2px 8px rgba(0,0,0,0.85);
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="topProgressTrack"><div id="topProgressFill"></div></div>
+    <canvas id="glCanvas"></canvas>
+    <video id="cutawayVideo" muted playsinline preload="auto"></video>
+    <div class="vignette-top"></div>
+    <div class="vignette-bottom"></div>
+
+    <div id="calloutWrap"><div id="calloutCard"></div></div>
+    <div id="danmakuLayer"></div>
+    <div id="sfxBadge"></div>
+
+    <div id="subtitleZone">
+      <div id="captionBox">3D 舞台加载中...</div>
+    </div>
+
+    <div id="footerHint"></div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "./vendor/three.module.min.js";
+
+    const IS_EXPORT = new URLSearchParams(location.search).get("export") === "1";
+    const KIND_LABELS = {
+      hook: "🔥 3秒暴击",
+      setup: "🎤 铺垫",
+      escalation: "📈 加码",
+      punchline: "💥 甩包袱",
+      callback: "🎯 神收尾"
+    };
+    const SFX_STICKERS = {
+      rimshot: "🥁 咚哧!",
+      vine_boom: "⚡ 扎心暴击!",
+      crow: "🐦 嘎…嘎…嘎…",
+      laugh: "😂 全场爆笑!",
+      record_scratch: "🛑 等等不对!",
+      bleep: "🤬 哔——!",
+      ding: "💡 翻译上线!",
+      whoosh: ""
+    };
+
+    // =========================================================================
+    // 1. 程序化纹理工具（砖墙 / 格子衫 / 橘猫斑纹 / 办公室玻璃，100% 离线零外部图依赖）
+    // =========================================================================
+    function makeBrickTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 512;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#2b1612";
+      ctx.fillRect(0, 0, 512, 512);
+      const rows = 12, cols = 6;
+      const bh = 512 / rows, bw = 512 / cols;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * (bw * 0.5);
+        for (let k = -1; k <= cols; k++) {
+          const shade = 78 + ((r * 17 + k * 29) % 36);
+          ctx.fillStyle = `rgb(${shade + 42}, ${Math.floor(shade * 0.52)}, ${Math.floor(shade * 0.36)})`;
+          ctx.fillRect(k * bw + off + 3, r * bh + 3, bw - 6, bh - 6);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(3, 2.5);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function makePlaidTexture() {
+      const c = document.createElement("canvas");
+      c.width = 256; c.height = 256;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#b91c1c";
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      for (let i = 0; i < 256; i += 42) {
+        ctx.fillRect(i, 0, 14, 256);
+        ctx.fillRect(0, i, 256, 14);
+      }
+      ctx.fillStyle = "rgba(250, 204, 21, 0.25)";
+      for (let i = 20; i < 256; i += 42) {
+        ctx.fillRect(i, 0, 3, 256);
+        ctx.fillRect(0, i, 256, 3);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function makeTabbyTexture() {
+      const c = document.createElement("canvas");
+      c.width = 256; c.height = 256;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillStyle = "#c2410c";
+      for (let y = 16; y < 256; y += 34) {
+        ctx.beginPath();
+        ctx.ellipse(128, y, 95, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // =========================================================================
+    // 2. Three.js 场景与 3D 脱口秀演播厅搭建（M1 Metal 硬件加速 WebGL2）
+    // =========================================================================
+    const canvas = document.getElementById("glCanvas");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x140f1d);
+    scene.fog = new THREE.Fog(0x140f1d, 7.5, 16.0);
+
+    const camera = new THREE.PerspectiveCamera(38, 9 / 16, 0.1, 40);
+    camera.position.set(0, 1.55, 5.2);
+    camera.lookAt(0, 1.18, 0);
+
+    function resizeRenderer() {
+      const w = window.innerWidth || 1080;
+      const h = window.innerHeight || 1920;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / Math.max(1, h);
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener("resize", resizeRenderer);
+    resizeRenderer();
+
+    // 三点专业演播室布光 + 正面柔和补光（保证 9:16 竖屏人脸与服化道明亮饱满）
+    const hemiLight = new THREE.HemisphereLight(0xfff7ea, 0x322b52, 1.25);
+    scene.add(hemiLight);
+
+    const frontFill = new THREE.DirectionalLight(0xfff9f0, 1.35);
+    frontFill.position.set(0.2, 2.4, 5.8);
+    scene.add(frontFill);
+
+    const keyLight = new THREE.SpotLight(0xffe6b8, 3.6, 18, Math.PI / 3.5, 0.45, 1.0);
+    keyLight.position.set(0.4, 5.0, 4.8);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    scene.add(keyLight);
+
+    const rimLeft = new THREE.PointLight(0x38bdf8, 2.2, 9);
+    rimLeft.position.set(-2.8, 2.6, -1.2);
+    scene.add(rimLeft);
+
+    const rimRight = new THREE.PointLight(0xfb923c, 2.2, 9);
+    rimRight.position.set(2.8, 2.6, -1.2);
+    scene.add(rimRight);
+
+    // 舞台与道具组（根据方案 A/B/C 动态切换演播厅背景）
+    const envGroup = new THREE.Group();
+    scene.add(envGroup);
+    const castGroup = new THREE.Group();
+    scene.add(castGroup);
+    const crowdGroup = new THREE.Group();
+    scene.add(crowdGroup);
+
+    // =========================================================================
+    // 2.5 前排台下观众互动剪影排（7 位摇摆/蹦跳/举手挥荧光棒的现场观众，0 积分常驻！）
+    // =========================================================================
+    const crowdMembers = [];
+    (function buildForegroundCrowd() {
+      const silMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x0f172a, emissiveIntensity: 0.45, roughness: 0.72 });
+      const stickColors = [0xfacc15, 0x38bdf8, 0xf43f5e, 0x4ade80, 0xfb923c];
+      const xs = [-1.18, -0.80, -0.40, 0.0, 0.40, 0.80, 1.18];
+      xs.forEach((cx, idx) => {
+        const g = new THREE.Group();
+        const baseY = 0.28 + (idx % 2) * 0.05;
+        g.position.set(cx, baseY, 2.05 + (idx % 2) * 0.14);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 16, 14), silMat);
+        head.position.y = 0.24;
+        const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.20, 8, 12), silMat);
+        torso.position.y = 0.0;
+        g.add(head, torso);
+
+        // 偶尔带可爱猫耳/柴犬耳剪影增加趣味
+        if (idx === 1 || idx === 5) {
+          const eGeo = new THREE.ConeGeometry(0.055, 0.11, 10);
+          const e1 = new THREE.Mesh(eGeo, silMat);
+          e1.position.set(-0.09, 0.36, 0); e1.rotation.z = 0.3;
+          const e2 = new THREE.Mesh(eGeo, silMat);
+          e2.position.set(0.09, 0.36, 0); e2.rotation.z = -0.3;
+          g.add(e1, e2);
+        }
+
+        // 互动挥舞小手 + 发光小荧光棒
+        const arm = new THREE.Group();
+        arm.position.set(idx % 2 === 0 ? 0.13 : -0.13, 0.12, 0.02);
+        const hand = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.16, 6, 10), silMat);
+        hand.position.y = 0.10;
+        const stick = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.014, 0.014, 0.18, 8),
+          new THREE.MeshBasicMaterial({ color: stickColors[idx % stickColors.length] })
+        );
+        stick.position.y = 0.24;
+        stick.visible = false;
+        arm.add(hand, stick);
+        g.add(arm);
+
+        crowdGroup.add(g);
+        crowdMembers.push({ g, arm, stick, baseY, phase: idx * 0.85, idx });
+      });
+    })();
+
+    function animateForegroundCrowd(tSec, reaction) {
+      const excited = reaction === "laugh" || reaction === "cheer";
+      const shocked = reaction === "shock";
+      const confused = reaction === "confused";
+      crowdMembers.forEach((m) => {
+        const p = tSec * (excited ? 10.5 : 2.6) + m.phase;
+        if (excited) {
+          m.g.position.y = m.baseY + Math.abs(Math.sin(p)) * 0.13;
+          m.g.rotation.z = Math.sin(p * 0.7) * 0.12;
+          m.arm.rotation.z = (m.idx % 2 === 0 ? -0.35 : 0.35) + Math.sin(p * 1.2) * 0.45;
+          m.arm.position.y = 0.22;
+          m.stick.visible = reaction === "cheer" || (m.idx % 2 === 1);
+        } else if (shocked) {
+          m.g.position.y = m.baseY + 0.05;
+          m.g.rotation.x = -0.22;
+          m.arm.position.y = 0.20;
+          m.arm.rotation.z = m.idx % 2 === 0 ? -0.55 : 0.55;
+          m.stick.visible = false;
+        } else if (confused) {
+          m.g.position.y = m.baseY;
+          m.g.rotation.x = 0;
+          m.g.rotation.z = 0.20 * (m.idx % 2 === 0 ? 1 : -1);
+          m.arm.position.y = 0.06;
+          m.arm.rotation.z = 0;
+          m.stick.visible = false;
+        } else {
+          m.g.position.y = m.baseY + Math.sin(p) * 0.018;
+          m.g.rotation.x = 0;
+          m.g.rotation.z = Math.sin(p * 0.6) * 0.04;
+          m.arm.position.y = 0.05;
+          m.arm.rotation.z = Math.sin(p) * 0.1;
+          m.stick.visible = false;
+        }
+      });
+    }
+
+    const brickMat = new THREE.MeshStandardMaterial({ map: makeBrickTexture(), roughness: 0.88 });
+    const officeWallMat = new THREE.MeshStandardMaterial({ color: 0x263248, roughness: 0.55, metalness: 0.1 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.18, roughness: 0.15, metalness: 0.35 });
+    const deskMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.42, metalness: 0.08 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.18, metalness: 0.92 });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.7 });
+
+    let fairyBulbs = [];
+    let propGoldenPie = null;
+
+    function buildMic(x, z) {
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.04, 20), darkMetalMat);
+      base.position.y = 0.02;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.24, 12), chromeMat);
+      stem.position.y = 0.14;
+      const head = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.08, 8, 16), chromeMat);
+      head.position.y = 0.29;
+      g.add(base, stem, head);
+      g.position.set(x, 0.76, z);
+      return g;
+    }
+
+    function buildIcedCoffee(x, z) {
+      const g = new THREE.Group();
+      const cup = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.085, 0.065, 0.21, 18),
+        new THREE.MeshStandardMaterial({ color: 0xd97706, transparent: true, opacity: 0.88, roughness: 0.2 })
+      );
+      cup.position.y = 0.105;
+      const foam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.084, 0.084, 0.03, 18),
+        new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.5 })
+      );
+      foam.position.y = 0.205;
+      const straw = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.009, 0.009, 0.18, 8),
+        new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3 })
+      );
+      straw.position.set(0.02, 0.27, 0);
+      straw.rotation.z = -0.22;
+      g.add(cup, foam, straw);
+      g.position.set(x, 0.76, z);
+      return g;
+    }
+
+    function buildGoldenPieProp(x, z) {
+      const g = new THREE.Group();
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xfacc15, emissive: 0xb45309, emissiveIntensity: 0.35, roughness: 0.22, metalness: 0.78
+      });
+      const slice = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.06, 18, 1, false, 0, Math.PI * 0.45), mat);
+      slice.rotation.y = -0.4;
+      const glowRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.17, 0.012, 8, 28),
+        new THREE.MeshBasicMaterial({ color: 0xfef08a })
+      );
+      glowRing.rotation.x = Math.PI / 2;
+      glowRing.position.y = -0.02;
+      g.add(slice, glowRing);
+      g.position.set(x, 0.86, z);
+      return g;
+    }
+
+    function rebuildStageEnvironment(duoId) {
+      while (envGroup.children.length) envGroup.remove(envGroup.children[0]);
+      fairyBulbs = [];
+      propGoldenPie = null;
+
+      const isOffice = duoId === "workplace_human_duo";
+      scene.background = new THREE.Color(isOffice ? 0x131d31 : 0x160e18);
+      scene.fog = new THREE.Fog(isOffice ? 0x131d31 : 0x160e18, 7.5, 16.0);
+
+      // 背景墙
+      const wall = new THREE.Mesh(
+        new THREE.PlaneGeometry(11, 8),
+        isOffice ? officeWallMat : brickMat
+      );
+      wall.position.set(0, 2.2, -2.3);
+      wall.receiveShadow = true;
+      envGroup.add(wall);
+
+      if (isOffice) {
+        // 办公室玻璃隔断与暖光射灯装饰
+        for (let i = -2; i <= 2; i++) {
+          const pane = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.6, 0.05), glassMat);
+          pane.position.set(i * 1.25, 2.3, -2.18);
+          envGroup.add(pane);
+        }
+      } else {
+        // 脱口秀小剧场霓虹串灯
+        const colors = [0xfef08a, 0xfb923c, 0x38bdf8, 0xf43f5e];
+        for (let i = 0; i < 9; i++) {
+          const t = (i / 8) * 2 - 1;
+          const bulb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.065, 12, 12),
+            new THREE.MeshBasicMaterial({ color: colors[i % colors.length] })
+          );
+          bulb.position.set(t * 2.1, 2.95 - Math.cos(t * 1.2) * 0.28, -2.05);
+          envGroup.add(bulb);
+          fairyBulbs.push(bulb);
+        }
+      }
+
+      // 脱口秀双人桌台
+      const deskTop = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.14, 1.05), deskMat);
+      deskTop.position.set(0, 0.69, 0.52);
+      deskTop.receiveShadow = true;
+      deskTop.castShadow = true;
+      const deskFront = new THREE.Mesh(
+        new THREE.BoxGeometry(3.05, 0.72, 0.82),
+        new THREE.MeshStandardMaterial({ color: isOffice ? 0x1e293b : 0x3b1e0e, roughness: 0.65 })
+      );
+      deskFront.position.set(0, 0.32, 0.45);
+      envGroup.add(deskTop, deskFront);
+
+      // 双立麦
+      envGroup.add(buildMic(-0.34, 0.64));
+      envGroup.add(buildMic(0.34, 0.64));
+
+      // 角色招牌道具
+      if (isOffice) {
+        propGoldenPie = buildGoldenPieProp(0.50, 0.72);
+        envGroup.add(propGoldenPie);
+      } else {
+        envGroup.add(buildIcedCoffee(0.08, 0.68));
+      }
+    }
+
+    // =========================================================================
+    // 3. 高表现力 3D 关节角色工厂（真关节手臂、耳朵、眉毛、眼球、张合嘴巴）
+    // =========================================================================
+    function createArticulatedHost(kind, xPos) {
+      const root = new THREE.Group();
+      root.position.set(xPos, 0.74, -0.02);
+
+      const torsoPivot = new THREE.Group();
+      root.add(torsoPivot);
+
+      // 配置配色与外貌
+      const cfg = {
+        shiba: {
+          skin: 0xd98a36, snout: 0xfef3c7, shirt: null, plaid: true,
+          glasses: 0x111827, earStyle: "pointy", pawColor: 0xe6a152, tie: null
+        },
+        orange_cat: {
+          skin: 0xf59e0b, snout: 0xfef3c7, shirt: 0x334155, tabby: true,
+          glasses: null, earStyle: "cat", pawColor: 0xfbbf24, tie: 0x1d4ed8
+        },
+        worker: {
+          skin: 0xf5cba7, snout: null, shirt: 0x475569, hair: 0x1e1b18,
+          glasses: null, earStyle: "human", pawColor: 0xf5cba7, lanyard: true
+        },
+        manager: {
+          skin: 0xf0c29e, snout: null, shirt: 0x1e3a5f, hair: 0x18181b,
+          glasses: 0xd4af37, earStyle: "human", pawColor: 0xf0c29e, tie: 0x991b1b, chubby: true
+        },
+        black_cat: {
+          skin: 0x1f2937, snout: 0x374151, shirt: 0x111827,
+          glasses: 0x09090b, shades: true, earStyle: "cat", pawColor: 0x1f2937
+        },
+        capybara: {
+          skin: 0xa16207, snout: 0x854d0e, shirt: 0xf8fafc,
+          glasses: null, earStyle: "round", pawColor: 0x92400e, tie: 0x64748b, tangerine: true
+        }
+      }[kind] || {};
+
+      const skinMat = cfg.tabby
+        ? new THREE.MeshStandardMaterial({ map: makeTabbyTexture(), roughness: 0.72 })
+        : new THREE.MeshStandardMaterial({ color: cfg.skin || 0xf5cba7, roughness: 0.65 });
+      const shirtMat = cfg.plaid
+        ? new THREE.MeshStandardMaterial({ map: makePlaidTexture(), roughness: 0.75 })
+        : new THREE.MeshStandardMaterial({ color: cfg.shirt || 0x334155, roughness: 0.62 });
+      const pawMat = new THREE.MeshStandardMaterial({ color: cfg.pawColor || 0xf5cba7, roughness: 0.65 });
+
+      // 躯干
+      const bodyW = cfg.chubby ? 0.56 : 0.48;
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(bodyW * 0.66, 0.36, 10, 20), shirtMat);
+      body.position.y = 0.22;
+      body.castShadow = true;
+      torsoPivot.add(body);
+
+      // 衬衫领口 / 领带 / 工牌
+      if (cfg.tie) {
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.18, 0.24, 0.12, 16),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 })
+        );
+        collar.position.set(0, 0.45, 0.08);
+        const tie = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, 0.28, 0.04),
+          new THREE.MeshStandardMaterial({ color: cfg.tie, roughness: 0.45 })
+        );
+        tie.position.set(0, 0.31, 0.28);
+        if (kind === "orange_cat") tie.rotation.z = 0.14;
+        torsoPivot.add(collar, tie);
+      }
+      if (cfg.lanyard) {
+        const strap = new THREE.Mesh(
+          new THREE.TorusGeometry(0.17, 0.015, 8, 20, Math.PI),
+          new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.4 })
+        );
+        strap.position.set(0, 0.44, 0.24);
+        strap.rotation.z = Math.PI;
+        const card = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.15, 0.018),
+          new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3 })
+        );
+        card.position.set(0, 0.22, 0.30);
+        torsoPivot.add(strap, card);
+      }
+
+      // 头部关节
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 0.62, 0.02);
+      torsoPivot.add(headPivot);
+
+      const headR = cfg.chubby ? 0.37 : 0.35;
+      const headMesh = new THREE.Mesh(new THREE.SphereGeometry(headR, 28, 24), skinMat);
+      headMesh.scale.set(1.04, 0.96, 0.98);
+      headMesh.position.y = 0.26;
+      headMesh.castShadow = true;
+      headPivot.add(headMesh);
+
+      // 动物吻部 / 腮帮
+      if (cfg.snout) {
+        const snoutMat = new THREE.MeshStandardMaterial({ color: cfg.snout, roughness: 0.72 });
+        const snout = new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 16), snoutMat);
+        snout.scale.set(1.18, 0.78, 0.95);
+        snout.position.set(0, 0.16, 0.25);
+        headPivot.add(snout);
+
+        const nose = new THREE.Mesh(
+          new THREE.SphereGeometry(0.052, 14, 12),
+          new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.25 })
+        );
+        nose.scale.set(1.25, 0.85, 0.9);
+        nose.position.set(0, 0.21, 0.42);
+        headPivot.add(nose);
+      }
+
+      // 人类发型（留出额头与眉毛空间，表情更生动！）
+      if (cfg.hair) {
+        const hairMat = new THREE.MeshStandardMaterial({ color: cfg.hair, roughness: 0.55 });
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(headR * 1.04, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.46),
+          hairMat
+        );
+        cap.position.set(0, 0.34, -0.04);
+        headPivot.add(cap);
+        if (kind === "worker") {
+          for (let i = -2; i <= 2; i++) {
+            const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.16, 10), hairMat);
+            tuft.position.set(i * 0.08, 0.60, 0.12);
+            tuft.rotation.set(0.32, 0, -i * 0.22);
+            headPivot.add(tuft);
+          }
+        }
+      }
+
+      // 耳朵（会随情绪抖动！）
+      const leftEar = new THREE.Group();
+      const rightEar = new THREE.Group();
+      if (cfg.earStyle === "pointy" || cfg.earStyle === "cat") {
+        const earGeo = new THREE.ConeGeometry(0.12, 0.25, 14);
+        const lMesh = new THREE.Mesh(earGeo, skinMat);
+        const rMesh = new THREE.Mesh(earGeo, skinMat);
+        const innerMat = new THREE.MeshStandardMaterial({ color: 0xfca5a5, roughness: 0.8 });
+        const lIn = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.15, 10), innerMat);
+        const rIn = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.15, 10), innerMat);
+        lIn.position.set(0, -0.01, 0.045);
+        rIn.position.set(0, -0.01, 0.045);
+        leftEar.add(lMesh, lIn);
+        rightEar.add(rMesh, rIn);
+        leftEar.position.set(-0.23, 0.56, 0.0);
+        leftEar.rotation.z = 0.34;
+        rightEar.position.set(0.23, 0.56, 0.0);
+        rightEar.rotation.z = -0.34;
+      } else if (cfg.earStyle === "round") {
+        const eGeo = new THREE.SphereGeometry(0.085, 12, 12);
+        leftEar.add(new THREE.Mesh(eGeo, skinMat));
+        rightEar.add(new THREE.Mesh(eGeo, skinMat));
+        leftEar.position.set(-0.27, 0.50, -0.02);
+        rightEar.position.set(0.27, 0.50, -0.02);
+      } else {
+        const eGeo = new THREE.SphereGeometry(0.075, 12, 12);
+        leftEar.add(new THREE.Mesh(eGeo, skinMat));
+        rightEar.add(new THREE.Mesh(eGeo, skinMat));
+        leftEar.position.set(-0.36, 0.25, 0.0);
+        rightEar.position.set(0.36, 0.25, 0.0);
+      }
+      headPivot.add(leftEar, rightEar);
+
+      // 水豚头顶橘子
+      if (cfg.tangerine) {
+        const tang = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 16, 14),
+          new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 })
+        );
+        tang.scale.set(1.1, 0.88, 1.1);
+        tang.position.set(0, 0.67, 0.02);
+        const leaf = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, 0.02, 0.04),
+          new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.5 })
+        );
+        leaf.position.set(0.04, 0.76, 0.02);
+        leaf.rotation.z = 0.35;
+        headPivot.add(tang, leaf);
+      }
+
+      // 眼睛 + 瞳孔高光 + 眼睑（支持眨眼 + 翻白眼 + 互相凝视）
+      const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.15 });
+      const pupilMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.08 });
+      const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+      function makeEye(side) {
+        const eg = new THREE.Group();
+        eg.position.set(side * 0.135, 0.31, 0.29);
+        const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 14), whiteMat);
+        const pupilGroup = new THREE.Group();
+        const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 12), pupilMat);
+        pupil.position.z = 0.048;
+        const glint = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), glintMat);
+        glint.position.set(0.016, 0.018, 0.082);
+        pupilGroup.add(pupil, glint);
+        eg.add(sclera, pupilGroup);
+        eg.userData = { pupilGroup };
+        return eg;
+      }
+      const leftEye = makeEye(-1);
+      const rightEye = makeEye(1);
+      headPivot.add(leftEye, rightEye);
+
+      // 眉毛（会挑眉坏笑 / 震惊上扬 / 皱眉无语！）
+      const browMat = new THREE.MeshStandardMaterial({ color: kind === "orange_cat" ? 0x9a3412 : 0x111827, roughness: 0.6 });
+      const leftBrow = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.032, 0.04), browMat);
+      leftBrow.position.set(-0.135, 0.425, 0.31);
+      const rightBrow = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.032, 0.04), browMat);
+      rightBrow.position.set(0.135, 0.425, 0.31);
+      headPivot.add(leftBrow, rightBrow);
+
+      // 眼镜 / 墨镜
+      if (cfg.glasses) {
+        const gMat = new THREE.MeshStandardMaterial({ color: cfg.glasses, roughness: 0.25, metalness: 0.7 });
+        const lRing = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.016, 8, 22), gMat);
+        lRing.position.set(-0.135, 0.31, 0.355);
+        const rRing = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.016, 8, 22), gMat);
+        rRing.position.set(0.135, 0.31, 0.355);
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.018, 0.02), gMat);
+        bridge.position.set(0, 0.32, 0.36);
+        headPivot.add(lRing, rRing, bridge);
+        if (cfg.shades) {
+          const lensMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.1, metalness: 0.85, transparent: true, opacity: 0.85 });
+          const lLens = new THREE.Mesh(new THREE.CircleGeometry(0.088, 18), lensMat);
+          lLens.position.set(-0.135, 0.31, 0.36);
+          const rLens = new THREE.Mesh(new THREE.CircleGeometry(0.088, 18), lensMat);
+          rLens.position.set(0.135, 0.31, 0.36);
+          headPivot.add(lLens, rLens);
+        }
+      }
+
+      // 精准对口型嘴巴系统（TalkingHead Viseme 驱动：口腔 + 上牙 + 小红舌头 + 下巴缩放）
+      const mouthGroup = new THREE.Group();
+      const mouthZ = cfg.snout ? 0.395 : 0.315;
+      const mouthY = cfg.snout ? 0.115 : 0.135;
+      mouthGroup.position.set(0, mouthY, mouthZ);
+
+      const mouthCavity = new THREE.Mesh(
+        new THREE.SphereGeometry(0.095, 18, 14),
+        new THREE.MeshStandardMaterial({ color: 0x450a0a, roughness: 0.85 })
+      );
+      mouthCavity.scale.set(1.15, 0.25, 0.45);
+      const teeth = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, 0.032, 0.04),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 })
+      );
+      teeth.position.set(0, 0.032, 0.025);
+      const tongue = new THREE.Mesh(
+        new THREE.SphereGeometry(0.052, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.6 })
+      );
+      tongue.scale.set(1.1, 0.45, 0.7);
+      tongue.position.set(0, -0.028, 0.025);
+      mouthGroup.add(mouthCavity, teeth, tongue);
+      headPivot.add(mouthGroup);
+
+      // 关节左右手臂（肩膀 -> 上臂 -> 手肘 -> 前臂 -> 灵活手掌/小爪子，手舞足蹈灵魂！）
+      function makeArm(side) {
+        const shoulder = new THREE.Group();
+        shoulder.position.set(side * (bodyW * 0.68), 0.41, 0.02);
+        const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.22, 8, 14), shirtMat);
+        upperArm.position.y = -0.14;
+        upperArm.castShadow = true;
+        shoulder.add(upperArm);
+
+        const elbow = new THREE.Group();
+        elbow.position.set(0, -0.26, 0);
+        const foreArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.19, 8, 14), shirtMat);
+        foreArm.position.set(0, -0.11, 0.04);
+        foreArm.rotation.x = -0.25;
+        const hand = new THREE.Mesh(new THREE.SphereGeometry(0.092, 14, 12), pawMat);
+        hand.scale.set(1.05, 0.82, 1.15);
+        hand.position.set(0, -0.24, 0.09);
+        elbow.add(foreArm, hand);
+        shoulder.add(elbow);
+        torsoPivot.add(shoulder);
+        return { shoulder, elbow, hand };
+      }
+      const leftArm = makeArm(-1);
+      const rightArm = makeArm(1);
+
+      castGroup.add(root);
+      return {
+        root, torsoPivot, headPivot,
+        leftEar, rightEar,
+        leftEye, rightEye,
+        leftBrow, rightBrow,
+        mouthGroup, mouthCavity, teeth, tongue,
+        leftArm, rightArm,
+        baseX: xPos,
+        kind,
+      };
+    }
+
+    let leftHost = null;
+    let rightHost = null;
+    let activeDuoId = "";
+
+    function ensureDuoCast(duoId) {
+      if (activeDuoId === duoId && leftHost && rightHost) return;
+      activeDuoId = duoId;
+      while (castGroup.children.length) castGroup.remove(castGroup.children[0]);
+      rebuildStageEnvironment(duoId);
+      if (duoId === "workplace_human_duo") {
+        leftHost = createArticulatedHost("worker", -0.54);
+        rightHost = createArticulatedHost("manager", 0.54);
+      } else if (duoId === "vinyl_cat_capybara_duo") {
+        leftHost = createArticulatedHost("black_cat", -0.54);
+        rightHost = createArticulatedHost("capybara", 0.54);
+      } else {
+        leftHost = createArticulatedHost("shiba", -0.54);
+        rightHost = createArticulatedHost("orange_cat", 0.54);
+      }
+    }
+
+    // =========================================================================
+    // 4. 实时对口型（Viseme）+ 5 种手舞足蹈动作编排引擎
+    // =========================================================================
+    function applyHostAnimation(host, opts) {
+      const { tSec, isSpeaking, mouthOpen, mouthShape, slot, partnerDir, blinkPhase } = opts;
+      const sideSign = host.baseX < 0 ? -1 : 1;
+
+      // A. 精准对口型（Viseme 嘴型变形：0=闭, 1=aa大张, 2=oh圆嘴, 3=ee咧嘴）
+      const mo = isSpeaking ? Math.max(0, Math.min(1, mouthOpen)) : 0.04;
+      let sx = 1.05, sy = 0.16 + mo * 0.92;
+      if (isSpeaking) {
+        if (mouthShape === 1) { sx = 1.25; sy = 0.35 + mo * 0.95; }      // aa 大张嘴
+        else if (mouthShape === 2) { sx = 0.78; sy = 0.30 + mo * 0.85; } // oh 圆嘴
+        else if (mouthShape === 3) { sx = 1.48; sy = 0.22 + mo * 0.55; } // ee 咧嘴笑
+      }
+      host.mouthCavity.scale.set(sx, sy, 0.45);
+      host.tongue.visible = mo > 0.24;
+      host.teeth.visible = mo > 0.16;
+      host.teeth.position.y = 0.022 + mo * 0.026;
+
+      // B. 眨眼（自然周期眨眼）
+      const blinkCycle = (tSec + blinkPhase) % 3.4;
+      const eyeScaleY = (blinkCycle > 3.22 && blinkCycle < 3.34) ? 0.08 : 1.0;
+
+      // C. 默认基础姿势（呼吸 + 说话点头 + 听众转头注视说话人）
+      let torsoLeanX = Math.sin(tSec * 2.2) * 0.03;
+      let torsoLeanZ = 0;
+      let torsoY = Math.sin(tSec * 2.4) * 0.018;
+      let headY = isSpeaking ? (-sideSign * 0.12 + Math.sin(tSec * 5.2) * 0.11) : (partnerDir * 0.34);
+      let headX = isSpeaking ? (-0.04 + mo * 0.11 + Math.sin(tSec * 6.0) * 0.05) : (Math.sin(tSec * 3.8) * 0.06);
+      let headZ = isSpeaking ? Math.sin(tSec * 3.6) * 0.09 : Math.sin(tSec * 1.9) * 0.05;
+
+      // 眼球朝向与眉毛表情
+      let pupilX = isSpeaking ? 0 : (partnerDir * 0.022);
+      let pupilY = 0;
+      let eyePop = 1.0;
+      let lBrowY = 0.425, rBrowY = 0.425, lBrowZ = 0, rBrowZ = 0;
+
+      // 手臂（默认：说话时大幅手舞足蹈比划，倾听时自然微摆）
+      let lShX = isSpeaking ? (-0.85 - Math.sin(tSec * 7.8) * 0.48) : (-0.28 + Math.sin(tSec * 2.0) * 0.08);
+      let lShZ = isSpeaking ? (0.36 + Math.cos(tSec * 6.2) * 0.28) : 0.14;
+      let lElX = isSpeaking ? (-0.75 - Math.sin(tSec * 7.8 + 0.8) * 0.38) : -0.45;
+
+      let rShX = isSpeaking ? (-0.80 - Math.cos(tSec * 7.4) * 0.46) : (-0.25 - Math.sin(tSec * 2.0) * 0.08);
+      let rShZ = isSpeaking ? (-0.36 - Math.sin(tSec * 6.0) * 0.28) : -0.14;
+      let rElX = isSpeaking ? (-0.72 - Math.cos(tSec * 7.4 + 0.6) * 0.38) : -0.45;
+
+      // D. 5 套专属「手舞足蹈」夸张脱口秀动作编排
+      if (slot === "roast_zoom" && isSpeaking) {
+        // 拍桌 + 指镜头疯狂吐槽
+        torsoLeanX = 0.22 + Math.sin(tSec * 9.0) * 0.05;
+        headX += 0.05;
+        lBrowY = 0.455; lBrowZ = 0.22; rBrowY = 0.415; rBrowZ = -0.14; // 经典挑眉坏笑
+        // 一手拍桌、一手举高指镜头
+        lShX = -1.35 + Math.sin(tSec * 12.0) * 0.35;
+        lShZ = 0.22;
+        lElX = -0.35;
+        rShX = -0.75 + Math.abs(Math.sin(tSec * 10.5)) * 0.65; // 节奏拍桌！
+        rShZ = -0.18;
+        rElX = -0.85;
+      } else if (slot === "deadpan_shrug") {
+        if (isSpeaking || host.baseX > 0) {
+          // 大惊失色高举双手摊手懵圈！
+          eyePop = 1.24;
+          lBrowY = 0.465; rBrowY = 0.465; lBrowZ = 0.18; rBrowZ = -0.18;
+          headZ = Math.sin(tSec * 5.5) * 0.18;
+          lShX = -0.95; lShZ = 0.88 + Math.sin(tSec * 8.0) * 0.15; lElX = -1.05;
+          rShX = -0.95; rShZ = -0.88 - Math.sin(tSec * 8.0) * 0.15; rElX = -1.05;
+        }
+      } else if (slot === "awkward_freeze") {
+        if (isSpeaking) {
+          // 翻大白眼仰天无语！
+          pupilY = 0.032; // 眼球翻到最顶！
+          lBrowY = 0.455; rBrowY = 0.455;
+          headX = -0.16;
+          lShX = -0.75; lShZ = 0.72; lElX = -0.95;
+          rShX = -0.75; rShZ = -0.72; rElX = -0.95;
+        }
+      } else if (slot === "mic_drop_outro") {
+        // 拍桌爆笑 + 双手高举挥舞收尾！
+        torsoY += Math.abs(Math.sin(tSec * 11.0)) * 0.065;
+        torsoLeanZ = Math.sin(tSec * 7.5) * 0.09;
+        headX = -0.06 + Math.sin(tSec * 11.0) * 0.10;
+        lShX = -1.65 + Math.sin(tSec * 11.0) * 0.42;
+        lShZ = 0.55;
+        lElX = -0.42;
+        rShX = -1.65 + Math.cos(tSec * 11.0) * 0.42;
+        rShZ = -0.55;
+        rElX = -0.42;
+      }
+
+      // 应用所有关节变换
+      host.torsoPivot.position.y = torsoY;
+      host.torsoPivot.rotation.set(torsoLeanX, 0, torsoLeanZ);
+      host.headPivot.rotation.set(headX, headY, headZ);
+
+      // 耳朵随说话兴奋度轻微抖动
+      const earWiggle = isSpeaking ? Math.sin(tSec * 10.0) * 0.12 : Math.sin(tSec * 2.5) * 0.04;
+      host.leftEar.rotation.z = (host.kind === "shiba" || host.kind === "orange_cat" || host.kind === "black_cat" ? 0.34 : 0) + earWiggle;
+      host.rightEar.rotation.z = (host.kind === "shiba" || host.kind === "orange_cat" || host.kind === "black_cat" ? -0.34 : 0) - earWiggle;
+
+      // 眼睛缩放、眨眼与瞳孔朝向
+      host.leftEye.scale.set(eyePop, eyePop * eyeScaleY, eyePop);
+      host.rightEye.scale.set(eyePop, eyePop * eyeScaleY, eyePop);
+      host.leftEye.userData.pupilGroup.position.set(pupilX, pupilY, 0);
+      host.rightEye.userData.pupilGroup.position.set(pupilX, pupilY, 0);
+
+      host.leftBrow.position.y = lBrowY;
+      host.rightBrow.position.y = rBrowY;
+      host.leftBrow.rotation.z = lBrowZ;
+      host.rightBrow.rotation.z = rBrowZ;
+
+      host.leftArm.shoulder.rotation.set(lShX, 0, lShZ);
+      host.leftArm.elbow.rotation.set(lElX, 0, 0);
+      host.rightArm.shoulder.rotation.set(rShX, 0, rShZ);
+      host.rightArm.elbow.rotation.set(rElX, 0, 0);
+    }
+
+    // =========================================================================
+    // 5. 剧本时间轴与 UI 字幕/梗卡/音效贴纸同步
+    // =========================================================================
+    let EPISODE = null;
+    let LIPSYNC_MAP = {};
+    let AUDIENCE_CLIPS = {};
+    let currentCutawaySrc = "";
+    let TIMELINE = [];
+    let TOTAL_MS = 1000;
+    let playTimer = null;
+    let playStartTs = 0;
+    let activeAudio = null;
+    let activeAudioBeatIdx = -1;
+
+    function escHtml(s) {
+      return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+
+    function renderHighlightedLine(line, words) {
+      let html = escHtml(line || "");
+      const uniq = [...new Set((words || []).filter(w => w && w.length >= 2))].sort((a, b) => b.length - a.length);
+      for (const w of uniq) {
+        const safeW = escHtml(w);
+        html = html.split(safeW).join(`<span class="hl-word">${safeW}</span>`);
+      }
+      return html;
+    }
+
+    function buildTimeline(ep) {
+      const rows = [];
+      let cursor = 0;
+      const beats = ep.beats || [];
+      for (let i = 0; i < beats.length; i++) {
+        const dur = Math.max(1200, Number(beats[i].audio_duration_ms || 3800));
+        rows.push({ idx: i, beat: beats[i], startMs: cursor, endMs: cursor + dur, durMs: dur });
+        cursor += dur;
+      }
+      TIMELINE = rows;
+      TOTAL_MS = Math.max(1200, cursor);
+    }
+
+    function findBeatAtMs(ms) {
+      const clamped = Math.max(0, Math.min(TOTAL_MS - 1, ms));
+      for (const row of TIMELINE) {
+        if (clamped >= row.startMs && clamped < row.endMs) return row;
+      }
+      return TIMELINE[TIMELINE.length - 1] || null;
+    }
+
+    function sampleLipsync(beatId, localMs) {
+      const entry = LIPSYNC_MAP[beatId];
+      if (!entry || !entry.open || !entry.open.length) {
+        const f = Math.abs(Math.sin(localMs * 0.022));
+        return { open: f * 0.78, shape: 1 + (Math.floor(localMs / 120) % 3) };
+      }
+      const idx = Math.max(0, Math.min(entry.open.length - 1, Math.floor((localMs / 1000) * 30)));
+      return {
+        open: (entry.open[idx] || 0) / 100.0,
+        shape: entry.shape ? (entry.shape[idx] || 0) : 1
+      };
+    }
+
+    const REACTION_EMOJIS = {
+      laugh: ["😂", "🤣", "👏", "😂", "🔥"],
+      shock: ["😱", "🤯", "☕", "😱", "⚡"],
+      confused: ["❓", "🐦", "👀", "❓", "😅"],
+      cheer: ["👏", "🔥", "👍", "🎉", "⭐"],
+    };
+
+    function renderDanmakuAndEmojis(beat, localMs, durMs) {
+      const layer = document.getElementById("danmakuLayer");
+      if (!layer) return;
+      const reaction = beat.audience_reaction || "none";
+      const dmList = beat.audience_danmaku || [];
+      const ratio = Math.max(0, Math.min(1, localMs / Math.max(1, durMs)));
+      if ((reaction === "none" && !dmList.length) || ratio < 0.22) {
+        layer.innerHTML = "";
+        return;
+      }
+      const p = (ratio - 0.22) / 0.78;
+      let html = "";
+      // 飘屏观众弹幕（最多 2 条，位于 19% / 26% 高空安全区不遮主角脸）
+      dmList.slice(0, 2).forEach((txt, i) => {
+        const laneTop = 18.5 + i * 6.5;
+        const speedP = Math.max(0, Math.min(1.15, p * 1.15 - i * 0.14));
+        const leftPct = 104 - speedP * 130;
+        const op = speedP > 0 && speedP < 1.05 ? 0.96 : 0;
+        if (op > 0) {
+          html += `<div class="dm-pill" style="top:${laneTop}%;left:${leftPct.toFixed(1)}%;opacity:${op};">💬 ${escHtml(txt)}</div>`;
+        }
+      });
+      // 右侧喷泉式笑哭/鼓掌/震惊表情雨
+      const emojis = REACTION_EMOJIS[reaction] || [];
+      emojis.forEach((em, ei) => {
+        const ep = Math.max(0, Math.min(1, p * 1.35 - ei * 0.13));
+        if (ep > 0.02 && ep < 0.98) {
+          const bottomPct = 26 + ep * 42;
+          const rightPct = 5 + ((ei * 7) % 16) + Math.sin(ep * 6 + ei) * 3.5;
+          const scale = 0.75 + Math.sin(ep * Math.PI) * 0.45;
+          const op = Math.sin(ep * Math.PI);
+          html += `<div class="emoji-pop" style="bottom:${bottomPct.toFixed(1)}%;right:${rightPct.toFixed(1)}%;opacity:${op.toFixed(2)};transform:scale(${scale.toFixed(2)});">${em}</div>`;
+        }
+      });
+      layer.innerHTML = html;
+    }
+
+    function shouldShowFlowCutaway(beat, localMs, durMs) {
+      const reaction = beat.audience_reaction || "none";
+      const clipUrl = AUDIENCE_CLIPS[reaction] || "";
+      if (!clipUrl) return { active: false, clipUrl: "", clipLocalSec: 0 };
+      const cutWindowMs = Math.min(1450, Math.floor(durMs * 0.42));
+      const cutStart = Math.max(600, durMs - cutWindowMs);
+      if (localMs >= cutStart) {
+        return { active: true, clipUrl, clipLocalSec: (localMs - cutStart) / 1000.0 };
+      }
+      return { active: false, clipUrl: "", clipLocalSec: 0 };
+    }
+
+    function renderAtMs(ms) {
+      if (!EPISODE || !TIMELINE.length) return;
+      ensureDuoCast(EPISODE.duo_preset_id || "pet_talkshow_duo");
+      const row = findBeatAtMs(ms);
+      if (!row) return;
+      const { idx, beat, startMs, durMs } = row;
+      const localMs = Math.max(0, ms - startMs);
+      const localRatio = Math.max(0, Math.min(1, localMs / Math.max(1, durMs)));
+      const tSec = ms / 1000.0;
+      const isRoaster = beat.speaker_id === "roaster";
+      const lip = sampleLipsync(beat.beat_id, localMs);
+
+      // 更新 3D 两位主角 + 3D 前排观众剪影互动
+      applyHostAnimation(leftHost, {
+        tSec,
+        isSpeaking: isRoaster,
+        mouthOpen: lip.open,
+        mouthShape: lip.shape,
+        slot: beat.motion_slot,
+        partnerDir: 1,
+        blinkPhase: 0.4,
+      });
+      applyHostAnimation(rightHost, {
+        tSec,
+        isSpeaking: !isRoaster,
+        mouthOpen: lip.open,
+        mouthShape: lip.shape,
+        slot: beat.motion_slot,
+        partnerDir: -1,
+        blinkPhase: 1.9,
+      });
+      animateForegroundCrowd(tSec, localRatio > 0.35 ? (beat.audience_reaction || "none") : "none");
+
+      // 检查是否切镜到 Gemini Flow 电影级台下观众反打镜头
+      const cutInfo = shouldShowFlowCutaway(beat, localMs, durMs);
+      const cutVid = document.getElementById("cutawayVideo");
+      if (cutVid) {
+        if (cutInfo.active) {
+          if (currentCutawaySrc !== cutInfo.clipUrl) {
+            currentCutawaySrc = cutInfo.clipUrl;
+            cutVid.dataset.firstFrameReady = "0";
+            cutVid.src = cutInfo.clipUrl;
+            cutVid.load();
+          }
+          cutVid.style.display = "block";
+          if (!IS_EXPORT && cutVid.paused && cutVid.readyState >= 2) {
+            cutVid.loop = true;
+            cutVid.play().catch(() => {});
+          }
+        } else {
+          cutVid.style.display = "none";
+          if (!IS_EXPORT && !cutVid.paused) {
+            try { cutVid.pause(); } catch (_) {}
+          }
+        }
+      }
+
+      // 道具与串灯律动
+      if (propGoldenPie) {
+        propGoldenPie.rotation.y = tSec * 1.4;
+        propGoldenPie.position.y = 0.87 + Math.sin(tSec * 3.0) * 0.02;
+      }
+      fairyBulbs.forEach((b, i) => {
+        const sc = 0.9 + 0.18 * Math.sin(tSec * 4.0 + i * 0.9);
+        b.scale.setScalar(sc);
+      });
+
+      // 3D 摄像机运镜（适配 9:16 竖屏完整框住双人+手舞足蹈手臂，支持特写推拉与真 3D 震屏）
+      const targetCamX = isRoaster ? -0.14 : 0.14;
+      let camZ = 6.20;
+      let camY = 1.46;
+      let shakeX = 0, shakeY = 0;
+      if (beat.motion_slot === "roast_zoom" || beat.camera_fx === "zoom_punch") {
+        camZ = 5.75 - Math.min(1, localRatio * 3.0) * 0.35;
+      } else if (beat.camera_fx === "slow_zoom") {
+        camZ = 6.25 - localRatio * 0.45;
+      } else if (beat.camera_fx === "shake") {
+        const amp = Math.max(0, 1 - localRatio * 2.0);
+        shakeX = Math.sin(localMs * 0.095) * 0.09 * amp;
+        shakeY = Math.cos(localMs * 0.115) * 0.07 * amp;
+        camZ = 5.65;
+      }
+      camera.position.set(targetCamX + shakeX, camY + shakeY, camZ);
+      camera.lookAt(targetCamX * 0.55, 1.22, 0);
+
+      renderer.render(scene, camera);
+
+      // 更新 2D 综艺 UI 叠加层（已精简顶部栏目胶囊与说话人铭牌，画面更干净清爽）
+      const pf = document.getElementById("topProgressFill");
+      if (pf) pf.style.width = `${Math.min(100, (ms / TOTAL_MS) * 100).toFixed(2)}%`;
+
+      const cardEl = document.getElementById("calloutCard");
+      if (beat.callout_card) {
+        cardEl.style.display = "block";
+        cardEl.textContent = `📌 ${beat.callout_card}`;
+        const popScale = localRatio < 0.14 ? 0.72 + (localRatio / 0.14) * 0.34 : 1.0;
+        cardEl.style.transform = `rotate(-1.5deg) scale(${popScale.toFixed(3)})`;
+      } else {
+        cardEl.style.display = "none";
+      }
+
+      const sfxEl = document.getElementById("sfxBadge");
+      const sticker = SFX_STICKERS[beat.sfx] || "";
+      const showSfx = sticker && (beat.sfx_timing === "start" ? localRatio < 0.42 : localRatio > 0.56);
+      sfxEl.style.display = showSfx ? "block" : "none";
+      if (showSfx) sfxEl.textContent = sticker;
+
+      renderDanmakuAndEmojis(beat, localMs, durMs);
+
+      document.getElementById("captionBox").innerHTML = renderHighlightedLine(beat.line, beat.highlight_words);
+      const hint = (idx === TIMELINE.length - 1 && EPISODE.douyin_copy && EPISODE.douyin_copy.comment_bait)
+        ? `💬 ${EPISODE.douyin_copy.comment_bait}`
+        : "";
+      const fh = document.getElementById("footerHint");
+      if (fh) fh.textContent = hint;
+    }
+
+    window.__loadComedyEpisode = function(episode, mediaMap) {
+      EPISODE = episode;
+      LIPSYNC_MAP = (mediaMap && mediaMap.lipsync) ? mediaMap.lipsync : {};
+      AUDIENCE_CLIPS = (mediaMap && mediaMap.audience_clips) ? mediaMap.audience_clips : {};
+      currentCutawaySrc = "";
+      buildTimeline(EPISODE);
+      renderAtMs(0);
+      return { ok: true, total_ms: TOTAL_MS, beats: TIMELINE.length, engine: "threejs_talkinghead_3d" };
+    };
+
+    window.__getTotalDurationMs = function() {
+      return TOTAL_MS;
+    };
+
+    window.__seekToMsAsync = async function(ms) {
+      renderAtMs(ms);
+      const cutVid = document.getElementById("cutawayVideo");
+      const row = findBeatAtMs(ms);
+      if (cutVid && cutVid.style.display !== "none" && currentCutawaySrc && row) {
+        if (cutVid.dataset.firstFrameReady !== "1") {
+          await new Promise((resolve) => {
+            if (cutVid.readyState >= 2) { cutVid.dataset.firstFrameReady = "1"; return resolve(); }
+            const done = () => { cutVid.dataset.firstFrameReady = "1"; resolve(); };
+            cutVid.addEventListener("loadeddata", done, { once: true });
+            setTimeout(done, 1500);
+          });
+        }
+        const localMs = Math.max(0, ms - row.startMs);
+        const ci = shouldShowFlowCutaway(row.beat, localMs, row.durMs);
+        const dur = Number.isFinite(cutVid.duration) && cutVid.duration > 0.2 ? cutVid.duration : 4.0;
+        const targetT = ci.clipLocalSec % dur;
+        if (Math.abs((cutVid.currentTime || 0) - targetT) > 0.025) {
+          await new Promise((resolve) => {
+            cutVid.addEventListener("seeked", () => resolve(), { once: true });
+            try { cutVid.currentTime = targetT; } catch (_) { resolve(); }
+            setTimeout(resolve, 250);
+          });
+        }
+      }
+      await new Promise(r => requestAnimationFrame(r));
+      return true;
+    };
+
+    window.__playPreview = function() {
+      if (!EPISODE || !TIMELINE.length) return;
+      if (playTimer) cancelAnimationFrame(playTimer);
+      playStartTs = performance.now();
+      activeAudioBeatIdx = -1;
+      const tick = (now) => {
+        const elapsed = now - playStartTs;
+        if (elapsed >= TOTAL_MS) {
+          renderAtMs(TOTAL_MS - 1);
+          return;
+        }
+        renderAtMs(elapsed);
+        const row = findBeatAtMs(elapsed);
+        if (row && row.idx !== activeAudioBeatIdx) {
+          activeAudioBeatIdx = row.idx;
+          if (activeAudio) { try { activeAudio.pause(); } catch (_) {} }
+          if (row.beat.audio_url) {
+            activeAudio = new Audio(row.beat.audio_url);
+            activeAudio.play().catch(() => {});
+          }
+        }
+        playTimer = requestAnimationFrame(tick);
+      };
+      playTimer = requestAnimationFrame(tick);
+    };
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === "loadComedyEpisode" && msg.episode) {
+        window.__loadComedyEpisode(msg.episode, msg.mediaMap);
+        if (msg.autoPlay) window.__playPreview();
+      } else if (msg.type === "playPreview") {
+        window.__playPreview();
+      } else if (msg.type === "seekMs" && typeof msg.ms === "number") {
+        renderAtMs(msg.ms);
+      }
+    });
+
+    // 初始空载也渲染一帧漂亮演播厅避免黑屏
+    ensureDuoCast("pet_talkshow_duo");
+    renderer.render(scene, camera);
+  </script>
+</body>
+</html>

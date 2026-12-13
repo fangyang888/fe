@@ -26,6 +26,15 @@ T = TypeVar("T", bound=BaseModel)
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
+# 主备模型默认路由：Gemini 免费层优先 -> 阿里云百炼 Qwen 兜底 -> 通用 OpenAI 兼容端点兜底
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_GEMINI_FAST_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_STRONG_MODEL = "gemini-3.5-flash"
+
+DASHSCOPE_OPENAI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_QWEN_FAST_MODEL = "qwen-turbo"
+DEFAULT_QWEN_STRONG_MODEL = "qwen-plus"
+
 
 class ModelTier(str, Enum):
     """LLM 能力档位枚举。"""
@@ -39,6 +48,7 @@ class LLMResponse(BaseModel):
 
     content: str
     model: str = ""
+    provider: str = ""
     tier: ModelTier = ModelTier.FAST
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -184,7 +194,7 @@ class BaseK12LLM(ABC):
 
 
 class OpenAIK12LLM(BaseK12LLM):
-    """基于 OpenAI 兼容协议（支持 DashScope / OpenAI / DeepSeek 等）的模型分级实现。"""
+    """基于 OpenAI 兼容协议（支持 Gemini / DashScope Qwen / OpenAI / DeepSeek 等）的模型分级实现。"""
 
     def __init__(
         self,
@@ -193,9 +203,11 @@ class OpenAIK12LLM(BaseK12LLM):
         api_key: str | None = None,
         fast_model: str | None = None,
         strong_model: str | None = None,
+        provider_name: str = "openai",
         timeout: float = 60.0,
     ) -> None:
         load_dotenv()
+        self.provider_name = provider_name
         self.base_url = base_url or os.getenv("OPENAI_BASE_URL")
         self.api_key = api_key or os.getenv("OPENAI_API_KEY")
         default_model = os.getenv("OPENAI_DEFAULT_MODEL") or "gpt-4o-mini"
@@ -205,12 +217,15 @@ class OpenAIK12LLM(BaseK12LLM):
         )
 
         if not self.api_key:
-            raise ValueError("未找到大模型 API Key，请检查 .env 中的 OPENAI_API_KEY 或改用 MockK12LLM 离线运行")
+            raise ValueError("未找到大模型 API Key，请检查 .env 中的 GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENAI_API_KEY")
 
         self._client = OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=timeout)
 
     def resolve_model(self, tier: ModelTier) -> str:
         return self.strong_model if tier == ModelTier.STRONG else self.fast_model
+
+    def describe(self) -> str:
+        return f"{self.provider_name}（fast={self.fast_model} / strong={self.strong_model}）"
 
     def complete(
         self,
@@ -222,35 +237,103 @@ class OpenAIK12LLM(BaseK12LLM):
         json_mode: bool = False,
     ) -> LLMResponse:
         model_name = self.resolve_model(tier)
+        effective_max_tokens = max(int(max_tokens), 1024) if self.provider_name == "gemini" else int(max_tokens)
         kwargs: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": effective_max_tokens,
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if self.provider_name == "gemini":
+            # 防止 Gemini 思考模型在长结构化 JSON 上耗时 60s+，将 reasoning_effort 设为 low 提速 10~15 倍
+            kwargs["reasoning_effort"] = os.getenv("GEMINI_REASONING_EFFORT", "low").strip() or "low"
 
         try:
             resp = self._client.chat.completions.create(**kwargs)
         except Exception:
-            # 某些 OpenAI 兼容网关不支持 response_format=json_object，自动降级为纯文本重试一次
-            if json_mode:
+            # 某些 OpenAI 兼容网关不支持 response_format 或 reasoning_effort，自动降级重试一次
+            if json_mode or "reasoning_effort" in kwargs:
                 kwargs.pop("response_format", None)
+                kwargs.pop("reasoning_effort", None)
                 resp = self._client.chat.completions.create(**kwargs)
             else:
                 raise
 
         choice = resp.choices[0]
-        content = choice.message.content or ""
+        content = (choice.message.content or "").strip()
+        if not content:
+            raise RuntimeError(f"{self.provider_name}({model_name}) 返回空响应")
         usage = getattr(resp, "usage", None)
         return LLMResponse(
             content=content,
             model=model_name,
+            provider=self.provider_name,
             tier=tier,
             prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
         )
+
+
+class FallbackK12LLM(BaseK12LLM):
+    """多引擎自动降级路由器（默认：Gemini 优先 → 阿里云百炼 Qwen 兜底 → OpenAI 兼容兜底）。
+
+    任意主引擎发生超时、限流（429）、鉴权或空响应异常时，自动无缝切换至下一顺位引擎，
+    业务层与单测无感知。
+    """
+
+    def __init__(self, providers: list[tuple[str, BaseK12LLM]]) -> None:
+        if not providers:
+            raise ValueError("FallbackK12LLM 至少需要一个可用 provider")
+        self.providers = list(providers)
+        self.last_used_provider: str = ""
+        self.last_error: str = ""
+        self.fallback_count: int = 0
+
+    @property
+    def provider_names(self) -> list[str]:
+        return [name for name, _ in self.providers]
+
+    def describe(self) -> str:
+        parts: list[str] = []
+        for name, llm in self.providers:
+            if isinstance(llm, OpenAIK12LLM):
+                parts.append(f"{name}({llm.fast_model}/{llm.strong_model})")
+            else:
+                parts.append(name)
+        return " → 兜底 ".join(parts)
+
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        tier: ModelTier = ModelTier.FAST,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+        json_mode: bool = False,
+    ) -> LLMResponse:
+        errors: list[str] = []
+        for idx, (name, provider) in enumerate(self.providers):
+            try:
+                resp = provider.complete(
+                    messages,
+                    tier=tier,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    json_mode=json_mode,
+                )
+                self.last_used_provider = name
+                if idx > 0:
+                    self.fallback_count += 1
+                if not resp.provider:
+                    resp = resp.model_copy(update={"provider": name})
+                return resp
+            except Exception as exc:
+                msg = f"{name}: {exc}"
+                errors.append(msg)
+                self.last_error = msg
+        raise RuntimeError("所有 LLM 引擎均调用失败：" + " | ".join(errors))
 
 
 @dataclass
@@ -318,11 +401,59 @@ class MockK12LLM(BaseK12LLM):
         )
 
 
-def build_default_llm(*, allow_none: bool = False) -> BaseK12LLM | None:
-    """尝试从 `.env` 构建默认 OpenAIK12LLM；无 API Key 时按 `allow_none` 决定返回 None 或抛错。"""
+def build_default_llm(*, allow_none: bool = False, prefer_gemini: bool = True) -> BaseK12LLM | None:
+    """从 `.env` 构建统一 LLM 路由链：默认 **Gemini 优先 → 阿里云百炼 Qwen 兜底 → OpenAI 兼容兜底**。
+
+    环境变量约定：
+    - Gemini（主引擎）：`GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）、可选 `GEMINI_FAST_MODEL` / `GEMINI_STRONG_MODEL`
+    - 阿里云百炼 Qwen（第一兜底）：`DASHSCOPE_API_KEY`、可选 `QWEN_FAST_MODEL` / `QWEN_STRONG_MODEL`
+    - 通用 OpenAI 兼容（第二兜底）：`OPENAI_API_KEY` + `OPENAI_BASE_URL`
+    """
     load_dotenv()
-    if not os.getenv("OPENAI_API_KEY"):
+    providers: list[tuple[str, BaseK12LLM]] = []
+
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    if prefer_gemini and gemini_key:
+        providers.append(
+            (
+                "gemini",
+                OpenAIK12LLM(
+                    provider_name="gemini",
+                    base_url=(os.getenv("GEMINI_BASE_URL") or GEMINI_OPENAI_BASE_URL).strip(),
+                    api_key=gemini_key,
+                    fast_model=(os.getenv("GEMINI_FAST_MODEL") or DEFAULT_GEMINI_FAST_MODEL).strip(),
+                    strong_model=(os.getenv("GEMINI_STRONG_MODEL") or DEFAULT_GEMINI_STRONG_MODEL).strip(),
+                    timeout=45.0,
+                ),
+            )
+        )
+
+    dashscope_key = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
+    if dashscope_key:
+        providers.append(
+            (
+                "qwen",
+                OpenAIK12LLM(
+                    provider_name="qwen",
+                    base_url=(os.getenv("DASHSCOPE_LLM_BASE_URL") or DASHSCOPE_OPENAI_BASE_URL).strip(),
+                    api_key=dashscope_key,
+                    fast_model=(os.getenv("QWEN_FAST_MODEL") or DEFAULT_QWEN_FAST_MODEL).strip(),
+                    strong_model=(os.getenv("QWEN_STRONG_MODEL") or DEFAULT_QWEN_STRONG_MODEL).strip(),
+                    timeout=45.0,
+                ),
+            )
+        )
+
+    openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if openai_key:
+        providers.append(("openai", OpenAIK12LLM(provider_name="openai", api_key=openai_key, timeout=45.0)))
+
+    if not providers:
         if allow_none:
             return None
-        raise ValueError("未配置 OPENAI_API_KEY，请先配置 .env 或传入自定义 BaseK12LLM / MockK12LLM")
-    return OpenAIK12LLM()
+        raise ValueError(
+            "未配置 GEMINI_API_KEY / DASHSCOPE_API_KEY / OPENAI_API_KEY，请先配置 .env 或传入自定义 BaseK12LLM / MockK12LLM"
+        )
+    if len(providers) == 1:
+        return providers[0][1]
+    return FallbackK12LLM(providers)

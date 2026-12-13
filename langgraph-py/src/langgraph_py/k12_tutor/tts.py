@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import base64
 from concurrent.futures import Future, ThreadPoolExecutor
 import hashlib
 import io
@@ -29,6 +30,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 from typing import Any
 import wave
 
@@ -40,8 +42,67 @@ from .store import K12StudyStore
 DEFAULT_AUDIO_CACHE_DIR = Path("data/k12_audio")
 DEFAULT_TTS_MODEL = "qwen3-tts-flash"
 DEFAULT_COSYVOICE_MODEL = "cosyvoice-v3-flash"
-# 参考单价：0.8 元 / 万字符（Qwen3-TTS-Flash / CosyVoice Flash 档位，仅用于统计估算）
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+FALLBACK_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+# 参考单价：0.8 元 / 万字符（Qwen3-TTS-Flash / CosyVoice Flash 档位，仅用于统计估算；Gemini 免费层为 0 元）
 ESTIMATED_RMB_PER_10K_CHARS = 0.8
+
+# 逻辑教学角色 -> Gemini TTS 预置拟人音色（支持中英双语自然混读）
+GEMINI_TTS_VOICE_PRESETS: dict[str, str] = {
+    "teacher_bilingual": "Kore",   # 温柔清晰双语女声（讲课 / 听写 / 绘本姐姐）
+    "kid_girl": "Aoede",           # 清甜活泼女声（Sarah / Chen Jie / 小女孩）
+    "kid_boy": "Puck",             # 阳光活泼男声（Mike / Wu Binbin / 农夫 / 小男孩）
+    "narrator_us": "Zephyr",       # 自然美音/柔和叙述女声
+    "narrator_uk": "Fenrir",       # 沉稳清晰男声（古文 / 长辈旁白）
+    # --- 脱口秀/小品/访谈表演腔调音色（仅模拟表演风格，绝不冒充真实名人声纹） ---
+    "comedy_deadpan_host": "Charon",       # 冷面幽默名嘴反讽男声（慢条斯理、松弛冷幽默）
+    "comedy_deadpan_sidekick": "Puck",     # 机灵接梗搭档
+    "comedy_anchor_serious": "Orus",       # 庄重权威播音腔（一本正经胡说八道反差感）
+    "comedy_anchor_sidekick": "Kore",      # 清脆电视女搭档惊叹接梗
+    "comedy_dongbei_uncle": "Fenrir",      # 东北喜剧小品大爷唠嗑腔（厚实豪爽带笑意）
+    "comedy_dongbei_auntie": "Aoede",      # 东北爽朗大姐捧哏唠嗑腔（利索泼辣反问）
+    "comedy_roaster_fast": "Puck",         # 毒舌脱口秀/相声逗哏（语速轻快带坏笑）
+    "comedy_shrug_sidekick": "Fenrir",     # 憨萌相声捧哏（无辜懵圈拉长音）
+}
+
+# 脱口秀专属表演指令（仅对 comedy_* 音色生效，0 元激活 Gemini Native Audio 表演力）
+GEMINI_TTS_STYLE_PROMPTS: dict[str, str] = {
+    "comedy_deadpan_host": (
+        "Perform the following Chinese talk-show satire line in a crisp, dryly humorous interview-host style: "
+        "natural brisk short-video comedy rhythm with one brief ironic pause before the punchline, wry amused undertone, never dragging or slow. "
+        "Speak ONLY the line below:"
+    ),
+    "comedy_deadpan_sidekick": (
+        "Perform the following Chinese comedy co-host line with genuine playful curiosity, slight innocent bewilderment, "
+        "natural lively conversational inflection and comic timing. Speak ONLY the line below:"
+    ),
+    "comedy_anchor_serious": (
+        "Perform the following Chinese satirical line in a super formal, authoritative, dead-serious TV news anchor broadcast tone, "
+        "crisp diction and grave solemn cadence to create hilarious deadpan contrast with the absurd content. Speak ONLY the line below:"
+    ),
+    "comedy_anchor_sidekick": (
+        "Perform the following Chinese TV co-anchor reaction line in a crisp, bright broadcast voice mixed with sudden comical surprise "
+        "and expressive upward inflection. Speak ONLY the line below:"
+    ),
+    "comedy_dongbei_uncle": (
+        "Perform the following Chinese comedy sketch line like a charismatic, witty Northeastern Chinese sitcom uncle chatting warmly on stage: "
+        "relaxed earthy storytelling rhythm, mischievous chuckle, expressive stress on punchline words, humorous pauses and playful sarcasm. "
+        "Speak ONLY the line below:"
+    ),
+    "comedy_dongbei_auntie": (
+        "Perform the following Chinese comedy sketch line like a lively, outspoken, warm-hearted Northeastern Chinese sitcom auntie bantering on stage: "
+        "punchy energetic cadence, hilarious rhetorical-question intonation, crisp comedic timing and hearty amusement. "
+        "Speak ONLY the line below:"
+    ),
+    "comedy_roaster_fast": (
+        "Perform the following Chinese stand-up comedy roast line in a fast, cheeky, expressive comedian voice: "
+        "punchy rhythm, playful smirk in the voice, crisp comedic emphasis on the twist. Speak ONLY the line below:"
+    ),
+    "comedy_shrug_sidekick": (
+        "Perform the following Chinese comedy straight-man line in an innocent, hilariously puzzled, bemused everyday buddy voice "
+        "with natural comedic pauses and playful disbelief. Speak ONLY the line below:"
+    ),
+}
 
 # 逻辑教学角色 -> 阿里云百炼 Qwen3-TTS-Flash 预置中英音色（HTTPS 稳定直连，原生 WAV）
 QWEN_TTS_VOICE_PRESETS: dict[str, str] = {
@@ -50,6 +111,14 @@ QWEN_TTS_VOICE_PRESETS: dict[str, str] = {
     "kid_boy": "Ethan",               # 阳光清晰男声（Mike / Wu Binbin）
     "narrator_us": "Jennifer",        # 标准美音女声朗读
     "narrator_uk": "Ryan",            # 沉稳清晰男声朗读
+    "comedy_deadpan_host": "Ryan",
+    "comedy_deadpan_sidekick": "Ethan",
+    "comedy_anchor_serious": "Ryan",
+    "comedy_anchor_sidekick": "Cherry",
+    "comedy_dongbei_uncle": "Ryan",
+    "comedy_dongbei_auntie": "Serena",
+    "comedy_roaster_fast": "Ethan",
+    "comedy_shrug_sidekick": "Ryan",
 }
 
 # 逻辑教学角色 -> 阿里云百炼 CosyVoice 预置中英双语音色（支持直接传入原始音色 ID 透传）
@@ -143,6 +212,29 @@ def resolve_cosyvoice_voice(voice: str, *, model: str = DEFAULT_TTS_MODEL) -> st
     if (model or "").lower().startswith("qwen"):
         return QWEN_TTS_VOICE_PRESETS.get(clean, clean)
     return VOICE_PRESETS.get(clean, clean)
+
+
+def resolve_gemini_tts_voice(voice: str) -> str:
+    """将教学逻辑角色名映射为 Gemini TTS 预置音色名（传入原始 Gemini 音色名时原样透传）。"""
+    clean = (voice or "teacher_bilingual").strip()
+    return GEMINI_TTS_VOICE_PRESETS.get(clean, clean)
+
+
+def pcm_to_wav_bytes(
+    pcm_bytes: bytes,
+    *,
+    sample_rate: int = 24000,
+    channels: int = 1,
+    sample_width: int = 2,
+) -> bytes:
+    """将原始 Linear-16 PCM 字节流封装为标准 WAV（供 Gemini `audio/L16` 响应复用）。"""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sample_width)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
 
 
 def infer_voice_for_speaker(speaker: str) -> str:
@@ -367,6 +459,235 @@ class MacOSSayFallbackTTS(BaseK12TTS):
             if conv.returncode != 0 or not wav_path.exists():
                 raise RuntimeError(f"afconvert 转换 WAV 失败：{conv.stderr.strip()}")
             return wav_path.read_bytes(), "wav"
+
+
+def resolve_gemini_api_key(explicit_key: str | None = None) -> str:
+    """按优先级解析 Google AI Studio Gemini API Key（支持 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）。"""
+    load_dotenv(override=False)
+    if explicit_key and explicit_key.strip():
+        return explicit_key.strip()
+    return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+
+class GeminiTTSProvider(BaseK12TTS):
+    """Google Gemini 原生语音合成引擎（免费层可用，默认 `gemini-3.8-flash-lite-tts`，原生中英双语 WAV）。"""
+
+    provider_name = "gemini_tts"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        fallback_model: str | None = None,
+        timeout_sec: float = 25.0,
+        http_post: Any | None = None,
+    ) -> None:
+        self.api_key = resolve_gemini_api_key(api_key)
+        if not self.api_key:
+            raise ValueError("未检测到 Gemini API Key：请在 .env 中配置 GEMINI_API_KEY。")
+        self.model_name = (model or os.getenv("GEMINI_TTS_MODEL") or DEFAULT_GEMINI_TTS_MODEL).strip()
+        self.fallback_model = (
+            fallback_model
+            if fallback_model is not None
+            else (os.getenv("GEMINI_TTS_FALLBACK_MODEL") or FALLBACK_GEMINI_TTS_MODEL).strip()
+        )
+        self.timeout_sec = float(timeout_sec)
+        self._http_post = http_post
+
+    @staticmethod
+    def _build_prompt(text: str, *, rate: float, voice: str = "") -> str:
+        clean = normalize_tts_text(text)
+        style_dir = GEMINI_TTS_STYLE_PROMPTS.get((voice or "").strip())
+        if style_dir:
+            return f"{style_dir}\n{clean}"
+        if rate <= 0.8:
+            return f"Read the following text slowly and clearly for primary school students:\n{clean}"
+        if rate >= 1.15:
+            return f"Read the following text in a lively, brisk tone:\n{clean}"
+        return f"Read the following text naturally and clearly:\n{clean}"
+
+    @staticmethod
+    def _parse_sample_rate(mime_type: str, default: int = 24000) -> int:
+        m = re.search(r"rate=(\d+)", mime_type or "")
+        if m:
+            try:
+                return max(8000, min(96000, int(m.group(1))))
+            except ValueError:
+                pass
+        return default
+
+    def _call_model(self, model_name: str, text: str, *, voice: str, rate: float) -> tuple[bytes, str]:
+        import httpx
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        resolved_voice = resolve_gemini_tts_voice(voice)
+        payload = {
+            "contents": [{"parts": [{"text": self._build_prompt(text, rate=rate, voice=voice)}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": resolved_voice},
+                    }
+                },
+            },
+        }
+        post_fn = self._http_post or httpx.post
+        resp = post_fn(
+            url,
+            params={"key": self.api_key},
+            json=payload,
+            timeout=self.timeout_sec,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gemini TTS ({model_name}) HTTP {resp.status_code}: {resp.text[:240]}")
+
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        parts = (((candidates[0] if candidates else {}) or {}).get("content") or {}).get("parts") or []
+        inline: dict[str, Any] = {}
+        for part in parts:
+            if isinstance(part, dict) and isinstance(part.get("inlineData"), dict):
+                inline = part["inlineData"]
+                break
+        b64_data = str(inline.get("data") or "").strip()
+        if not b64_data:
+            raise RuntimeError(f"Gemini TTS ({model_name}) 未返回音频数据：{str(data)[:200]}")
+
+        raw = base64.b64decode(b64_data)
+        if not raw:
+            raise RuntimeError(f"Gemini TTS ({model_name}) 返回空音频字节。")
+        mime = str(inline.get("mimeType") or "").lower()
+        if raw[:4] == b"RIFF":
+            return repair_streaming_wav_header(raw), "wav"
+        if "mpeg" in mime or "mp3" in mime:
+            return raw, "mp3"
+        sr = self._parse_sample_rate(mime, default=24000)
+        return pcm_to_wav_bytes(raw, sample_rate=sr), "wav"
+
+    def synthesize_raw(
+        self,
+        text: str,
+        *,
+        voice: str = "teacher_bilingual",
+        rate: float = 1.0,
+        fmt: str = "wav",
+    ) -> tuple[bytes, str]:
+        try:
+            return self._call_model(self.model_name, text, voice=voice, rate=rate)
+        except Exception as primary_exc:
+            if self.fallback_model and self.fallback_model != self.model_name:
+                # 仅在非明显鉴权/限流错误或模型临时不可用时尝试次级 Gemini TTS 模型
+                err_low = str(primary_exc).lower()
+                if "401" not in err_low and "403" not in err_low:
+                    return self._call_model(self.fallback_model, text, voice=voice, rate=rate)
+            raise
+
+
+class FallbackTTSProvider(BaseK12TTS):
+    """多云端 TTS 主备自动路由器（默认：Gemini TTS 免费优先 → 阿里云百炼 Qwen3-TTS 兜底）。
+
+    内置 429 限流短冷却（默认 45 秒），批量听写/多幕配音触发 Gemini 免费层限流时自动直连百炼不卡顿，
+    冷却结束后自动恢复探测免费 Gemini。
+    """
+
+    def __init__(
+        self,
+        providers: list[tuple[str, BaseK12TTS]],
+        *,
+        cooldown_sec: float = 45.0,
+    ) -> None:
+        if not providers:
+            raise ValueError("FallbackTTSProvider 至少需要一个可用 TTS provider")
+        self.providers = list(providers)
+        self.cooldown_sec = max(0.0, float(cooldown_sec))
+        self.provider_name = self.providers[0][1].provider_name
+        self.model_name = self.providers[0][1].model_name
+        self.last_used_provider: str = ""
+        self.last_used_model: str = ""
+        self.last_error: str = ""
+        self.fallback_count: int = 0
+        self._cooldown_until: dict[str, float] = {}
+        self._lock = threading.RLock()
+
+    @property
+    def provider_names(self) -> list[str]:
+        return [name for name, _ in self.providers]
+
+    def describe(self) -> str:
+        parts: list[str] = []
+        for name, prov in self.providers:
+            parts.append(f"{name}({prov.model_name})")
+        return " → 兜底 ".join(parts)
+
+    def synthesize_raw(
+        self,
+        text: str,
+        *,
+        voice: str = "teacher_bilingual",
+        rate: float = 1.0,
+        fmt: str = "wav",
+    ) -> tuple[bytes, str]:
+        now = time.monotonic()
+        errors: list[str] = []
+        skipped_cooled: list[tuple[int, str, BaseK12TTS]] = []
+
+        for idx, (name, prov) in enumerate(self.providers):
+            with self._lock:
+                cool_until = self._cooldown_until.get(name, 0.0)
+            if cool_until > now and idx < len(self.providers) - 1:
+                skipped_cooled.append((idx, name, prov))
+                continue
+            try:
+                raw, actual_fmt = prov.synthesize_raw(text, voice=voice, rate=rate, fmt=fmt)
+                with self._lock:
+                    self.last_used_provider = name
+                    self.last_used_model = prov.model_name
+                    self._cooldown_until.pop(name, None)
+                    if idx > 0:
+                        self.fallback_count += 1
+                return raw, actual_fmt
+            except Exception as exc:
+                msg = f"{name}: {exc}"
+                errors.append(msg)
+                low = str(exc).lower()
+                with self._lock:
+                    self.last_error = msg
+                    if self.cooldown_sec > 0 and ("429" in low or "quota" in low or "resource_exhausted" in low):
+                        self._cooldown_until[name] = time.monotonic() + self.cooldown_sec
+
+        # 如果所有非冷却引擎都失败了，再给冷却中的引擎最后一次机会
+        for idx, name, prov in skipped_cooled:
+            try:
+                raw, actual_fmt = prov.synthesize_raw(text, voice=voice, rate=rate, fmt=fmt)
+                with self._lock:
+                    self.last_used_provider = name
+                    self.last_used_model = prov.model_name
+                    self._cooldown_until.pop(name, None)
+                return raw, actual_fmt
+            except Exception as exc:
+                errors.append(f"{name}: {exc}")
+
+        raise RuntimeError("所有云端 TTS 引擎均合成失败：" + " | ".join(errors))
+
+
+def is_live_tts_provider(provider: BaseK12TTS | None) -> bool:
+    """判断当前 TTS 主引擎是否为真实云端引擎（Gemini TTS / 百炼 TTS / 主备路由）。"""
+    return isinstance(provider, (GeminiTTSProvider, DashScopeCosyVoiceTTS, FallbackTTSProvider))
+
+
+def describe_tts_provider(provider: BaseK12TTS | None) -> str:
+    """返回面向 Web 顶部状态栏的简洁中文 TTS 引擎描述。"""
+    if isinstance(provider, FallbackTTSProvider):
+        return f"智能语音：{provider.describe()}"
+    if isinstance(provider, GeminiTTSProvider):
+        return f"Gemini 免费配音（{provider.model_name}）"
+    if isinstance(provider, DashScopeCosyVoiceTTS):
+        return f"阿里云百炼（{provider.model_name}）"
+    if provider is not None:
+        return f"离线模式（{provider.provider_name}）"
+    return "未启用 TTS"
 
 
 def resolve_dashscope_api_key(explicit_key: str | None = None) -> str:
@@ -903,11 +1224,22 @@ class K12TTSService:
         if repeat > 1 and actual_fmt != "wav":
             dur = dur * repeat + repeat_pause_ms * (repeat - 1)
 
+        actual_provider_name = (
+            used_provider.last_used_provider
+            if isinstance(used_provider, FallbackTTSProvider) and used_provider.last_used_provider
+            else used_provider.provider_name
+        )
+        actual_model_name = (
+            used_provider.last_used_model
+            if isinstance(used_provider, FallbackTTSProvider) and used_provider.last_used_model
+            else used_provider.model_name
+        )
+
         if self.store:
             self.store.upsert_audio_cache(
                 cache_key=cache_key,
-                provider=used_provider.provider_name,
-                model=used_provider.model_name,
+                provider=actual_provider_name,
+                model=actual_model_name,
                 voice=voice,
                 rate=rate,
                 fmt=actual_fmt,
@@ -930,8 +1262,8 @@ class K12TTSService:
         return AudioAsset(
             cache_key=cache_key,
             text=norm_text,
-            provider=used_provider.provider_name,
-            model=used_provider.model_name,
+            provider=actual_provider_name,
+            model=actual_model_name,
             voice=voice,
             rate=float(rate),
             fmt=actual_fmt,
@@ -1146,14 +1478,55 @@ def build_default_tts(
     cache_dir: str | Path = DEFAULT_AUDIO_CACHE_DIR,
     store: K12StudyStore | None = None,
     model: str | None = None,
+    prefer_gemini: bool | None = None,
 ) -> K12TTSService:
-    """按运行模式构造默认 `K12TTSService`（默认离线 Mock/兜底 0 费用，开启 `use_env_tts=True` 启用百炼 CosyVoice）。"""
+    """按运行模式构造默认 `K12TTSService`。
+
+    - `use_env_tts=False`：离线 Mock/本机兜底（0 API 费用，供单测和离线预览）；
+    - `use_env_tts=True`：自动装配三级云端语音路由：
+      默认 **Gemini TTS 免费优先（`gemini-3.8-flash-lite-tts`）→ 阿里云百炼兜底（`qwen3-tts-flash`）→ macOS 本地兜底**；
+      可通过 `.env` 的 `K12_TTS_PRIMARY=bailian` 反转优先顺序。
+    """
     load_dotenv(override=False)
     fallback: BaseK12TTS | None = MacOSSayFallbackTTS() if MacOSSayFallbackTTS.is_available() else MockK12TTS()
 
     provider: BaseK12TTS
-    if use_env_tts and resolve_dashscope_api_key():
-        provider = DashScopeCosyVoiceTTS(model=model)
+    if use_env_tts:
+        primary_env = (os.getenv("K12_TTS_PRIMARY") or "gemini").strip().lower()
+        use_gemini_first = (primary_env not in ("bailian", "dashscope", "qwen")) if prefer_gemini is None else prefer_gemini
+        cloud_providers: list[tuple[str, BaseK12TTS]] = []
+
+        gemini_key = resolve_gemini_api_key()
+        dashscope_key = resolve_dashscope_api_key()
+
+        gemini_prov: BaseK12TTS | None = (
+            GeminiTTSProvider(api_key=gemini_key, model=model if (model and "gemini" in model.lower()) else None)
+            if gemini_key
+            else None
+        )
+        dashscope_prov: BaseK12TTS | None = (
+            DashScopeCosyVoiceTTS(api_key=dashscope_key, model=model if (model and "gemini" not in model.lower()) else None)
+            if dashscope_key
+            else None
+        )
+
+        if use_gemini_first:
+            if gemini_prov is not None:
+                cloud_providers.append(("gemini", gemini_prov))
+            if dashscope_prov is not None:
+                cloud_providers.append(("dashscope", dashscope_prov))
+        else:
+            if dashscope_prov is not None:
+                cloud_providers.append(("dashscope", dashscope_prov))
+            if gemini_prov is not None:
+                cloud_providers.append(("gemini", gemini_prov))
+
+        if len(cloud_providers) >= 2:
+            provider = FallbackTTSProvider(cloud_providers)
+        elif len(cloud_providers) == 1:
+            provider = cloud_providers[0][1]
+        else:
+            provider = MockK12TTS()
     else:
         provider = MockK12TTS()
 

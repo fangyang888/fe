@@ -45,7 +45,7 @@ from .english_verifier import verify_english_sentence, verify_english_spelling
 from .expander import KnowledgeExpander
 from .knowledge_map import PRIMARY_MATH_TOPICS, PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .lesson_tutor import LessonTutor
-from .llm import BaseK12LLM, OpenAIK12LLM, build_default_llm
+from .llm import BaseK12LLM, FallbackK12LLM, OpenAIK12LLM, build_default_llm
 from .math_verifier import verify_choice_answer, verify_math_answer
 from .mistake_coach import MistakeCoach
 from .paper_grader import CONCEPTS_KB_ID, DEFAULT_K12_KB_DIR, TEXTBOOK_KB_ID, K12PaperGrader
@@ -59,11 +59,23 @@ from .tts import (
     DialogueTurn,
     K12TTSService,
     build_default_tts,
+    describe_tts_provider,
+    is_live_tts_provider,
     mime_type_for_format,
+)
+from .video import (
+    DEFAULT_VIDEO_CACHE_DIR,
+    ExportPrerequisiteError,
+    K12VideoExporter,
+    StoryboardGenerator,
+    VideoAspectRatio,
+    VideoStoryboard,
+    check_export_prerequisites,
 )
 from .vocab_trainer import VocabTrainer
 
 _UI_HTML_PATH = Path(__file__).with_name("web_ui.html")
+_VIDEO_STAGE_HTML_PATH = Path(__file__).parent / "video" / "stage.html"
 
 
 def detect_lan_ip() -> str:
@@ -367,6 +379,8 @@ def create_k12_web_app(
     tts: K12TTSService | None = None,
     use_env_tts: bool = False,
     audio_cache_dir: str | Path = DEFAULT_AUDIO_CACHE_DIR,
+    video_cache_dir: str | Path = DEFAULT_VIDEO_CACHE_DIR,
+    video_exporter: K12VideoExporter | None = None,
     host: str = "0.0.0.0",
     port: int = 8090,
 ) -> Starlette:
@@ -382,8 +396,10 @@ def create_k12_web_app(
         resolved_llm = build_default_llm(allow_none=True)
 
     llm_label = "离线确定性引擎（0 API 费用）"
-    if isinstance(resolved_llm, OpenAIK12LLM):
-        llm_label = f"大模型模式（fast={resolved_llm.fast_model} / strong={resolved_llm.strong_model}）"
+    if isinstance(resolved_llm, FallbackK12LLM):
+        llm_label = f"智能路由：{resolved_llm.describe()}"
+    elif isinstance(resolved_llm, OpenAIK12LLM):
+        llm_label = f"大模型模式：{resolved_llm.describe()}"
     elif resolved_llm is not None:
         llm_label = f"自定义 LLM（{type(resolved_llm).__name__}）"
 
@@ -397,9 +413,8 @@ def create_k12_web_app(
             store=active_store,
         )
     )
-    if isinstance(active_tts.provider, DashScopeCosyVoiceTTS):
-        tts_label = f"阿里云百炼（{active_tts.provider.model_name}）"
-    else:
+    tts_label = describe_tts_provider(active_tts.provider)
+    if not is_live_tts_provider(active_tts.provider):
         tts_label = f"离线模式（{active_tts.provider.provider_name}，前端可用 Web Speech 朗读）"
 
     tutor = LessonTutor(kb_dir=resolved_kb_dir, llm=resolved_llm, store=active_store, knowledge_map=km)
@@ -450,10 +465,22 @@ def create_k12_web_app(
         knowledge_map=km,
         english_knowledge_map=ekm,
     )
+    storyboard_gen = StoryboardGenerator(
+        kb_dir=resolved_kb_dir,
+        llm=resolved_llm,
+        store=active_store,
+        tts=active_tts,
+        math_km=km,
+        english_km=ekm,
+        math_tutor=tutor,
+        english_tutor=en_tutor,
+    )
+    active_video_exporter = video_exporter or K12VideoExporter(cache_dir=video_cache_dir)
+    video_jobs: dict[str, dict[str, Any]] = {}
+    video_jobs_lock = threading.Lock()
 
     lan_ip = detect_lan_ip() if host in ("0.0.0.0", "::", "") else host
     lan_url = f"http://{lan_ip}:{port}"
-    ui_html = _UI_HTML_PATH.read_text(encoding="utf-8")
     op_lock = threading.RLock()
     page_renderer = _TextbookPageRenderer(resolved_kb_dir)
 
@@ -472,7 +499,7 @@ def create_k12_web_app(
                 active_store.close()
 
     async def index(_request: Request) -> HTMLResponse:
-        return HTMLResponse(content=ui_html)
+        return HTMLResponse(content=_UI_HTML_PATH.read_text(encoding="utf-8"))
 
     async def api_info(request: Request) -> JSONResponse:
         student_id = (request.query_params.get("student_id") or "demo_xiaoming").strip() or "demo_xiaoming"
@@ -507,7 +534,7 @@ def create_k12_web_app(
                 "lan_url": lan_url,
                 "llm_mode": llm_label,
                 "tts_mode": tts_label,
-                "tts_live": isinstance(active_tts.provider, DashScopeCosyVoiceTTS),
+                "tts_live": is_live_tts_provider(active_tts.provider),
                 "audio_stats": audio_stats.model_dump(mode="json"),
                 "kb_stats": kb_stats,
                 "student_id": student_id,
@@ -1073,8 +1100,227 @@ def create_k12_web_app(
             )
         return JSONResponse(out.model_dump(mode="json"))
 
+    # ------------------------------------------------------------------
+    # V2 新增：卡通动画微课双舞台播放器与分镜生成 API
+    # ------------------------------------------------------------------
+    async def video_stage(_request: Request) -> HTMLResponse:
+        return HTMLResponse(content=_VIDEO_STAGE_HTML_PATH.read_text(encoding="utf-8"))
+
+    async def api_video_storyboard(request: Request) -> JSONResponse:
+        body = await request.json()
+        subject = str(body.get("subject") or "数学")
+        student_id = str(body.get("student_id") or "demo_xiaoming").strip()
+        lesson_id = str(body.get("lesson_id") or "").strip() or None
+        grade = body.get("grade") or 3
+        semester = str(body.get("semester") or "上册")
+        aspect_raw = str(body.get("aspect_ratio") or "16:9").strip()
+        aspect = VideoAspectRatio.PORTRAIT_9_16 if aspect_raw == "9:16" else VideoAspectRatio.LANDSCAPE_16_9
+        bind_tts = bool(body.get("bind_tts", False))
+        fps = int(body.get("fps") or 30)
+
+        with op_lock:
+            if _is_en_subj(subject):
+                sb = storyboard_gen.generate_english_storyboard(
+                    student_id=student_id,
+                    lesson_id=lesson_id,
+                    unit_hint=str(body.get("unit_hint") or body.get("topic") or "Unit 1"),
+                    grade=grade,
+                    semester=semester,
+                    aspect_ratio=aspect,
+                    fps=fps,
+                    max_words=int(body.get("max_words") or 3),
+                    bind_tts=bind_tts,
+                )
+            else:
+                sb = storyboard_gen.generate_math_storyboard(
+                    student_id=student_id,
+                    lesson_id=lesson_id,
+                    topic=str(body.get("topic") or ""),
+                    grade=grade,
+                    semester=semester,
+                    aspect_ratio=aspect,
+                    character_id=str(body.get("character_id") or "owl_teacher"),
+                    fps=fps,
+                    bind_tts=bind_tts,
+                )
+
+        return JSONResponse(
+            {
+                "storyboard": sb.model_dump(mode="json"),
+                "timings": sb.scene_timings(),
+                "stage_url": "/video/stage",
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # V4 新增：MP4 导出环境探测、后台渲染任务与 MP4/SRT 下载接口
+    # ------------------------------------------------------------------
+    async def api_video_prerequisites(_request: Request) -> JSONResponse:
+        return JSONResponse(check_export_prerequisites().model_dump(mode="json"))
+
+    def _build_storyboard_from_body(body: dict[str, Any]) -> VideoStoryboard:
+        if isinstance(body.get("storyboard"), dict):
+            return VideoStoryboard.model_validate(body["storyboard"])
+        subject = str(body.get("subject") or "数学")
+        student_id = str(body.get("student_id") or "demo_xiaoming").strip()
+        lesson_id = str(body.get("lesson_id") or "").strip() or None
+        grade = body.get("grade") or 3
+        semester = str(body.get("semester") or "上册")
+        aspect_raw = str(body.get("aspect_ratio") or "16:9").strip()
+        aspect = VideoAspectRatio.PORTRAIT_9_16 if aspect_raw == "9:16" else VideoAspectRatio.LANDSCAPE_16_9
+        bind_tts = bool(body.get("bind_tts", False))
+        fps = int(body.get("fps") or 30)
+        with op_lock:
+            if _is_en_subj(subject):
+                return storyboard_gen.generate_english_storyboard(
+                    student_id=student_id,
+                    lesson_id=lesson_id,
+                    unit_hint=str(body.get("unit_hint") or body.get("topic") or "Unit 1"),
+                    grade=grade,
+                    semester=semester,
+                    aspect_ratio=aspect,
+                    fps=fps,
+                    max_words=int(body.get("max_words") or 3),
+                    bind_tts=bind_tts,
+                )
+            return storyboard_gen.generate_math_storyboard(
+                student_id=student_id,
+                lesson_id=lesson_id,
+                topic=str(body.get("topic") or ""),
+                grade=grade,
+                semester=semester,
+                aspect_ratio=aspect,
+                character_id=str(body.get("character_id") or "owl_teacher"),
+                fps=fps,
+                bind_tts=bind_tts,
+            )
+
+    async def api_video_render(request: Request) -> JSONResponse:
+        body = await request.json()
+        quality = str(body.get("quality") or "1080p")
+        overwrite = bool(body.get("overwrite", False))
+        backup_to_feishu = bool(body.get("backup_to_feishu", False))
+        sync_mode = bool(body.get("sync", False))
+
+        sb = _build_storyboard_from_body(body)
+
+        if sync_mode:
+            try:
+                res = active_video_exporter.export_mp4(
+                    sb,
+                    quality=quality,
+                    overwrite=overwrite,
+                    backup_to_feishu=backup_to_feishu,
+                )
+            except ExportPrerequisiteError as exc:
+                return JSONResponse(
+                    {
+                        "error": str(exc),
+                        "prerequisites": check_export_prerequisites().model_dump(mode="json"),
+                    },
+                    status_code=412,
+                )
+            return JSONResponse(
+                {
+                    "status": "done",
+                    "result": res.model_dump(mode="json"),
+                    "download_mp4_url": f"/api/video/download/{res.video_id}",
+                    "download_srt_url": f"/api/video/download/{res.video_id}?fmt=srt",
+                }
+            )
+
+        # 异步后台任务（供 Web UI 进度轮询，不阻塞请求）
+        if active_video_exporter._frame_generator is None or active_video_exporter._ffmpeg_runner is None:
+            prereq = check_export_prerequisites()
+            if not prereq.ready:
+                return JSONResponse(
+                    {
+                        "error": f"缺少 MP4 导出依赖：{', '.join(prereq.missing)}。请先执行：{prereq.install_hint}",
+                        "prerequisites": prereq.model_dump(mode="json"),
+                    },
+                    status_code=412,
+                )
+
+        job_id = f"vjob_{sb.storyboard_id}_{len(video_jobs) + 1}"
+        with video_jobs_lock:
+            video_jobs[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "current_frame": 0,
+                "total_frames": 0,
+                "message": "正在准备渲染环境...",
+                "result": None,
+                "error": "",
+            }
+
+        def _worker() -> None:
+            def _on_prog(cur: int, tot: int, msg: str) -> None:
+                with video_jobs_lock:
+                    if job_id in video_jobs:
+                        video_jobs[job_id]["current_frame"] = cur
+                        video_jobs[job_id]["total_frames"] = tot
+                        video_jobs[job_id]["message"] = msg
+
+            try:
+                res = active_video_exporter.export_mp4(
+                    sb,
+                    quality=quality,
+                    overwrite=overwrite,
+                    backup_to_feishu=backup_to_feishu,
+                    progress_cb=_on_prog,
+                )
+                with video_jobs_lock:
+                    video_jobs[job_id]["status"] = "done"
+                    video_jobs[job_id]["message"] = "✅ 导出完成"
+                    video_jobs[job_id]["result"] = {
+                        **res.model_dump(mode="json"),
+                        "download_mp4_url": f"/api/video/download/{res.video_id}",
+                        "download_srt_url": f"/api/video/download/{res.video_id}?fmt=srt",
+                    }
+            except Exception as exc:
+                with video_jobs_lock:
+                    video_jobs[job_id]["status"] = "error"
+                    video_jobs[job_id]["error"] = str(exc)
+                    video_jobs[job_id]["message"] = f"❌ 导出失败：{exc}"
+
+        threading.Thread(target=_worker, daemon=True, name=f"k12_{job_id}").start()
+        return JSONResponse({"job_id": job_id, "status": "running"}, status_code=202)
+
+    async def api_video_job_status(request: Request) -> JSONResponse:
+        job_id = request.path_params["job_id"].strip()
+        with video_jobs_lock:
+            job = video_jobs.get(job_id)
+        if job is None:
+            return JSONResponse({"error": f"未找到视频导出任务: {job_id}"}, status_code=404)
+        return JSONResponse(dict(job))
+
+    async def api_video_download(request: Request) -> Response:
+        video_id = request.path_params["video_id"].strip()
+        if not re.match(r"^[a-zA-Z0-9_-]{4,64}$", video_id):
+            return JSONResponse({"error": "非法的 video_id"}, status_code=400)
+        fmt = (request.query_params.get("fmt") or "mp4").strip().lower()
+        ext = "srt" if fmt == "srt" else "mp4"
+        file_path = active_video_exporter.cache_dir / f"{video_id}.{ext}"
+        if not file_path.exists() or not file_path.is_file():
+            return JSONResponse({"error": f"未找到已缓存的视频文件: {video_id}.{ext}"}, status_code=404)
+        media = "text/plain; charset=utf-8" if ext == "srt" else "video/mp4"
+        return Response(
+            content=file_path.read_bytes(),
+            media_type=media,
+            headers={
+                "Content-Disposition": f'attachment; filename="{video_id}.{ext}"',
+                "Cache-Control": "public, max-age=86400",
+            },
+        )
+
     routes = [
         Route("/", index, methods=["GET"]),
+        Route("/video/stage", video_stage, methods=["GET"]),
+        Route("/api/video/storyboard", api_video_storyboard, methods=["POST"]),
+        Route("/api/video/prerequisites", api_video_prerequisites, methods=["GET"]),
+        Route("/api/video/render", api_video_render, methods=["POST"]),
+        Route("/api/video/jobs/{job_id}", api_video_job_status, methods=["GET"]),
+        Route("/api/video/download/{video_id}", api_video_download, methods=["GET"]),
         Route("/api/info", api_info, methods=["GET"]),
         Route("/api/doc/{doc_id:path}", api_doc, methods=["GET"]),
         Route("/api/textbook/page/{file_id}/{page_no}", api_textbook_page, methods=["GET"]),
@@ -1127,8 +1373,8 @@ def main() -> None:
     print("🎓 k12_tutor 中小学智能学习辅导系统 · 局域网演示 Web 已启动")
     print(f"   本机访问：http://127.0.0.1:{args.port}")
     print(f"   局域网直连：http://{lan_ip}:{args.port}")
-    print(f"   大模型模式：{'真实大模型 (.env)' if args.use_llm else '离线确定性引擎 (0 API 费用)'}")
-    print(f"   英语语音：{'阿里云百炼 TTS (.env)' if args.use_tts else '离线缓存 / 浏览器 Web Speech 兜底'}")
+    print(f"   大模型模式：{'Gemini 优先 → 兜底百炼 Qwen (.env)' if args.use_llm else '离线确定性引擎 (0 API 费用)'}")
+    print(f"   英语语音：{'Gemini 免费配音 → 兜底百炼 TTS (.env)' if args.use_tts else '离线缓存 / 浏览器 Web Speech 兜底'}")
     print("=" * 64)
 
     app = create_k12_web_app(

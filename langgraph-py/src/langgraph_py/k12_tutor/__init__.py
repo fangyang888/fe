@@ -53,6 +53,12 @@ from .auth import (
     verify_fe_server_jwt,
     verify_password,
 )
+from .kb_sync import (
+    FeishuKBClient,
+    download_kb_from_url,
+    ensure_kb_meta_db,
+    validate_kb_meta_db,
+)
 try:
     from .graph import (
         DEFAULT_CHECKPOINT_DB_PATH,
@@ -463,4 +469,9 @@ __all__ = [
     "verify_password",
     "normalize_fe_server_user",
     "verify_fe_server_jwt",
+    # Remote KB sync (Feishu Drive & Alibaba Cloud OSS)
+    "FeishuKBClient",
+    "download_kb_from_url",
+    "ensure_kb_meta_db",
+    "validate_kb_meta_db",
 ]

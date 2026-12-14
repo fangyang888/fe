@@ -12,11 +12,13 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -29,12 +31,15 @@ from langgraph_py.k12_tutor import (
     EnglishSpeakingCoach,
     ExternalFeServerAuthClient,
     FallbackK12LLM,
+    FeishuKBClient,
     K12SecurityConfig,
     K12StudyStore,
     LiveClassroomService,
     MockK12LLM,
     build_default_llm,
     create_k12_web_app,
+    ensure_kb_meta_db,
+    validate_kb_meta_db,
     verify_fe_server_jwt,
 )
 from langgraph_py.k12_tutor.llm import OpenAIK12LLM
@@ -435,6 +440,98 @@ class TestProductionHardening(unittest.TestCase):
             ext_client2.close()
             store.close()
 
+    def test_kb_sync_feishu_drive_and_oss_url_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # 1) 构造最小合法的 kb_meta.db 与其 gzip 压缩包
+            src_db = tmp_dir / "src_kb_meta.db"
+            with sqlite3.connect(src_db) as conn:
+                conn.execute("CREATE TABLE kb_files (file_id TEXT PRIMARY KEY, kb_id TEXT, chunk_count INT)")
+                conn.execute("CREATE TABLE kb_documents (doc_id TEXT PRIMARY KEY, kb_id TEXT, node_type TEXT, doc_json TEXT)")
+                conn.execute("INSERT INTO kb_files VALUES ('f1', 'k12_primary_math_concepts', 3)")
+                conn.execute("INSERT INTO kb_documents VALUES ('d1', 'k12_primary_math_concepts', 'chunk', '{\"content\":\"分数\"}')")
+                conn.commit()
+            self.assertTrue(validate_kb_meta_db(src_db))
+            gz_bytes = gzip.compress(src_db.read_bytes())
+
+            feishu_store: dict[str, bytes] = {}
+
+            def _mock_handler(request: httpx.Request) -> httpx.Response:
+                url_str = str(request.url)
+                if url_str.startswith("https://oss.example.test/k12/kb_meta.db.gz"):
+                    if request.headers.get("authorization") != "Bearer oss-secret":
+                        return httpx.Response(403, text="Forbidden")
+                    return httpx.Response(200, content=gz_bytes)
+                if request.url.path == "/open-apis/auth/v3/tenant_access_token/internal":
+                    return httpx.Response(200, json={"code": 0, "tenant_access_token": "t_fake_token"})
+                if request.url.path == "/open-apis/drive/v1/files/upload_all":
+                    feishu_store["file_tok_kb_gz"] = gz_bytes
+                    return httpx.Response(200, json={"code": 0, "data": {"file_token": "file_tok_kb_gz"}})
+                if request.url.path == "/open-apis/drive/v1/files":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "code": 0,
+                            "data": {
+                                "files": [{"name": "kb_meta.db.gz", "token": "file_tok_kb_gz"}],
+                                "has_more": False,
+                            },
+                        },
+                    )
+                if request.url.path == "/open-apis/drive/v1/files/file_tok_kb_gz/download":
+                    return httpx.Response(
+                        200,
+                        content=feishu_store["file_tok_kb_gz"],
+                        headers={"content-type": "application/octet-stream"},
+                    )
+                return httpx.Response(404, json={"code": 404, "msg": f"unexpected {url_str}"})
+
+            transport = httpx.MockTransport(_mock_handler)
+
+            # 2) 上传到飞书（自动 gzip 压缩）
+            with FeishuKBClient(app_id="cli_a", app_secret="sec_b", transport=transport) as fc:
+                up = fc.upload_kb(src_db, "fld_k12_kb", compress_gzip=True)
+                self.assertEqual(up["file_token"], "file_tok_kb_gz")
+                self.assertEqual(up["file_name"], "kb_meta.db.gz")
+
+            # 3) 从飞书文件夹自动按名发现并拉取解压 -> 自动通过 SQLite 校验
+            kb_dir_feishu = tmp_dir / "kb_feishu"
+            r_fs = ensure_kb_meta_db(
+                kb_dir_feishu,
+                remote_url="",
+                feishu_app_id="cli_a",
+                feishu_app_secret="sec_b",
+                feishu_folder_token="fld_k12_kb",
+                feishu_file_token="",
+                transport=transport,
+            )
+            self.assertEqual(r_fs["status"], "downloaded")
+            self.assertEqual(r_fs["source"], "feishu_drive")
+            self.assertTrue(validate_kb_meta_db(kb_dir_feishu / "kb_meta.db"))
+
+            # 4) 再次调用（未传 force）直接命中本地 0ms 跳过
+            r_skip = ensure_kb_meta_db(
+                kb_dir_feishu,
+                remote_url="https://oss.example.test/k12/kb_meta.db.gz",
+                transport=transport,
+            )
+            self.assertEqual(r_skip["status"], "local_ok")
+
+            # 5) 切换阿里云 OSS URL（优先于飞书）+ 自定义鉴权头 + --force 覆盖刷新
+            r_oss = ensure_kb_meta_db(
+                kb_dir_feishu,
+                force=True,
+                remote_url="https://oss.example.test/k12/kb_meta.db.gz",
+                remote_auth_header="Bearer oss-secret",
+                feishu_app_id="cli_a",
+                feishu_app_secret="sec_b",
+                feishu_folder_token="fld_k12_kb",
+                transport=transport,
+            )
+            self.assertEqual(r_oss["status"], "downloaded")
+            self.assertEqual(r_oss["source"], "remote_url")
+            self.assertTrue(validate_kb_meta_db(kb_dir_feishu / "kb_meta.db"))
+
     def test_deploy_kit_files_exist(self) -> None:
         repo_root = Path(__file__).resolve().parents[4]
         deploy_dir = repo_root / "deploy" / "k12_tutor"
@@ -446,7 +543,7 @@ class TestProductionHardening(unittest.TestCase):
             ".env.prod.example",
             "DEPLOY.md",
             "ecs/nginx-k12.conf",
-            "ecs/ecosystem.k12.cjs",
+            "ecs/k12.config.cjs",
             "ecs/start-k12.sh",
             "ecs/.env.ecs.example",
             "ecs/deploy-ecs.sh",

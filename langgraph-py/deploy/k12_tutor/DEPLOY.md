@@ -14,12 +14,16 @@
    ```
 3. 把本地 `fe` 仓库（包含新增的 `POST /api/auth/register`）`git push` 上线一次，使线上 `fe/server` 支持自助注册。
 
-### 第 2 步：在 GitHub 仓库加 1 个 Secret，然后 `git push` 一键自动发布！
+### 第 2 步：在 GitHub 仓库配置 Secrets，然后 `git push` 一键自动发布！
 已配置独立的 GitHub Actions 工作流 `.github/workflows/deploy-k12.yml`（直接复用你现有的 `ECS_HOST` / `ECS_USER` / `ECS_PASSWORD` / `JWT_SECRET`）：
-1. 在 GitHub 仓库 `fangyang888/fe` → **Settings → Secrets and variables → Actions** 新增 1 个 Secret：
-   - `DASHSCOPE_API_KEY`：你的阿里云百炼 API Key（可选还可加 `K12_INVITE_CODES` 控制内测邀请码）。
+1. 在 GitHub 仓库 `fangyang888/fe` → **Settings → Secrets and variables → Actions** 配置：
+   - **`DASHSCOPE_API_KEY`**（必填）：你的阿里云百炼 API Key；
+   - **教材库远程源（二选一，不入 Git 仓库）**：
+     - 飞书云盘模式：先本地运行 `uv run python -m langgraph_py.k12_tutor.kb_sync upload-feishu --folder-token <你的目录Token>`（自动压缩成 ~10.8MB `kb_meta.db.gz` 上传），然后填入 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和 `K12_KB_FEISHU_FILE_TOKEN`（或 `K12_KB_FEISHU_FOLDER_TOKEN`）；
+     - 后续切阿里云 OSS：**只需填入 `K12_KB_REMOTE_URL=https://<你的Bucket域名>/k12/kb_meta.db.gz`**，零代码改动自动切换（并在手动触发 `Run workflow` 时选 `force_sync_kb=true` 即可强制覆盖刷新）。
 2. 直接 `git push`（或到 GitHub Actions 点 **Deploy K12 Tutor to Alibaba Cloud ECS → Run workflow**）：
-   - 自动构建 React 前端 + 增量上传 `k12_tutor` 代码和 20MB 教材索引库 `kb_meta.db`；
+   - 自动构建 React 前端 + 增量上传 `k12_tutor` 代码；
+   - 自动从 OSS / 飞书云盘拉取教材索引库 `kb_meta.db`（ECS 已有时 0ms 跳过）；
    - 自动用 `uv` 安装精简依赖、生成 `.env.prod`（自动同步 `JWT_SECRET`）、重启独立 PM2 进程 `k12-tutor`；
    - 自动检测证书并安装/重载 `/etc/nginx/conf.d/k12.conf`，验证 `https://k12.fzmall.xyz/api/health` 并配置凌晨 3 点 SQLite 自动备份！
 

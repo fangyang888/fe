@@ -8,9 +8,17 @@ on:
       - 'langgraph-py/src/langgraph_py/k12_tutor/**'
       - 'langgraph-py/frontend/k12-tutor-web/**'
       - 'langgraph-py/deploy/k12_tutor/**'
-      - 'langgraph-py/data/k12_kb_data/kb_meta.db'
       - '.github/workflows/deploy-k12.yml'
   workflow_dispatch:
+    inputs:
+      force_sync_kb:
+        description: 'Force re-download kb_meta.db from OSS / Feishu Drive'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 concurrency:
   group: deploy-alibaba-ecs
@@ -70,14 +78,19 @@ jobs:
           K12_AUTH_SECRET: ${{ secrets.K12_AUTH_SECRET }}
           K12_INVITE_CODES: ${{ secrets.K12_INVITE_CODES || vars.K12_INVITE_CODES }}
           K12_CORS_ORIGINS: ${{ vars.K12_CORS_ORIGINS || 'https://k12.fzmall.xyz' }}
+          K12_KB_REMOTE_URL: ${{ secrets.K12_KB_REMOTE_URL || vars.K12_KB_REMOTE_URL }}
+          K12_KB_REMOTE_AUTH_HEADER: ${{ secrets.K12_KB_REMOTE_AUTH_HEADER }}
+          K12_KB_FEISHU_FILE_TOKEN: ${{ secrets.K12_KB_FEISHU_FILE_TOKEN || vars.K12_KB_FEISHU_FILE_TOKEN }}
+          K12_KB_FEISHU_FOLDER_TOKEN: ${{ secrets.K12_KB_FEISHU_FOLDER_TOKEN || vars.K12_KB_FEISHU_FOLDER_TOKEN }}
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_AUDIO_FOLDER_TOKEN: ${{ secrets.FEISHU_AUDIO_FOLDER_TOKEN || vars.FEISHU_AUDIO_FOLDER_TOKEN }}
+          FORCE_SYNC_KB: ${{ github.event.inputs.force_sync_kb || 'false' }}
         with:
           host: ${{ secrets.ECS_HOST }}
           username: ${{ secrets.ECS_USER }}
           password: ${{ secrets.ECS_PASSWORD }}
-          envs: JWT_SECRET,DASHSCOPE_API_KEY,K12_AUTH_SECRET,K12_INVITE_CODES,K12_CORS_ORIGINS,FEISHU_APP_ID,FEISHU_APP_SECRET,FEISHU_AUDIO_FOLDER_TOKEN
+          envs: JWT_SECRET,DASHSCOPE_API_KEY,K12_AUTH_SECRET,K12_INVITE_CODES,K12_CORS_ORIGINS,K12_KB_REMOTE_URL,K12_KB_REMOTE_AUTH_HEADER,K12_KB_FEISHU_FILE_TOKEN,K12_KB_FEISHU_FOLDER_TOKEN,FEISHU_APP_ID,FEISHU_APP_SECRET,FEISHU_AUDIO_FOLDER_TOKEN,FORCE_SYNC_KB
           script: |
             set -euo pipefail
 
@@ -178,6 +191,10 @@ jobs:
                 "K12_MAX_BODY_MB=10",
                 "K12_ALLOW_TEXTBOOK_PAGES=false",
                 "K12_ENABLE_VIDEO_EXPORT=false",
+                f"K12_KB_REMOTE_URL={pick('K12_KB_REMOTE_URL', 'K12_KB_REMOTE_URL')}",
+                f"K12_KB_REMOTE_AUTH_HEADER={pick('K12_KB_REMOTE_AUTH_HEADER', 'K12_KB_REMOTE_AUTH_HEADER')}",
+                f"K12_KB_FEISHU_FILE_TOKEN={pick('K12_KB_FEISHU_FILE_TOKEN', 'K12_KB_FEISHU_FILE_TOKEN')}",
+                f"K12_KB_FEISHU_FOLDER_TOKEN={pick('K12_KB_FEISHU_FOLDER_TOKEN', 'K12_KB_FEISHU_FOLDER_TOKEN')}",
                 f"FEISHU_APP_ID={pick('FEISHU_APP_ID', 'FEISHU_APP_ID')}",
                 f"FEISHU_APP_SECRET={pick('FEISHU_APP_SECRET', 'FEISHU_APP_SECRET')}",
                 f"FEISHU_AUDIO_FOLDER_TOKEN={pick('FEISHU_AUDIO_FOLDER_TOKEN', 'FEISHU_AUDIO_FOLDER_TOKEN')}",
@@ -187,15 +204,30 @@ jobs:
             print("k12 .env.prod ready | dashscope_configured=", bool(dash_key), "| external_jwt_configured=", bool(ext_jwt))
             PY_ENV
 
-            # 仅重启 k12-tutor，完全不影响 fe-server / python-agent / wv-agent-mcp
-            pm2 delete k12-tutor >/dev/null 2>&1 || true
-            if ! pm2 start deploy/k12_tutor/ecs/ecosystem.k12.cjs; then
+            # 按需从阿里云 OSS（K12_KB_REMOTE_URL）或飞书云盘同步教材索引库 kb_meta.db
+            set -a
+            source .env.prod
+            set +a
+            KB_SYNC_ARGS=(ensure --kb-dir "$APP_DIR/data/k12_kb_data")
+            if [ "${FORCE_SYNC_KB:-false}" = "true" ]; then
+              KB_SYNC_ARGS+=(--force)
+            fi
+            PYTHONPATH="$APP_DIR/src" .venv/bin/python -m langgraph_py.k12_tutor.kb_sync "${KB_SYNC_ARGS[@]}"
+
+            # 清理历史误名进程并仅重启 k12-tutor，完全不影响 fe-server / python-agent / wv-agent-mcp
+            pm2 delete ecosystem.k12 k12-tutor >/dev/null 2>&1 || true
+            if ! pm2 start deploy/k12_tutor/ecs/k12.config.cjs; then
               pm2 logs k12-tutor --lines 80 --nostream || true
               exit 1
             fi
             pm2 save
 
-            HEALTH_JSON=$(curl --fail --silent --show-error --max-time 15 --retry 10 --retry-delay 2 --retry-connrefused http://127.0.0.1:8090/api/health)
+            if ! HEALTH_JSON=$(curl --fail --silent --show-error --max-time 15 --retry 12 --retry-delay 2 --retry-connrefused http://127.0.0.1:8090/api/health); then
+              echo "k12-tutor health check failed! Dumping PM2 status & logs:"
+              pm2 status || true
+              pm2 logs k12-tutor --lines 100 --nostream || true
+              exit 1
+            fi
             echo "k12 health: $HEALTH_JSON"
             node -e 'const h=JSON.parse(process.argv[1]);if(h.status!=="ok"||!h.auth_enabled){process.exit(1)}' "$HEALTH_JSON"
 

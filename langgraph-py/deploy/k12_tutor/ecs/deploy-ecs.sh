@@ -206,12 +206,16 @@ if grep -q "sk-replace-with-your-dashscope-key" .env.prod 2>/dev/null; then
 fi
 
 # 3) 仅重启 k12-tutor 进程，完全不碰 fe-server / python-agent / wv-agent-mcp
-pm2 delete k12-tutor >/dev/null 2>&1 || true
-pm2 start deploy/k12_tutor/ecs/ecosystem.k12.cjs
+pm2 delete ecosystem.k12 k12-tutor >/dev/null 2>&1 || true
+pm2 start deploy/k12_tutor/ecs/k12.config.cjs
 pm2 save
 
 # 4) 健康检查与鉴权桥接探活
-HEALTH_JSON=$(curl --fail --silent --show-error --max-time 15 --retry 10 --retry-delay 2 --retry-connrefused http://127.0.0.1:8090/api/health)
+if ! HEALTH_JSON=$(curl --fail --silent --show-error --max-time 15 --retry 10 --retry-delay 2 --retry-connrefused http://127.0.0.1:8090/api/health); then
+  pm2 status || true
+  pm2 logs k12-tutor --lines 80 --nostream || true
+  exit 1
+fi
 AUTH_ME_JSON=$(curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8090/api/auth/me)
 echo "    /api/health  => ${HEALTH_JSON}"
 echo "    /api/auth/me => ${AUTH_ME_JSON}"

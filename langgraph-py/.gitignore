@@ -1,11 +1,6 @@
 # 本地同步的大体积教材 PDF 与数据缓存（不纳入 Git 版本控制）
-# 仅放行 k12_tutor 线上运行必需的 20MB 精简索引库 /data/k12_kb_data/kb_meta.db
+# 教材索引库 kb_meta.db 改由 kb_sync.py 从飞书云盘或阿里云 OSS 按需拉取
 data/
-!/data/
-/data/*
-!/data/k12_kb_data/
-/data/k12_kb_data/*
-!/data/k12_kb_data/kb_meta.db
 deploy/k12_tutor/ecs/.deploy-bin/
 .docling_cache/
 __pycache__/

@@ -30,7 +30,43 @@ export class AuthService {
     return { token, userInfo: this.toUserInfo(user) };
   }
 
-  /** 后台账号密码登录 */
+  /** 账号密码自助注册（普通用户，强制 isAdmin=false，可选校验 AUTH_INVITE_CODES 邀请码） */
+  async register(data: {
+    username: string;
+    password: string;
+    nickname?: string;
+    inviteCode?: string;
+  }) {
+    const username = (data?.username || '').trim();
+    const password = typeof data?.password === 'string' ? data.password : '';
+    if (username.length < 2 || username.length > 32) {
+      throw new BadRequestException('用户名长度须为 2–32 个字符');
+    }
+    if (!/^[a-zA-Z0-9_.\u4e00-\u9fa5-]+$/.test(username)) {
+      throw new BadRequestException('用户名仅支持中英文、数字、下划线或连字符');
+    }
+    if (password.length < 6 || password.length > 64 || !password.trim()) {
+      throw new BadRequestException('密码须为 6–64 位，不能全部为空格');
+    }
+    const rawInvites = (process.env.AUTH_INVITE_CODES || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rawInvites.length > 0 && !rawInvites.includes((data?.inviteCode || '').trim())) {
+      throw new ForbiddenException('邀请码无效或已过期');
+    }
+    const user = await this.users.createAccount({
+      username,
+      password,
+      nickname: data?.nickname?.trim() || username,
+      isAdmin: false,
+      openidPrefix: 'web',
+    });
+    const token = this.signToken(user);
+    return { token, userInfo: this.toUserInfo(user) };
+  }
+
+  /** 后台 / Web 账号密码登录 */
   async adminLogin(username: string, password: string) {
     if (!username || !password) {
       throw new UnauthorizedException('账号或密码不能为空');

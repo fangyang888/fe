@@ -20,11 +20,12 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from langgraph_py.doc_chunking import KnowledgeBaseManager
+if TYPE_CHECKING:
+    from langgraph_py.doc_chunking import KnowledgeBaseManager
 
 from .english_knowledge_map import (
     ENGLISH_CONCEPTS_KB_ID,
@@ -71,6 +72,8 @@ def get_shared_kb_manager(
     key = str(Path(storage_dir).resolve())
     with _KB_POOL_LOCK:
         if key not in _KB_INSTANCES:
+            from langgraph_py.doc_chunking import KnowledgeBaseManager
+
             _KB_INSTANCES[key] = KnowledgeBaseManager(storage_dir=key)
             _KB_LOCKS[key] = threading.RLock()
         return _KB_INSTANCES[key], _KB_LOCKS[key]

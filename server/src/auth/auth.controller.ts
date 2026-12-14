@@ -10,6 +10,12 @@ class AdminLoginDto {
   username: string;
   password: string;
 }
+class RegisterDto {
+  username: string;
+  password: string;
+  nickname?: string;
+  inviteCode?: string;
+}
 class PhoneDto {
   code: string;
 }
@@ -25,11 +31,18 @@ export class AuthController {
     return this.auth.login(dto.code);
   }
 
-  /** POST /api/auth/admin-login — 后台账号密码登录 */
+  /** POST /api/auth/admin-login — Web / 后台账号密码登录 */
   @Public()
   @Post('admin-login')
   adminLogin(@Body() dto: AdminLoginDto) {
     return this.auth.adminLogin(dto.username, dto.password);
+  }
+
+  /** POST /api/auth/register — Web 账号密码自助注册，签发标准 JWT */
+  @Public()
+  @Post('register')
+  register(@Body() dto: RegisterDto) {
+    return this.auth.register(dto || ({} as RegisterDto));
   }
 
   /** POST /api/auth/phone — 绑定手机号，需登录 */

@@ -1,6 +1,6 @@
 # 项目启动速查手册（启动 README）
 
-本仓库包含 4 个独立 Web 应用模块，**默认端口互不冲突**，可以在不同终端同时启动。
+本仓库包含 6 个独立 Web 应用模块，**默认端口互不冲突**，可以在不同终端同时启动。
 
 ## 一、一键启动总览
 
@@ -12,6 +12,8 @@ cd /Users/yang/fe/fe/langgraph-py
 
 | 模块 | 用途 | 默认端口 | 访问地址 | 推荐启动命令 |
 | --- | --- | :---: | --- | --- |
+| **`idiom_studio`** | 历史名人成语由来工坊（60秒全年龄国风电影/四字书法拆解/成语档案卡/Flow/抖音草稿） | `8098` | http://127.0.0.1:8098/ | `uv run python -m langgraph_py.idiom_studio.web_app --port 8098` |
+| **`mystery_studio`** | 暗黑历史阳谋 & 细思极恐冷知识工坊（40秒强钩子/暗黑水墨Flow/悬疑说书配音/抖音草稿） | `8096` | http://127.0.0.1:8096/ | `uv run python -m langgraph_py.mystery_studio.web_app --port 8096` |
 | **`comedy_studio`** | 双人脱口秀与社会讽刺工坊（热点/双人配音/Flow 动画/观众互动/抖音草稿） | `8094` | http://127.0.0.1:8094/ | `uv run python -m langgraph_py.comedy_studio.web_app --port 8094` |
 | **`story_studio`** | 语文绘本与 3D 卡通故事动画工坊（多角色配音/Flow 动画/飞书同步/抖音草稿） | `8092` | http://127.0.0.1:8092/ | `uv run python -m langgraph_py.story_studio.web_app --port 8092 --use-tts` |
 | **`k12_tutor`** | K12 中小学数学/英语智能学伴（AI 辅导 + 语音讲解 + 错题本） | `8090` | http://127.0.0.1:8090/ | `uv run python -m langgraph_py.k12_tutor.web_app --port 8090 --use-llm --use-tts` |
@@ -22,6 +24,43 @@ cd /Users/yang/fe/fe/langgraph-py
 ---
 
 ## 二、各模块详细启动方式
+
+### 0A. `idiom_studio` — 历史名人成语由来短视频工坊（端口 `8098`）
+
+```bash
+uv run python -m langgraph_py.idiom_studio.web_app --port 8098
+```
+
+- **访问地址**：http://127.0.0.1:8098/
+- **常用参数**：
+  - `--host 127.0.0.1`（默认仅本机；改为 `0.0.0.0` 可局域网访问）
+  - `--port 8098`（默认 `8098`）
+  - `--assets-dir data/idiom_studio_assets`（独立素材与产物目录）
+  - `--no-llm`（离线模式，仅使用内置高质量样板剧本）
+- **核心产物目录**：
+  - 抖音 4 件套发布包（MP4 / 国风海报封面 / 爆款文案+置顶评论 / 字幕 / QA）：`data/idiom_studio_assets/publish/`
+  - 剧集脚本缓存：`data/idiom_studio_assets/episodes/`
+  - 主讲人通用动作库与单集 Flow 镜头：`data/idiom_studio_assets/host_clips/`、`data/idiom_studio_assets/clips/`
+
+---
+
+### 0. `mystery_studio` — 暗黑历史阳谋 & 细思极恐冷知识工坊（端口 `8096`）
+
+```bash
+uv run python -m langgraph_py.mystery_studio.web_app --port 8096
+```
+
+- **访问地址**：http://127.0.0.1:8096/
+- **常用参数**：
+  - `--host 127.0.0.1`（默认仅本机；改为 `0.0.0.0` 可局域网访问）
+  - `--port 8096`（默认 `8096`）
+  - `--assets-dir data/mystery_studio_assets`（独立素材与产物目录）
+- **核心产物目录**：
+  - 抖音 4 件套发布包（MP4 / 暗金海报封面 / 爆款文案+置顶评论 / 字幕 / QA）：`data/mystery_studio_assets/publish/`
+  - 剧集脚本缓存：`data/mystery_studio_assets/episodes/`
+  - 每集 Flow 暗黑电影镜头：`data/mystery_studio_assets/clips/`
+
+---
 
 ### 1. `comedy_studio` — 双人脱口秀与社会讽刺工坊（端口 `8094`）
 
@@ -129,9 +168,9 @@ uv run python -m langgraph_py.dev_kb.service --ask "项目发版流程是什么�
 
 ---
 
-## 三、Chrome 直连 Google Flow & 抖音草稿（`8092` / `8094` 共用）
+## 三、Chrome 直连 Google Flow & 抖音草稿（`8092` / `8094` / `8096` / `8098` 共用）
 
-`story_studio` 和 `comedy_studio` 如果需要使用 **Google Flow 自动出片** 或 **一键填好抖音草稿**，启动服务后只需做一次连接：
+`story_studio`、`comedy_studio`、`mystery_studio` 和 `idiom_studio` 如果需要使用 **Google Flow 自动出片** 或 **一键填好抖音草稿**，启动服务后只需做一次连接：
 
 1. 在你平时已登录的 **Google Chrome** 地址栏打开 `chrome://inspect/#remote-debugging`，勾选 **Allow remote debugging**。
 2. 在同一个 Chrome 里打开并确认已登录以下两个页面：
@@ -149,6 +188,8 @@ uv run python -m langgraph_py.dev_kb.service --ask "项目发版流程是什么�
 - 若需按模块强停：
 
 ```bash
+pkill -f "langgraph_py.idiom_studio.web_app"
+pkill -f "langgraph_py.mystery_studio.web_app"
 pkill -f "langgraph_py.comedy_studio.web_app"
 pkill -f "langgraph_py.story_studio.web_app"
 pkill -f "langgraph_py.k12_tutor.web_app"
@@ -158,12 +199,14 @@ pkill -f "langgraph_py.dev_kb.web_app"
 ### 2. 查看端口是否被占用
 
 ```bash
-lsof -i :8094 -i :8092 -i :8090 -i :8080
+lsof -i :8098 -i :8096 -i :8094 -i :8092 -i :8090 -i :8080
 ```
 
 ### 3. 后台常驻运行（关闭终端不退出）
 
 ```bash
+nohup uv run python -m langgraph_py.idiom_studio.web_app --port 8098 > /tmp/idiom_studio.log 2>&1 &
+nohup uv run python -m langgraph_py.mystery_studio.web_app --port 8096 > /tmp/mystery_studio.log 2>&1 &
 nohup uv run python -m langgraph_py.comedy_studio.web_app --port 8094 > /tmp/comedy_studio.log 2>&1 &
 nohup uv run python -m langgraph_py.story_studio.web_app --port 8092 --use-tts > /tmp/story_studio.log 2>&1 &
 nohup uv run python -m langgraph_py.k12_tutor.web_app --port 8090 --use-llm --use-tts > /tmp/k12_tutor.log 2>&1 &
@@ -173,5 +216,5 @@ nohup uv run python -m langgraph_py.dev_kb.web_app --port 8080 > /tmp/dev_kb.log
 ### 4. 运行单元测试验证环境
 
 ```bash
-uv run python -m unittest tests/test_comedy_studio.py tests/test_k12_tts.py
+uv run python -m unittest tests.test_idiom_studio tests.test_mystery_studio langgraph_py.k12_tutor.tests.test_e6_gemini_tts_fallback langgraph_py.comedy_studio.tests.test_c1_comedy_writer_and_compliance
 ```

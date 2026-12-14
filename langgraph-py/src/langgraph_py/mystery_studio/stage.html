@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>暗黑历史阳谋电影舞台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #070709;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Microsoft YaHei", sans-serif;
+    color: #f4f1ea;
+    user-select: none;
+  }
+  #stage {
+    position: relative;
+    width: 100vw; height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, #1a1210 0%, #09080c 62%, #030305 100%);
+  }
+  #videoLayer {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    overflow: hidden;
+  }
+  #sceneVideo, #sceneImage {
+    position: absolute; inset: -4%;
+    width: 108%; height: 108%;
+    object-fit: cover;
+    display: none;
+    filter: contrast(1.06) saturate(0.95) brightness(0.86);
+    transform-origin: center center;
+    will-change: transform, opacity;
+  }
+  #atmoCanvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  /* 电影级暗角与上下渐变（无任何多余边框/角标） */
+  #vignette {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse at 50% 42%, rgba(0,0,0,0) 38%, rgba(0,0,0,0.68) 100%),
+      linear-gradient(180deg, rgba(4,4,6,0.65) 0%, rgba(4,4,6,0.0) 18%, rgba(4,4,6,0.05) 58%, rgba(4,4,6,0.88) 88%, rgba(2,2,4,0.96) 100%);
+  }
+  /* 转场暗红/金光瞬间闪切 */
+  #flashOverlay {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(circle at 50% 45%, rgba(245,196,81,0.34), rgba(185,28,28,0.22), rgba(0,0,0,0.82));
+  }
+  /* 电影预告片居中偏下大字字幕区 */
+  #captionWrap {
+    position: absolute;
+    left: 6.5%; right: 6.5%;
+    bottom: 13.5%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    pointer-events: none;
+    z-index: 10;
+  }
+  #captionBox {
+    width: 100%;
+    padding: 2.2vh 3.2vw;
+    border-radius: 1.8vh;
+    background: linear-gradient(180deg, rgba(8,8,12,0.52), rgba(6,6,10,0.80));
+    backdrop-filter: blur(6px);
+    box-shadow: 0 1.4vh 4.2vh rgba(0,0,0,0.72);
+    border-top: 1px solid rgba(245, 196, 81, 0.26);
+    border-bottom: 1px solid rgba(245, 196, 81, 0.14);
+  }
+  #captionText {
+    font-size: clamp(20px, 4.15vw, 62px);
+    font-weight: 800;
+    line-height: 1.42;
+    letter-spacing: 0.04em;
+    color: #f6f3ec;
+    text-shadow:
+      0 3px 14px rgba(0,0,0,0.95),
+      0 1px 3px rgba(0,0,0,0.98);
+    word-break: break-word;
+  }
+  .kw-gold {
+    color: #f6c853;
+    font-size: 1.12em;
+    font-weight: 900;
+    text-shadow:
+      0 0 22px rgba(246, 200, 83, 0.45),
+      0 3px 12px rgba(0,0,0,0.96);
+  }
+  .kw-crimson {
+    color: #ff4d5a;
+    font-size: 1.14em;
+    font-weight: 900;
+    text-shadow:
+      0 0 24px rgba(255, 77, 90, 0.55),
+      0 3px 12px rgba(0,0,0,0.96);
+  }
+  /* 极简底部细进度金线 */
+  #progressRail {
+    position: absolute;
+    left: 8%; right: 8%; bottom: 4.5%;
+    height: 3px;
+    background: rgba(255,255,255,0.12);
+    border-radius: 2px;
+    overflow: hidden;
+    z-index: 12;
+  }
+  #progressFill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, #b91c1c, #f5c451);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="videoLayer">
+    <img id="sceneImage" alt="" />
+    <video id="sceneVideo" muted playsinline preload="auto"></video>
+  </div>
+  <canvas id="atmoCanvas"></canvas>
+  <div id="vignette"></div>
+  <div id="flashOverlay"></div>
+
+  <div id="captionWrap">
+    <div id="captionBox">
+      <div id="captionText">加载暗黑历史舞台中…</div>
+    </div>
+  </div>
+  <div id="progressRail"><div id="progressFill"></div></div>
+</div>
+
+<script>
+(() => {
+  const stageEl = document.getElementById('stage');
+  const imageEl = document.getElementById('sceneImage');
+  const videoEl = document.getElementById('sceneVideo');
+  const canvas = document.getElementById('atmoCanvas');
+  const ctx = canvas.getContext('2d');
+  const flashEl = document.getElementById('flashOverlay');
+  const captionTextEl = document.getElementById('captionText');
+  const progressFillEl = document.getElementById('progressFill');
+
+  let episode = null;
+  let timeline = [];
+  let totalMs = 1;
+  let currentClipSrc = '';
+  let currentImgSrc = '';
+  let currentSceneIdx = -1;
+  let stylePalette = {
+    bgTop: '#1d1210',
+    bgMid: '#0b0a10',
+    bgBot: '#040406',
+    ember: '245, 196, 81',
+    crimson: '220, 38, 38',
+    fog: '148, 163, 184',
+  };
+
+  // 预生成确定性粒子（保证离线逐帧渲染稳定连贯、不乱闪）
+  const particles = Array.from({ length: 42 }, (_, i) => {
+    const seed = (i + 1) * 9301 + 49297;
+    const r1 = ((seed % 233280) / 233280);
+    const r2 = (((seed * 7) % 233280) / 233280);
+    const r3 = (((seed * 13) % 233280) / 233280);
+    return {
+      x: r1,
+      y: r2,
+      size: 1.4 + r3 * 3.2,
+      speedY: 0.015 + r1 * 0.035,
+      driftX: (r2 - 0.5) * 0.018,
+      alpha: 0.22 + r3 * 0.55,
+      isEmber: i % 3 !== 0,
+    };
+  });
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(2, Math.floor(window.innerWidth * dpr));
+    canvas.height = Math.max(2, Math.floor(window.innerHeight * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function pickPalette(styleKey) {
+    if (styleKey === 'misty_folklore') {
+      return {
+        bgTop: '#0d1b24', bgMid: '#081018', bgBot: '#03060a',
+        ember: '147, 197, 253', crimson: '244, 63, 94', fog: '186, 230, 253',
+      };
+    }
+    if (styleKey === 'candlelight_court') {
+      return {
+        bgTop: '#241409', bgMid: '#120a07', bgBot: '#050406',
+        ember: '245, 158, 11', crimson: '220, 38, 38', fog: '251, 191, 36',
+      };
+    }
+    if (styleKey === 'crimson_archive') {
+      return {
+        bgTop: '#260b10', bgMid: '#12070a', bgBot: '#050305',
+        ember: '251, 191, 36', crimson: '239, 68, 68', fog: '248, 113, 113',
+      };
+    }
+    return {
+      bgTop: '#1a1210', bgMid: '#09090d', bgBot: '#030305',
+      ember: '245, 196, 81', crimson: '225, 29, 72', fog: '203, 213, 225',
+    };
+  }
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function renderCaptionHtml(narration, highlights, phase) {
+    let html = escapeHtml(narration);
+    const words = (highlights || [])
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    words.forEach((w, idx) => {
+      const esc = escapeHtml(w);
+      if (!esc) return;
+      const cls = (phase === 'hook' || phase === 'verdict' || idx % 2 === 1) ? 'kw-crimson' : 'kw-gold';
+      html = html.split(esc).join(`<span class="${cls}">${esc}</span>`);
+    });
+    return html;
+  }
+
+  function drawAtmosphere(tMs, scene, localFrac, hasVideo) {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const tSec = tMs / 1000;
+    ctx.clearRect(0, 0, W, H);
+
+    // 若本幕无 Flow 视频，绘制暗黑水墨/烛火/冷雾电影画布，0 积分也能出大片质感
+    if (!hasVideo) {
+      const grad = ctx.createRadialGradient(
+        W * (0.5 + 0.08 * Math.sin(tSec * 0.45)),
+        H * (0.36 + 0.04 * Math.cos(tSec * 0.35)),
+        W * 0.05,
+        W * 0.5,
+        H * 0.45,
+        H * 0.78
+      );
+      grad.addColorStop(0, stylePalette.bgTop);
+      grad.addColorStop(0.55, stylePalette.bgMid);
+      grad.addColorStop(1, stylePalette.bgBot);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      // 动态水墨/棋盘光晕波纹
+      ctx.save();
+      const cx = W * 0.5;
+      const cy = H * 0.38;
+      for (let k = 0; k < 4; k++) {
+        const prog = ((tSec * 0.22 + k * 0.25) % 1.0);
+        const rad = W * (0.12 + prog * 0.65);
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${stylePalette.ember}, ${(1 - prog) * 0.12})`;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      // 柔和电影月光/烛光斜射光束
+      const beamGrad = ctx.createLinearGradient(W * 0.15, 0, W * 0.82, H * 0.75);
+      beamGrad.addColorStop(0, `rgba(${stylePalette.ember}, 0.09)`);
+      beamGrad.addColorStop(0.5, `rgba(${stylePalette.crimson}, 0.04)`);
+      beamGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      const sway = Math.sin(tSec * 0.55) * W * 0.06;
+      ctx.moveTo(W * 0.18 + sway, 0);
+      ctx.lineTo(W * 0.56 + sway, 0);
+      ctx.lineTo(W * 0.92 - sway, H * 0.85);
+      ctx.lineTo(W * 0.05 - sway, H * 0.85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 无论有无视频，都叠加细微的电影浮尘/余烬与暗雾层次
+    ctx.save();
+    for (const p of particles) {
+      const px = ((p.x + p.driftX * tSec) % 1 + 1) % 1 * W;
+      const py = ((p.y - p.speedY * tSec) % 1 + 1) % 1 * H;
+      const flicker = 0.65 + 0.35 * Math.sin(tSec * 3.1 + p.x * 20);
+      const col = p.isEmber ? stylePalette.ember : stylePalette.fog;
+      const alpha = p.alpha * flicker * (hasVideo ? 0.42 : 0.72);
+      ctx.fillStyle = `rgba(${col}, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(px, py, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 底部柔和流动冷雾
+    const fogGrad = ctx.createLinearGradient(0, H * 0.58, 0, H);
+    fogGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    fogGrad.addColorStop(0.55, `rgba(${stylePalette.fog}, ${hasVideo ? 0.04 : 0.08})`);
+    fogGrad.addColorStop(1, 'rgba(0,0,0,0.45)');
+    ctx.fillStyle = fogGrad;
+    ctx.fillRect(0, H * 0.58, W, H * 0.42);
+    ctx.restore();
+  }
+
+  function applyCameraTransform(el, cam, localFrac, localMs, sfx) {
+    let scale = 1.02;
+    let tx = 0;
+    let ty = 0;
+    if (cam === 'slow_push_in') {
+      scale = 1.01 + localFrac * 0.085;
+    } else if (cam === 'dramatic_pull_back') {
+      scale = 1.10 - localFrac * 0.085;
+    } else if (cam === 'ominous_pan_left') {
+      scale = 1.07;
+      tx = 2.0 - localFrac * 4.0;
+    } else if (cam === 'ominous_pan_right') {
+      scale = 1.07;
+      tx = -2.0 + localFrac * 4.0;
+    } else if (cam === 'impact_zoom') {
+      const punch = localMs < 240 ? (1 - localMs / 240) * 0.065 : 0;
+      scale = 1.03 + localFrac * 0.07 + punch;
+    }
+    if (localMs < 220 && (sfx === 'sub_boom' || sfx === 'thunder_crack' || sfx === 'blade_unsheathe')) {
+      const decay = 1 - localMs / 220;
+      tx += Math.sin(localMs * 0.18) * 0.7 * decay;
+      ty += Math.cos(localMs * 0.22) * 0.5 * decay;
+    }
+    el.style.transform = `translate3d(${tx.toFixed(2)}%, ${ty.toFixed(2)}%, 0) scale(${scale.toFixed(4)})`;
+  }
+
+  function loadImageSrcAsync(src) {
+    return new Promise((resolve) => {
+      if (currentImgSrc === src && imageEl.complete && imageEl.naturalWidth > 0) {
+        resolve();
+        return;
+      }
+      currentImgSrc = src;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        imageEl.removeEventListener('load', finish);
+        imageEl.removeEventListener('error', finish);
+        resolve();
+      };
+      imageEl.addEventListener('load', finish, { once: true });
+      imageEl.addEventListener('error', finish, { once: true });
+      imageEl.src = src;
+      setTimeout(finish, 800);
+    });
+  }
+
+  function seekVideoAsync(targetSec) {
+    return new Promise((resolve) => {
+      if (!videoEl || videoEl.style.display === 'none' || videoEl.readyState < 1) {
+        resolve();
+        return;
+      }
+      const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0.1 ? videoEl.duration : 5.0;
+      const clamped = Math.max(0, (targetSec % dur));
+      if (Math.abs(videoEl.currentTime - clamped) < 0.015) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener('seeked', finish);
+        resolve();
+      };
+      videoEl.addEventListener('seeked', finish, { once: true });
+      try {
+        videoEl.currentTime = clamped;
+      } catch (e) {
+        finish();
+      }
+      setTimeout(finish, 180);
+    });
+  }
+
+  function loadVideoSrcAsync(src) {
+    return new Promise((resolve) => {
+      if (currentClipSrc === src && videoEl.readyState >= 2) {
+        resolve();
+        return;
+      }
+      currentClipSrc = src;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener('loadeddata', finish);
+        videoEl.removeEventListener('error', finish);
+        resolve();
+      };
+      videoEl.addEventListener('loadeddata', finish, { once: true });
+      videoEl.addEventListener('error', finish, { once: true });
+      videoEl.src = src;
+      videoEl.load();
+      setTimeout(finish, 900);
+    });
+  }
+
+  window.__MYSTERY_STAGE__ = {
+    loadEpisode(ep) {
+      episode = ep;
+      stylePalette = pickPalette(ep.director_style || 'dark_ink_cinema');
+      timeline = [];
+      let cursor = 0;
+      for (const sc of (ep.scenes || [])) {
+        const dur = Math.max(1500, Number(sc.duration_ms || 5500));
+        timeline.push({ scene: sc, startMs: cursor, endMs: cursor + dur, durationMs: dur });
+        cursor += dur;
+      }
+      totalMs = Math.max(1, cursor);
+      currentSceneIdx = -1;
+      currentClipSrc = '';
+      if (timeline.length > 0) {
+        this.renderAt(0, { livePreview: false });
+      }
+      return { totalMs, scenes: timeline.length };
+    },
+
+    async renderAt(tMs, opts = {}) {
+      if (!timeline.length) return;
+      const clampedMs = Math.max(0, Math.min(totalMs - 1, Number(tMs || 0)));
+      let idx = timeline.length - 1;
+      for (let i = 0; i < timeline.length; i++) {
+        if (clampedMs >= timeline[i].startMs && clampedMs < timeline[i].endMs) {
+          idx = i;
+          break;
+        }
+      }
+      const item = timeline[idx];
+      const sc = item.scene;
+      const localMs = clampedMs - item.startMs;
+      const localFrac = Math.max(0, Math.min(1, localMs / item.durationMs));
+
+      if (idx !== currentSceneIdx) {
+        currentSceneIdx = idx;
+        captionTextEl.innerHTML = renderCaptionHtml(sc.narration, sc.highlight_words, sc.phase);
+      }
+
+      // 转场暗红金光微闪（每幕前 260ms）
+      if (localMs < 260 && idx > 0) {
+        flashEl.style.opacity = ((1 - localMs / 260) * 0.42).toFixed(3);
+      } else {
+        flashEl.style.opacity = '0';
+      }
+
+      // 视频播放层 / 高清历史主讲人定妆层
+      const clipUrl = sc.clip_url || '';
+      const imgUrl = sc.image_url || '';
+      const hasVideo = Boolean(clipUrl);
+      const hasImage = !hasVideo && Boolean(imgUrl);
+
+      if (hasVideo) {
+        imageEl.style.display = 'none';
+        videoEl.style.display = 'block';
+        if (opts.livePreview) {
+          if (currentClipSrc !== clipUrl) {
+            currentClipSrc = clipUrl;
+            videoEl.src = clipUrl;
+            videoEl.loop = true;
+            videoEl.play().catch(() => {});
+          }
+        } else {
+          await loadVideoSrcAsync(clipUrl);
+          await seekVideoAsync(localMs / 1000);
+        }
+        applyCameraTransform(videoEl, sc.camera_motion || 'slow_push_in', localFrac, localMs, sc.sfx || 'none');
+      } else if (hasImage) {
+        videoEl.style.display = 'none';
+        imageEl.style.display = 'block';
+        await loadImageSrcAsync(imgUrl);
+        applyCameraTransform(imageEl, sc.camera_motion || 'slow_push_in', localFrac, localMs, sc.sfx || 'none');
+      } else {
+        videoEl.style.display = 'none';
+        imageEl.style.display = 'none';
+      }
+
+      drawAtmosphere(clampedMs, sc, localFrac, hasVideo || hasImage);
+      progressFillEl.style.width = `${((clampedMs / totalMs) * 100).toFixed(2)}%`;
+    },
+  };
+})();
+</script>
+</body>
+</html>

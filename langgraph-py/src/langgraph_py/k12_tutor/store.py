@@ -203,12 +203,112 @@ class K12StudyStore:
                     last_wrong_spelling TEXT NOT NULL DEFAULT '',
                     next_review_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
+                    ease_factor REAL NOT NULL DEFAULT 2.5,
+                    interval_days REAL NOT NULL DEFAULT 0.0,
+                    streak_count INTEGER NOT NULL DEFAULT 0,
+                    last_quality INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (student_id, word)
                 );
                 CREATE INDEX IF NOT EXISTS idx_vocab_student_due
                     ON vocab_mastery (student_id, next_review_at);
+
+                CREATE TABLE IF NOT EXISTS learner_facts (
+                    fact_id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    fact_key TEXT NOT NULL,
+                    fact_value TEXT NOT NULL,
+                    confidence REAL NOT NULL DEFAULT 0.8,
+                    source TEXT NOT NULL DEFAULT 'auto',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE (student_id, category, fact_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_learner_facts_student
+                    ON learner_facts (student_id, category, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS tutor_chat_history (
+                    msg_id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT 'default',
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    page_context_json TEXT NOT NULL DEFAULT '{}',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_chat_student_session
+                    ON tutor_chat_history (student_id, session_id, created_at ASC);
+
+                CREATE TABLE IF NOT EXISTS speaking_records (
+                    record_id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL,
+                    unit_key TEXT NOT NULL DEFAULT '',
+                    target_text TEXT NOT NULL,
+                    spoken_text TEXT NOT NULL DEFAULT '',
+                    overall_score REAL NOT NULL DEFAULT 0.0,
+                    pronunciation_score REAL NOT NULL DEFAULT 0.0,
+                    fluency_score REAL NOT NULL DEFAULT 0.0,
+                    completeness_score REAL NOT NULL DEFAULT 0.0,
+                    feedback_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_speaking_student_time
+                    ON speaking_records (student_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS student_gamification (
+                    student_id TEXT PRIMARY KEY,
+                    streak_days INTEGER NOT NULL DEFAULT 0,
+                    best_streak INTEGER NOT NULL DEFAULT 0,
+                    total_xp INTEGER NOT NULL DEFAULT 0,
+                    stars_count INTEGER NOT NULL DEFAULT 0,
+                    last_active_date TEXT NOT NULL DEFAULT '',
+                    badges_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    student_id TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'student',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS api_quota_usage (
+                    subject_key TEXT NOT NULL,
+                    usage_date TEXT NOT NULL,
+                    endpoint_group TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (subject_key, usage_date, endpoint_group)
+                );
+
+                CREATE TABLE IF NOT EXISTS runtime_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    session_type TEXT NOT NULL,
+                    student_id TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_runtime_sessions_type_student
+                    ON runtime_sessions (session_type, student_id, updated_at DESC);
                 """
             )
+            # 兼容既有数据库的安全增量迁移（vocab_mastery SM-2 列）
+            existing_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(vocab_mastery)").fetchall()
+            }
+            for col_name, col_def in (
+                ("ease_factor", "REAL NOT NULL DEFAULT 2.5"),
+                ("interval_days", "REAL NOT NULL DEFAULT 0.0"),
+                ("streak_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_quality", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in existing_cols:
+                    cur.execute(f"ALTER TABLE vocab_mastery ADD COLUMN {col_name} {col_def}")
             self._conn.commit()
 
     def close(self) -> None:
@@ -859,14 +959,18 @@ class K12StudyStore:
         wrong_spelling: str = "",
         unit_key: str = "",
         meaning_cn: str = "",
+        quality: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """记录一次英语听写结果并按艾宾浩斯遗忘曲线 `[1, 3, 7, 14]` 天推进复测排期。"""
+        """记录一次英语词汇复习并按 SM-2 动态间隔（首轮对齐 1/3 天遗忘阶梯）推进复测排期。"""
         clean_word = (word or "").strip()
         if not clean_word:
             raise ValueError("word 不能为空")
         ts_dt = _utc_now(now)
         ts = _iso(ts_dt)
+
+        eff_quality = int(quality) if quality is not None else (4 if correct else 1)
+        eff_quality = max(0, min(5, eff_quality))
 
         with self._lock, self._conn:
             row = self._conn.execute(
@@ -878,6 +982,9 @@ class K12StudyStore:
                 old_attempts = 0
                 old_wrong = 0
                 old_stage = 0
+                old_ef = 2.5
+                old_interval = 0.0
+                old_streak = 0
                 eff_unit = unit_key
                 eff_meaning = meaning_cn
             else:
@@ -885,6 +992,9 @@ class K12StudyStore:
                 old_attempts = int(row["attempt_count"])
                 old_wrong = int(row["wrong_count"])
                 old_stage = int(row["review_stage"])
+                old_ef = float(row["ease_factor"] if "ease_factor" in row.keys() and row["ease_factor"] is not None else 2.5)
+                old_interval = float(row["interval_days"] if "interval_days" in row.keys() and row["interval_days"] is not None else 0.0)
+                old_streak = int(row["streak_count"] if "streak_count" in row.keys() and row["streak_count"] is not None else 0)
                 eff_unit = unit_key or str(row["unit_key"])
                 eff_meaning = meaning_cn or str(row["meaning_cn"])
 
@@ -892,13 +1002,30 @@ class K12StudyStore:
             new_fam = round(score_val if old_attempts == 0 else (EMA_ALPHA_NEW * score_val + EMA_ALPHA_OLD * old_fam), 4)
             new_attempts = old_attempts + 1
             new_wrong = old_wrong if correct else (old_wrong + 1)
-            if correct:
-                days_idx = min(old_stage, len(FORGETTING_CURVE_DAYS) - 1)
-                next_dt = ts_dt + timedelta(days=FORGETTING_CURVE_DAYS[days_idx])
-                new_stage = min(old_stage + 1, len(FORGETTING_CURVE_DAYS))
+
+            # SM-2 难度因子更新（钳制在 [1.3, 3.0]）
+            q_diff = 5 - eff_quality
+            new_ef = round(max(1.3, min(3.0, old_ef + (0.1 - q_diff * (0.08 + q_diff * 0.02)))), 3)
+
+            if correct and eff_quality >= 3:
+                new_streak = old_streak + 1
+                if old_stage == 0:
+                    interval_days = 1.0
+                elif old_stage == 1:
+                    # 质量=4 对齐经典 +3 天；轻松秒答(5) +4 天；犹豫/提示(3) +2 天
+                    interval_days = 4.0 if eff_quality == 5 else (2.0 if eff_quality == 3 else 3.0)
+                else:
+                    base_int = old_interval if old_interval >= 2.0 else float(
+                        FORGETTING_CURVE_DAYS[min(old_stage - 1, len(FORGETTING_CURVE_DAYS) - 1)]
+                    )
+                    interval_days = float(min(60, max(int(round(base_int * new_ef)), int(base_int) + 1)))
+                next_dt = ts_dt + timedelta(days=interval_days)
+                new_stage = min(old_stage + 1, 6)
                 last_wrong = ""
             else:
                 # 拼错立即归零阶段，当天需优先复练
+                interval_days = 0.0
+                new_streak = 0
                 next_dt = ts_dt
                 new_stage = 0
                 last_wrong = wrong_spelling.strip()
@@ -908,9 +1035,10 @@ class K12StudyStore:
                 INSERT INTO vocab_mastery (
                     student_id, word, unit_key, meaning_cn, familiarity,
                     attempt_count, wrong_count, review_stage, last_wrong_spelling,
-                    next_review_at, updated_at
+                    next_review_at, updated_at, ease_factor, interval_days,
+                    streak_count, last_quality
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(student_id, word) DO UPDATE SET
                     unit_key = excluded.unit_key,
                     meaning_cn = excluded.meaning_cn,
@@ -920,7 +1048,11 @@ class K12StudyStore:
                     review_stage = excluded.review_stage,
                     last_wrong_spelling = excluded.last_wrong_spelling,
                     next_review_at = excluded.next_review_at,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    ease_factor = excluded.ease_factor,
+                    interval_days = excluded.interval_days,
+                    streak_count = excluded.streak_count,
+                    last_quality = excluded.last_quality
                 """,
                 (
                     student_id,
@@ -934,6 +1066,10 @@ class K12StudyStore:
                     last_wrong,
                     _iso(next_dt),
                     ts,
+                    new_ef,
+                    interval_days,
+                    new_streak,
+                    eff_quality,
                 ),
             )
             out_row = self._conn.execute(
@@ -975,3 +1111,558 @@ class K12StudyStore:
                 (student_id, int(limit)),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # 9. L2 长期学习画像记忆（learner_facts）
+    # ------------------------------------------------------------------
+    def upsert_learner_fact(
+        self,
+        student_id: str,
+        *,
+        category: str,
+        fact_key: str,
+        fact_value: str,
+        confidence: float = 0.85,
+        source: str = "auto",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """幂等写入/更新学生 L2 长期认知画像记忆条（错因习惯/兴趣偏好/优势/薄弱项）。"""
+        clean_cat = (category or "preference").strip()
+        clean_key = (fact_key or "").strip()
+        clean_val = (fact_value or "").strip()
+        if not clean_key or not clean_val:
+            raise ValueError("fact_key 与 fact_value 不能为空")
+        ts = _iso(_utc_now(now))
+        fid = f"fact_{uuid.uuid4().hex[:12]}"
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO learner_facts (
+                    fact_id, student_id, category, fact_key, fact_value,
+                    confidence, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(student_id, category, fact_key) DO UPDATE SET
+                    fact_value = excluded.fact_value,
+                    confidence = excluded.confidence,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    fid,
+                    student_id,
+                    clean_cat,
+                    clean_key,
+                    clean_val,
+                    max(0.0, min(1.0, float(confidence))),
+                    (source or "auto").strip(),
+                    ts,
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM learner_facts WHERE student_id = ? AND category = ? AND fact_key = ?",
+                (student_id, clean_cat, clean_key),
+            ).fetchone()
+        return dict(row)
+
+    def list_learner_facts(
+        self,
+        student_id: str,
+        *,
+        category: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if category:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM learner_facts
+                    WHERE student_id = ? AND category = ?
+                    ORDER BY confidence DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (student_id, category, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM learner_facts
+                    WHERE student_id = ?
+                    ORDER BY confidence DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (student_id, int(limit)),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_learner_fact(self, student_id: str, fact_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM learner_facts WHERE student_id = ? AND fact_id = ?",
+                (student_id, fact_id),
+            )
+        return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # 10. 全局「随时问老师」对话历史（tutor_chat_history）
+    # ------------------------------------------------------------------
+    def append_chat_message(
+        self,
+        student_id: str,
+        *,
+        role: str,
+        content: str,
+        session_id: str = "default",
+        page_context: dict[str, Any] | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts = _iso(_utc_now(now))
+        mid = f"msg_{uuid.uuid4().hex[:12]}"
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO tutor_chat_history (
+                    msg_id, student_id, session_id, role, content,
+                    page_context_json, evidence_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mid,
+                    student_id,
+                    session_id or "default",
+                    role,
+                    content,
+                    json.dumps(page_context or {}, ensure_ascii=False),
+                    json.dumps(evidence or [], ensure_ascii=False),
+                    ts,
+                ),
+            )
+        return {
+            "msg_id": mid,
+            "student_id": student_id,
+            "session_id": session_id or "default",
+            "role": role,
+            "content": content,
+            "page_context": page_context or {},
+            "evidence": evidence or [],
+            "created_at": ts,
+        }
+
+    def list_chat_messages(
+        self,
+        student_id: str,
+        *,
+        session_id: str = "default",
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT rowid AS _rid, * FROM tutor_chat_history
+                    WHERE student_id = ? AND session_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY created_at ASC, _rid ASC
+                """,
+                (student_id, session_id or "default", int(limit)),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "msg_id": str(r["msg_id"]),
+                    "student_id": str(r["student_id"]),
+                    "session_id": str(r["session_id"]),
+                    "role": str(r["role"]),
+                    "content": str(r["content"]),
+                    "page_context": json.loads(r["page_context_json"] or "{}"),
+                    "evidence": json.loads(r["evidence_json"] or "[]"),
+                    "created_at": str(r["created_at"]),
+                }
+            )
+        return out
+
+    def clear_chat_messages(self, student_id: str, *, session_id: str = "default") -> int:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM tutor_chat_history WHERE student_id = ? AND session_id = ?",
+                (student_id, session_id or "default"),
+            )
+        return int(cur.rowcount)
+
+    # ------------------------------------------------------------------
+    # 11. 英语口语打分档案（speaking_records）与轻游戏化连胜（student_gamification）
+    # ------------------------------------------------------------------
+    def save_speaking_record(
+        self,
+        student_id: str,
+        *,
+        target_text: str,
+        spoken_text: str,
+        overall_score: float,
+        pronunciation_score: float,
+        fluency_score: float,
+        completeness_score: float,
+        unit_key: str = "",
+        feedback: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts = _iso(_utc_now(now))
+        rid = f"spk_{uuid.uuid4().hex[:12]}"
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO speaking_records (
+                    record_id, student_id, unit_key, target_text, spoken_text,
+                    overall_score, pronunciation_score, fluency_score,
+                    completeness_score, feedback_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    student_id,
+                    unit_key,
+                    target_text,
+                    spoken_text,
+                    round(float(overall_score), 1),
+                    round(float(pronunciation_score), 1),
+                    round(float(fluency_score), 1),
+                    round(float(completeness_score), 1),
+                    json.dumps(feedback or {}, ensure_ascii=False),
+                    ts,
+                ),
+            )
+        return {
+            "record_id": rid,
+            "student_id": student_id,
+            "unit_key": unit_key,
+            "target_text": target_text,
+            "spoken_text": spoken_text,
+            "overall_score": round(float(overall_score), 1),
+            "pronunciation_score": round(float(pronunciation_score), 1),
+            "fluency_score": round(float(fluency_score), 1),
+            "completeness_score": round(float(completeness_score), 1),
+            "feedback": feedback or {},
+            "created_at": ts,
+        }
+
+    def list_speaking_records(self, student_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM speaking_records
+                WHERE student_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (student_id, int(limit)),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "record_id": str(r["record_id"]),
+                    "student_id": str(r["student_id"]),
+                    "unit_key": str(r["unit_key"]),
+                    "target_text": str(r["target_text"]),
+                    "spoken_text": str(r["spoken_text"]),
+                    "overall_score": float(r["overall_score"]),
+                    "pronunciation_score": float(r["pronunciation_score"]),
+                    "fluency_score": float(r["fluency_score"]),
+                    "completeness_score": float(r["completeness_score"]),
+                    "feedback": json.loads(r["feedback_json"] or "{}"),
+                    "created_at": str(r["created_at"]),
+                }
+            )
+        return out
+
+    def get_gamification_profile(self, student_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM student_gamification WHERE student_id = ?",
+                (student_id,),
+            ).fetchone()
+        if row is None:
+            return {
+                "student_id": student_id,
+                "streak_days": 0,
+                "best_streak": 0,
+                "total_xp": 0,
+                "stars_count": 0,
+                "last_active_date": "",
+                "badges": [],
+                "level": 1,
+            }
+        total_xp = int(row["total_xp"])
+        return {
+            "student_id": str(row["student_id"]),
+            "streak_days": int(row["streak_days"]),
+            "best_streak": int(row["best_streak"]),
+            "total_xp": total_xp,
+            "stars_count": int(row["stars_count"]),
+            "last_active_date": str(row["last_active_date"]),
+            "badges": json.loads(row["badges_json"] or "[]"),
+            "level": max(1, 1 + total_xp // 100),
+        }
+
+    def record_activity_xp(
+        self,
+        student_id: str,
+        *,
+        xp: int = 10,
+        stars: int = 1,
+        badge: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """记录一次学习活跃行为，自动计算每日连胜（Streak）、经验值、星星与勋章。"""
+        ts_dt = _utc_now(now)
+        today_str = ts_dt.strftime("%Y-%m-%d")
+        yesterday_str = (ts_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        ts = _iso(ts_dt)
+
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM student_gamification WHERE student_id = ?",
+                (student_id,),
+            ).fetchone()
+            if row is None:
+                streak = 1
+                best_streak = 1
+                total_xp = max(0, int(xp))
+                stars_count = max(0, int(stars))
+                badges: list[str] = []
+            else:
+                last_date = str(row["last_active_date"] or "")
+                old_streak = int(row["streak_days"])
+                if last_date == today_str:
+                    streak = max(1, old_streak)
+                elif last_date == yesterday_str:
+                    streak = old_streak + 1
+                else:
+                    streak = 1
+                best_streak = max(int(row["best_streak"]), streak)
+                total_xp = int(row["total_xp"]) + max(0, int(xp))
+                stars_count = int(row["stars_count"]) + max(0, int(stars))
+                badges = list(json.loads(row["badges_json"] or "[]"))
+
+            if badge and badge not in badges:
+                badges.append(badge)
+            if streak >= 3 and "🔥 连续打卡3天" not in badges:
+                badges.append("🔥 连续打卡3天")
+            if stars_count >= 10 and "⭐ 摘星小能手" not in badges:
+                badges.append("⭐ 摘星小能手")
+            if total_xp >= 200 and "🏆 学霸进阶" not in badges:
+                badges.append("🏆 学霸进阶")
+
+            self._conn.execute(
+                """
+                INSERT INTO student_gamification (
+                    student_id, streak_days, best_streak, total_xp, stars_count,
+                    last_active_date, badges_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(student_id) DO UPDATE SET
+                    streak_days = excluded.streak_days,
+                    best_streak = excluded.best_streak,
+                    total_xp = excluded.total_xp,
+                    stars_count = excluded.stars_count,
+                    last_active_date = excluded.last_active_date,
+                    badges_json = excluded.badges_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    student_id,
+                    streak,
+                    best_streak,
+                    total_xp,
+                    stars_count,
+                    today_str,
+                    json.dumps(badges, ensure_ascii=False),
+                    ts,
+                ),
+            )
+        return self.get_gamification_profile(student_id)
+
+    # ------------------------------------------------------------------
+    # 12. 生产级账号、每日限流配额与持久化运行时会话（users / api_quota_usage / runtime_sessions）
+    # ------------------------------------------------------------------
+    def create_user(
+        self,
+        *,
+        username: str,
+        password_hash: str,
+        display_name: str = "",
+        student_id: str | None = None,
+        role: str = "student",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        uname = (username or "").strip().lower()
+        if not uname:
+            raise ValueError("username 不能为空")
+        ts = _iso(_utc_now(now))
+        uid = f"usr_{uuid.uuid4().hex[:12]}"
+        sid = (student_id or f"stu_{uname}").strip()
+        dname = (display_name or uname).strip()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO users (user_id, username, display_name, student_id, password_hash, role, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (uid, uname, dname, sid, password_hash, role, ts),
+            )
+            row = self._conn.execute("SELECT * FROM users WHERE user_id = ?", (uid,)).fetchone()
+        return dict(row)
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        uname = (username or "").strip().lower()
+        if not uname:
+            return None
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def count_users(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+        return int(row["cnt"] or 0)
+
+    def consume_daily_quota(
+        self,
+        subject_key: str,
+        endpoint_group: str,
+        daily_limit: int,
+        *,
+        amount: int = 1,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """原子校验并扣减按日限流额度（limit <= 0 表示不限制）。"""
+        ts_dt = _utc_now(now)
+        date_str = ts_dt.strftime("%Y-%m-%d")
+        ts = _iso(ts_dt)
+        key = (subject_key or "anonymous").strip()
+        grp = (endpoint_group or "llm").strip()
+        lim = int(daily_limit)
+        inc = max(1, int(amount))
+
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                """
+                SELECT count FROM api_quota_usage
+                WHERE subject_key = ? AND usage_date = ? AND endpoint_group = ?
+                """,
+                (key, date_str, grp),
+            ).fetchone()
+            cur = int(row["count"]) if row is not None else 0
+            if lim > 0 and cur + inc > lim:
+                return {
+                    "allowed": False,
+                    "used": cur,
+                    "limit": lim,
+                    "remaining": max(0, lim - cur),
+                    "usage_date": date_str,
+                    "endpoint_group": grp,
+                }
+            new_cnt = cur + inc
+            self._conn.execute(
+                """
+                INSERT INTO api_quota_usage (subject_key, usage_date, endpoint_group, count, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(subject_key, usage_date, endpoint_group) DO UPDATE SET
+                    count = excluded.count,
+                    updated_at = excluded.updated_at
+                """,
+                (key, date_str, grp, new_cnt, ts),
+            )
+        return {
+            "allowed": True,
+            "used": new_cnt,
+            "limit": lim,
+            "remaining": max(0, lim - new_cnt) if lim > 0 else -1,
+            "usage_date": date_str,
+            "endpoint_group": grp,
+        }
+
+    def get_daily_quota_summary(
+        self,
+        subject_key: str,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        date_str = _utc_now(now).strftime("%Y-%m-%d")
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT endpoint_group, count FROM api_quota_usage
+                WHERE subject_key = ? AND usage_date = ?
+                """,
+                ((subject_key or "anonymous").strip(), date_str),
+            ).fetchall()
+        return {str(r["endpoint_group"]): int(r["count"]) for r in rows}
+
+    def save_runtime_session(
+        self,
+        session_id: str,
+        session_type: str,
+        student_id: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        """持久化情景对话、费曼课堂与视频导出任务状态，避免重启或多请求丢状态。"""
+        ts = _iso(_utc_now(now))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO runtime_sessions (session_id, session_type, student_id, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    session_type = excluded.session_type,
+                    student_id = excluded.student_id,
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, session_type, student_id, json.dumps(payload, ensure_ascii=False), ts),
+            )
+
+    def load_runtime_session(
+        self,
+        session_id: str,
+        *,
+        session_type: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not session_id:
+            return None
+        with self._lock:
+            if session_type:
+                row = self._conn.execute(
+                    "SELECT payload_json FROM runtime_sessions WHERE session_id = ? AND session_type = ?",
+                    (session_id, session_type),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT payload_json FROM runtime_sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(row["payload_json"] or "{}")
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def delete_runtime_session(self, session_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM runtime_sessions WHERE session_id = ?", (session_id,))
+        return cur.rowcount > 0

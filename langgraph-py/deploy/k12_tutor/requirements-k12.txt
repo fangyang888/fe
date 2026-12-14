@@ -1,0 +1,15 @@
+# k12_tutor 独立生产运行时精简依赖（不含 docling / milvus-lite / opencv / playwright 等重型包）
+# 构建后的 Python 镜像体积 < 350 MB，适合 2核4G 轻量云服务器极速部署
+starlette>=0.41.0
+uvicorn[standard]>=0.32.0
+anyio>=4.6.0
+pydantic>=2.9.0
+openai>=1.55.0
+httpx>=0.27.0
+python-dotenv>=1.0.1
+sympy>=1.13.0
+dashscope>=2.1.5
+
+# 仅当家庭自用模式开启 K12_ALLOW_TEXTBOOK_PAGES=true 渲染本地教材 PDF 原页时取消注释：
+# pypdfium2>=4.30.0
+# Pillow>=10.0.0

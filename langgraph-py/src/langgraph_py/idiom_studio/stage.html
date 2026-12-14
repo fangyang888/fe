@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>历史名人成语由来国风舞台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #140e0c;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "STSong", "Microsoft YaHei", sans-serif;
+    color: #fbf6ec;
+    user-select: none;
+  }
+  #stage {
+    position: relative;
+    width: 100vw; height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 34%, #2c1914 0%, #140d0c 64%, #090607 100%);
+  }
+  #videoLayer {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    overflow: hidden;
+  }
+  #sceneVideo, #sceneImage {
+    position: absolute; inset: -4%;
+    width: 108%; height: 108%;
+    object-fit: cover;
+    display: none;
+    filter: contrast(1.05) saturate(1.04) brightness(0.9);
+    transform-origin: center center;
+    will-change: transform, opacity;
+  }
+  #atmoCanvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  #vignette {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse at 50% 42%, rgba(0,0,0,0) 42%, rgba(6,4,4,0.58) 100%),
+      linear-gradient(180deg, rgba(10,6,6,0.56) 0%, rgba(10,6,6,0.0) 18%, rgba(10,6,6,0.04) 58%, rgba(10,6,6,0.84) 88%, rgba(6,4,4,0.95) 100%);
+  }
+  #flashOverlay {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(circle at 50% 45%, rgba(245,196,81,0.36), rgba(200,30,43,0.18), rgba(0,0,0,0.68));
+  }
+
+  /* 顶部国风名人印章徽标（避开抖音顶部安全区） */
+  #topHeader {
+    position: absolute;
+    top: 5.8%; left: 6.5%; right: 6.5%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: none;
+    z-index: 14;
+  }
+  #sealBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 1.4vw;
+    padding: 0.9vh 2.8vw;
+    border-radius: 999px;
+    background: rgba(16, 11, 10, 0.68);
+    border: 1.5px solid rgba(245, 196, 81, 0.48);
+    backdrop-filter: blur(6px);
+    box-shadow: 0 0.8vh 2.4vh rgba(0,0,0,0.45);
+  }
+  .seal-stamp {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.35vh 1.2vw;
+    border-radius: 0.6vh;
+    background: #c81e2b;
+    color: #fff8ea;
+    font-size: clamp(11px, 2.2vw, 26px);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    box-shadow: inset 0 0 0 1px rgba(255,244,214,0.45);
+  }
+  #celebrityLabel {
+    font-size: clamp(13px, 2.6vw, 32px);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #fae6b1;
+  }
+  #sceneTagChip {
+    padding: 0.7vh 2.2vw;
+    border-radius: 0.9vh;
+    background: rgba(200, 30, 43, 0.82);
+    border: 1px solid rgba(255, 224, 150, 0.5);
+    color: #fff9ee;
+    font-size: clamp(12px, 2.4vw, 28px);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    box-shadow: 0 0.8vh 2vh rgba(0,0,0,0.4);
+  }
+
+  /* decode 幕专属：毛笔四字成语砸屏 + 逐字白话拆解层 */
+  #decodeLayer {
+    position: absolute;
+    left: 7%; right: 7%;
+    top: 19%;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 2.2vh;
+    z-index: 15;
+    pointer-events: none;
+  }
+  #decodePinyin {
+    font-size: clamp(14px, 3vw, 36px);
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    color: #f6d58e;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.85);
+  }
+  #decodeChars {
+    display: flex;
+    gap: 2.2vw;
+    justify-content: center;
+    flex-wrap: nowrap;
+  }
+  .idiom-char-tile {
+    width: clamp(54px, 17vw, 190px);
+    height: clamp(54px, 17vw, 190px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Songti SC", "STSong", "KaiTi", "STKaiti", serif;
+    font-size: clamp(32px, 10.5vw, 118px);
+    font-weight: 900;
+    color: #20130d;
+    background: linear-gradient(155deg, #fbf3df 0%, #ecd6a5 100%);
+    border: 3px solid #c81e2b;
+    border-radius: 1.6vh;
+    box-shadow:
+      0 1.6vh 4vh rgba(0,0,0,0.62),
+      inset 0 0 0 4px rgba(180, 128, 46, 0.35);
+    transform-origin: center center;
+  }
+  #breakdownList {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 1.2vh;
+    margin-top: 0.8vh;
+  }
+  .bd-row {
+    display: flex;
+    align-items: center;
+    gap: 2.2vw;
+    padding: 1.3vh 3vw;
+    border-radius: 1.2vh;
+    background: rgba(18, 12, 10, 0.78);
+    border-left: 5px solid #f5c451;
+    box-shadow: 0 0.8vh 2.4vh rgba(0,0,0,0.5);
+  }
+  .bd-term {
+    padding: 0.4vh 1.6vw;
+    border-radius: 0.7vh;
+    background: #c81e2b;
+    color: #fff8ea;
+    font-size: clamp(14px, 3.1vw, 36px);
+    font-weight: 900;
+    white-space: nowrap;
+  }
+  .bd-meaning {
+    font-size: clamp(14px, 3vw, 36px);
+    font-weight: 700;
+    color: #fbf3df;
+    line-height: 1.35;
+  }
+
+  /* card_outro 幕专属：名人成语档案卡（高收藏率视觉件） */
+  #archiveCardLayer {
+    position: absolute;
+    left: 7%; right: 7%;
+    top: 16.5%;
+    display: none;
+    z-index: 15;
+    pointer-events: none;
+  }
+  #archiveCard {
+    width: 100%;
+    padding: 2.6vh 4.2vw;
+    border-radius: 2vh;
+    background: linear-gradient(165deg, rgba(251, 244, 226, 0.96) 0%, rgba(238, 222, 188, 0.96) 100%);
+    color: #241610;
+    border: 3px solid #b47d2a;
+    box-shadow:
+      0 2vh 5vh rgba(0,0,0,0.72),
+      inset 0 0 0 5px rgba(200, 30, 43, 0.16);
+  }
+  .card-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    border-bottom: 2px solid rgba(180, 125, 42, 0.38);
+    padding-bottom: 1.4vh;
+    margin-bottom: 1.6vh;
+  }
+  .card-idiom {
+    font-family: "Songti SC", "STSong", serif;
+    font-size: clamp(26px, 6.8vw, 76px);
+    font-weight: 900;
+    color: #1f120c;
+    letter-spacing: 0.08em;
+  }
+  .card-pinyin {
+    font-size: clamp(12px, 2.5vw, 28px);
+    color: #7c4a15;
+    font-weight: 700;
+    margin-bottom: 0.4vh;
+  }
+  .card-red-seal {
+    padding: 0.6vh 1.6vw;
+    border: 2px solid #c81e2b;
+    color: #c81e2b;
+    font-weight: 900;
+    font-size: clamp(12px, 2.4vw, 28px);
+    border-radius: 0.7vh;
+    letter-spacing: 0.08em;
+    background: rgba(200, 30, 43, 0.06);
+  }
+  .card-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.6vw;
+    margin-bottom: 1.6vh;
+  }
+  .card-pill {
+    padding: 0.6vh 1.8vw;
+    border-radius: 0.8vh;
+    background: rgba(36, 22, 16, 0.08);
+    font-size: clamp(12px, 2.4vw, 28px);
+    font-weight: 700;
+    color: #422618;
+  }
+  .card-field {
+    margin-bottom: 1.2vh;
+    font-size: clamp(13px, 2.75vw, 31px);
+    line-height: 1.45;
+    color: #2b1a12;
+  }
+  .card-field strong {
+    color: #b91c1c;
+    font-weight: 900;
+  }
+
+  /* 底部居中偏下高可读大字字幕区 */
+  #captionWrap {
+    position: absolute;
+    left: 6.5%; right: 6.5%;
+    bottom: 11.5%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    pointer-events: none;
+    z-index: 16;
+  }
+  #captionBox {
+    width: 100%;
+    padding: 2.0vh 3.2vw;
+    border-radius: 1.8vh;
+    background: linear-gradient(180deg, rgba(16,10,9,0.56), rgba(10,7,7,0.84));
+    backdrop-filter: blur(6px);
+    box-shadow: 0 1.4vh 4.2vh rgba(0,0,0,0.68);
+    border-top: 1.5px solid rgba(245, 196, 81, 0.36);
+    border-bottom: 1px solid rgba(245, 196, 81, 0.16);
+  }
+  #captionText {
+    font-size: clamp(19px, 4.0vw, 58px);
+    font-weight: 800;
+    line-height: 1.42;
+    letter-spacing: 0.04em;
+    color: #fcf7ee;
+    text-shadow:
+      0 3px 14px rgba(0,0,0,0.94),
+      0 1px 3px rgba(0,0,0,0.98);
+    word-break: break-word;
+  }
+  .kw-gold {
+    color: #f8ce5c;
+    font-size: 1.11em;
+    font-weight: 900;
+    text-shadow: 0 0 20px rgba(248, 206, 92, 0.45), 0 3px 10px rgba(0,0,0,0.96);
+  }
+  .kw-crimson {
+    color: #ff6b6b;
+    font-size: 1.13em;
+    font-weight: 900;
+    text-shadow: 0 0 22px rgba(255, 107, 107, 0.5), 0 3px 10px rgba(0,0,0,0.96);
+  }
+  #progressRail {
+    position: absolute;
+    left: 8%; right: 8%; bottom: 4.2%;
+    height: 4px;
+    background: rgba(255,255,255,0.16);
+    border-radius: 2px;
+    overflow: hidden;
+    z-index: 18;
+  }
+  #progressFill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, #c81e2b, #f5c451);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="videoLayer">
+    <img id="sceneImage" alt="" />
+    <video id="sceneVideo" muted playsinline preload="auto"></video>
+  </div>
+  <canvas id="atmoCanvas"></canvas>
+  <div id="vignette"></div>
+  <div id="flashOverlay"></div>
+
+  <div id="topHeader">
+    <div id="sealBadge">
+      <span class="seal-stamp" id="dynastyStamp">成语由来</span>
+      <span id="celebrityLabel">历史名人</span>
+    </div>
+    <div id="sceneTagChip" style="display:none;"></div>
+  </div>
+
+  <div id="decodeLayer">
+    <div id="decodePinyin"></div>
+    <div id="decodeChars"></div>
+    <div id="breakdownList"></div>
+  </div>
+
+  <div id="archiveCardLayer">
+    <div id="archiveCard">
+      <div class="card-head">
+        <div>
+          <div class="card-pinyin" id="cardPinyin"></div>
+          <div class="card-idiom" id="cardIdiom"></div>
+        </div>
+        <div class="card-red-seal">成语档案</div>
+      </div>
+      <div class="card-meta-row" id="cardMetaRow"></div>
+      <div class="card-field"><strong>【历史原意】</strong><span id="cardOrig"></span></div>
+      <div class="card-field"><strong>【现代用法】</strong><span id="cardMod"></span></div>
+    </div>
+  </div>
+
+  <div id="captionWrap">
+    <div id="captionBox">
+      <div id="captionText">加载历史名人成语舞台中…</div>
+    </div>
+  </div>
+  <div id="progressRail"><div id="progressFill"></div></div>
+</div>
+
+<script>
+(() => {
+  const imageEl = document.getElementById('sceneImage');
+  const videoEl = document.getElementById('sceneVideo');
+  const canvas = document.getElementById('atmoCanvas');
+  const ctx = canvas.getContext('2d');
+  const flashEl = document.getElementById('flashOverlay');
+  const captionTextEl = document.getElementById('captionText');
+  const progressFillEl = document.getElementById('progressFill');
+  const dynastyStampEl = document.getElementById('dynastyStamp');
+  const celebrityLabelEl = document.getElementById('celebrityLabel');
+  const sceneTagChipEl = document.getElementById('sceneTagChip');
+
+  const decodeLayerEl = document.getElementById('decodeLayer');
+  const decodePinyinEl = document.getElementById('decodePinyin');
+  const decodeCharsEl = document.getElementById('decodeChars');
+  const breakdownListEl = document.getElementById('breakdownList');
+
+  const archiveCardLayerEl = document.getElementById('archiveCardLayer');
+  const cardPinyinEl = document.getElementById('cardPinyin');
+  const cardIdiomEl = document.getElementById('cardIdiom');
+  const cardMetaRowEl = document.getElementById('cardMetaRow');
+  const cardOrigEl = document.getElementById('cardOrig');
+  const cardModEl = document.getElementById('cardMod');
+
+  let episode = null;
+  let timeline = [];
+  let totalMs = 1;
+  let currentClipSrc = '';
+  let currentImgSrc = '';
+  let currentSceneIdx = -1;
+  let stylePalette = {
+    bgTop: '#331612',
+    bgMid: '#180d0b',
+    bgBot: '#090606',
+    hill1: 'rgba(180, 62, 42, 0.16)',
+    hill2: 'rgba(245, 196, 81, 0.10)',
+    ember: '245, 196, 81',
+    accent: '200, 30, 43',
+    mist: '253, 230, 180',
+  };
+
+  // 确定性飘浮金粉与墨韵粒子（保证离线逐帧稳定不闪烁）
+  const particles = Array.from({ length: 44 }, (_, i) => {
+    const seed = (i + 3) * 9301 + 49297;
+    const r1 = (seed % 233280) / 233280;
+    const r2 = ((seed * 7) % 233280) / 233280;
+    const r3 = ((seed * 13) % 233280) / 233280;
+    return {
+      x: r1,
+      y: r2,
+      size: 1.5 + r3 * 3.4,
+      speedY: 0.012 + r1 * 0.032,
+      driftX: (r2 - 0.5) * 0.016,
+      alpha: 0.22 + r3 * 0.52,
+      isGold: i % 3 !== 0,
+    };
+  });
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(2, Math.floor(window.innerWidth * dpr));
+    canvas.height = Math.max(2, Math.floor(window.innerHeight * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function pickPalette(styleKey) {
+    if (styleKey === 'ink_jade_scroll') {
+      return {
+        bgTop: '#163532', bgMid: '#0e2020', bgBot: '#071011',
+        hill1: 'rgba(52, 211, 153, 0.15)', hill2: 'rgba(167, 243, 208, 0.10)',
+        ember: '110, 231, 183', accent: '200, 46, 46', mist: '209, 250, 229',
+      };
+    }
+    if (styleKey === 'warm_court_drama') {
+      return {
+        bgTop: '#36210f', bgMid: '#1c120a', bgBot: '#0a0705',
+        hill1: 'rgba(245, 158, 11, 0.15)', hill2: 'rgba(251, 191, 36, 0.10)',
+        ember: '251, 191, 36', accent: '185, 28, 28', mist: '254, 243, 199',
+      };
+    }
+    if (styleKey === 'dawn_hero_cinema') {
+      return {
+        bgTop: '#2e2438', bgMid: '#181421', bgBot: '#09080e',
+        hill1: 'rgba(251, 191, 36, 0.16)', hill2: 'rgba(147, 197, 253, 0.12)',
+        ember: '251, 191, 36', accent: '220, 38, 38', mist: '224, 231, 255',
+      };
+    }
+    return {
+      bgTop: '#331612', bgMid: '#180d0b', bgBot: '#090606',
+      hill1: 'rgba(200, 30, 43, 0.16)', hill2: 'rgba(245, 196, 81, 0.11)',
+      ember: '245, 196, 81', accent: '200, 30, 43', mist: '253, 230, 180',
+    };
+  }
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function renderCaptionHtml(narration, highlights, phase) {
+    let html = escapeHtml(narration);
+    const words = (highlights || [])
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    words.forEach((w, idx) => {
+      const esc = escapeHtml(w);
+      if (!esc) return;
+      const cls = (phase === 'hook' || phase === 'decode' || idx % 2 === 1) ? 'kw-gold' : 'kw-crimson';
+      html = html.split(esc).join(`<span class="${cls}">${esc}</span>`);
+    });
+    return html;
+  }
+
+  function populateStaticIdiomOverlays(ep) {
+    const card = ep.idiom_card || {};
+    dynastyStampEl.textContent = card.dynasty || ep.dynasty || '历史成语';
+    celebrityLabelEl.textContent = `${card.celebrity || ep.celebrity || ''} · ${card.idiom || ep.idiom || ''}`;
+
+    // decode 四字砖块
+    decodePinyinEl.textContent = card.pinyin || '';
+    const chars = Array.from(String(card.idiom || ep.idiom || '经典成语')).slice(0, 5);
+    decodeCharsEl.innerHTML = chars
+      .map((ch, idx) => `<div class="idiom-char-tile" data-idx="${idx}">${escapeHtml(ch)}</div>`)
+      .join('');
+    const bd = Array.isArray(card.literal_breakdown) ? card.literal_breakdown : [];
+    breakdownListEl.innerHTML = bd
+      .map((item, idx) => (
+        `<div class="bd-row" data-bd-idx="${idx}">` +
+          `<span class="bd-term">${escapeHtml(item.term || '')}</span>` +
+          `<span class="bd-meaning">${escapeHtml(item.meaning || '')}</span>` +
+        `</div>`
+      ))
+      .join('');
+
+    // card_outro 档案卡
+    cardPinyinEl.textContent = card.pinyin || '';
+    cardIdiomEl.textContent = card.idiom || ep.idiom || '';
+    cardMetaRowEl.innerHTML = [
+      `朝代：${card.dynasty || ep.dynasty || '古代'}`,
+      `人物：${card.celebrity || ep.celebrity || '历史名家'}`,
+      `出处：${card.source || '史料典籍'}`,
+    ].map(t => `<span class="card-pill">${escapeHtml(t)}</span>`).join('');
+    cardOrigEl.textContent = card.original_meaning || '';
+    cardModEl.textContent = card.modern_meaning || '';
+  }
+
+  function updatePhaseOverlays(sc, localFrac) {
+    const tag = (sc.scene_tag || '').trim();
+    if (tag) {
+      sceneTagChipEl.textContent = tag;
+      sceneTagChipEl.style.display = 'inline-block';
+    } else {
+      sceneTagChipEl.style.display = 'none';
+    }
+
+    if (sc.phase === 'decode') {
+      decodeLayerEl.style.display = 'flex';
+      archiveCardLayerEl.style.display = 'none';
+      const tiles = decodeCharsEl.querySelectorAll('.idiom-char-tile');
+      tiles.forEach((tile, i) => {
+        const start = i * 0.11;
+        const p = Math.max(0, Math.min(1, (localFrac - start) / 0.16));
+        const scale = 1.45 - 0.45 * p;
+        tile.style.opacity = p.toFixed(3);
+        tile.style.transform = `scale(${scale.toFixed(3)}) translateY(${((1 - p) * -18).toFixed(1)}px)`;
+      });
+      const rows = breakdownListEl.querySelectorAll('.bd-row');
+      rows.forEach((row, i) => {
+        const start = 0.34 + i * 0.15;
+        const p = Math.max(0, Math.min(1, (localFrac - start) / 0.18));
+        row.style.opacity = p.toFixed(3);
+        row.style.transform = `translateY(${((1 - p) * 20).toFixed(1)}px)`;
+      });
+    } else if (sc.phase === 'card_outro') {
+      decodeLayerEl.style.display = 'none';
+      archiveCardLayerEl.style.display = 'block';
+      const p = Math.max(0, Math.min(1, localFrac / 0.22));
+      archiveCardLayerEl.style.opacity = p.toFixed(3);
+      archiveCardLayerEl.style.transform = `translateY(${((1 - p) * 28).toFixed(1)}px) scale(${(0.95 + 0.05 * p).toFixed(3)})`;
+    } else {
+      decodeLayerEl.style.display = 'none';
+      archiveCardLayerEl.style.display = 'none';
+    }
+  }
+
+  function drawAtmosphere(tMs, sc, localFrac, hasMedia) {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const tSec = tMs / 1000;
+    ctx.clearRect(0, 0, W, H);
+
+    // 0 积分极速模式：绘制大气国风丹青山水 + 日光斜束 + 水墨晕染画布
+    if (!hasMedia) {
+      const grad = ctx.createRadialGradient(
+        W * (0.5 + 0.06 * Math.sin(tSec * 0.4)),
+        H * (0.30 + 0.04 * Math.cos(tSec * 0.32)),
+        W * 0.06,
+        W * 0.5,
+        H * 0.45,
+        H * 0.80
+      );
+      grad.addColorStop(0, stylePalette.bgTop);
+      grad.addColorStop(0.58, stylePalette.bgMid);
+      grad.addColorStop(1, stylePalette.bgBot);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      // 远山青绿/水墨层峦剪影（随时间缓慢平移营造横卷感）
+      ctx.save();
+      const shift1 = Math.sin(tSec * 0.28) * W * 0.04;
+      ctx.fillStyle = stylePalette.hill1;
+      ctx.beginPath();
+      ctx.moveTo(-40, H * 0.72);
+      ctx.bezierCurveTo(W * 0.22 + shift1, H * 0.42, W * 0.44 + shift1, H * 0.62, W * 0.68 + shift1, H * 0.46);
+      ctx.bezierCurveTo(W * 0.85 + shift1, H * 0.36, W * 0.96, H * 0.52, W + 40, H * 0.66);
+      ctx.lineTo(W + 40, H);
+      ctx.lineTo(-40, H);
+      ctx.closePath();
+      ctx.fill();
+
+      const shift2 = -Math.sin(tSec * 0.22) * W * 0.05;
+      ctx.fillStyle = stylePalette.hill2;
+      ctx.beginPath();
+      ctx.moveTo(-40, H * 0.78);
+      ctx.bezierCurveTo(W * 0.28 + shift2, H * 0.54, W * 0.58 + shift2, H * 0.70, W + 40, H * 0.56);
+      ctx.lineTo(W + 40, H);
+      ctx.lineTo(-40, H);
+      ctx.closePath();
+      ctx.fill();
+
+      // 日轮/印章光晕波纹
+      const cx = W * 0.5;
+      const cy = H * 0.33;
+      for (let k = 0; k < 3; k++) {
+        const prog = (tSec * 0.20 + k * 0.33) % 1.0;
+        const rad = W * (0.14 + prog * 0.54);
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${stylePalette.ember}, ${(1 - prog) * 0.14})`;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 柔和飘浮金粉与云岚层次
+    ctx.save();
+    for (const p of particles) {
+      const px = (((p.x + p.driftX * tSec) % 1) + 1) % 1 * W;
+      const py = (((p.y - p.speedY * tSec) % 1) + 1) % 1 * H;
+      const flicker = 0.65 + 0.35 * Math.sin(tSec * 2.8 + p.x * 18);
+      const col = p.isGold ? stylePalette.ember : stylePalette.mist;
+      const alpha = p.alpha * flicker * (hasMedia ? 0.38 : 0.72);
+      ctx.fillStyle = `rgba(${col}, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(px, py, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function applyCameraTransform(el, cam, localFrac, localMs, sfx) {
+    let scale = 1.02;
+    let tx = 0;
+    let ty = 0;
+    if (cam === 'slow_push_in') {
+      scale = 1.01 + localFrac * 0.08;
+    } else if (cam === 'dramatic_pull_back') {
+      scale = 1.09 - localFrac * 0.08;
+    } else if (cam === 'pan_left') {
+      scale = 1.07;
+      tx = 2.0 - localFrac * 4.0;
+    } else if (cam === 'pan_right') {
+      scale = 1.07;
+      tx = -2.0 + localFrac * 4.0;
+    } else if (cam === 'impact_zoom') {
+      const punch = localMs < 240 ? (1 - localMs / 240) * 0.06 : 0;
+      scale = 1.03 + localFrac * 0.065 + punch;
+    }
+    if (localMs < 210 && (sfx === 'war_drum' || sfx === 'blade_ring' || sfx === 'brush_gong')) {
+      const decay = 1 - localMs / 210;
+      tx += Math.sin(localMs * 0.18) * 0.6 * decay;
+      ty += Math.cos(localMs * 0.22) * 0.45 * decay;
+    }
+    el.style.transform = `translate3d(${tx.toFixed(2)}%, ${ty.toFixed(2)}%, 0) scale(${scale.toFixed(4)})`;
+  }
+
+  function loadImageSrcAsync(src) {
+    return new Promise((resolve) => {
+      if (currentImgSrc === src && imageEl.complete && imageEl.naturalWidth > 0) {
+        resolve();
+        return;
+      }
+      currentImgSrc = src;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        imageEl.removeEventListener('load', finish);
+        imageEl.removeEventListener('error', finish);
+        resolve();
+      };
+      imageEl.addEventListener('load', finish, { once: true });
+      imageEl.addEventListener('error', finish, { once: true });
+      imageEl.src = src;
+      setTimeout(finish, 800);
+    });
+  }
+
+  function seekVideoAsync(targetSec) {
+    return new Promise((resolve) => {
+      if (!videoEl || videoEl.style.display === 'none' || videoEl.readyState < 1) {
+        resolve();
+        return;
+      }
+      const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0.1 ? videoEl.duration : 5.0;
+      const clamped = Math.max(0, targetSec % dur);
+      if (Math.abs(videoEl.currentTime - clamped) < 0.015) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener('seeked', finish);
+        resolve();
+      };
+      videoEl.addEventListener('seeked', finish, { once: true });
+      try {
+        videoEl.currentTime = clamped;
+      } catch (e) {
+        finish();
+      }
+      setTimeout(finish, 180);
+    });
+  }
+
+  function loadVideoSrcAsync(src) {
+    return new Promise((resolve) => {
+      if (currentClipSrc === src && videoEl.readyState >= 2) {
+        resolve();
+        return;
+      }
+      currentClipSrc = src;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener('loadeddata', finish);
+        videoEl.removeEventListener('error', finish);
+        resolve();
+      };
+      videoEl.addEventListener('loadeddata', finish, { once: true });
+      videoEl.addEventListener('error', finish, { once: true });
+      videoEl.src = src;
+      videoEl.load();
+      setTimeout(finish, 900);
+    });
+  }
+
+  window.__IDIOM_STAGE__ = {
+    loadEpisode(ep) {
+      episode = ep;
+      stylePalette = pickPalette(ep.director_style || 'epic_crimson_gold');
+      populateStaticIdiomOverlays(ep);
+      timeline = [];
+      let cursor = 0;
+      for (const sc of (ep.scenes || [])) {
+        const dur = Math.max(1500, Number(sc.duration_ms || 7500));
+        timeline.push({ scene: sc, startMs: cursor, endMs: cursor + dur, durationMs: dur });
+        cursor += dur;
+      }
+      totalMs = Math.max(1, cursor);
+      currentSceneIdx = -1;
+      currentClipSrc = '';
+      if (timeline.length > 0) {
+        this.renderAt(0, { livePreview: false });
+      }
+      return { totalMs, scenes: timeline.length };
+    },
+
+    async renderAt(tMs, opts = {}) {
+      if (!timeline.length) return;
+      const clampedMs = Math.max(0, Math.min(totalMs - 1, Number(tMs || 0)));
+      let idx = timeline.length - 1;
+      for (let i = 0; i < timeline.length; i++) {
+        if (clampedMs >= timeline[i].startMs && clampedMs < timeline[i].endMs) {
+          idx = i;
+          break;
+        }
+      }
+      const item = timeline[idx];
+      const sc = item.scene;
+      const localMs = clampedMs - item.startMs;
+      const localFrac = Math.max(0, Math.min(1, localMs / item.durationMs));
+
+      if (idx !== currentSceneIdx) {
+        currentSceneIdx = idx;
+        captionTextEl.innerHTML = renderCaptionHtml(sc.narration, sc.highlight_words, sc.phase);
+      }
+
+      updatePhaseOverlays(sc, localFrac);
+
+      // 转场金红光微闪
+      if (localMs < 240 && idx > 0) {
+        flashEl.style.opacity = ((1 - localMs / 240) * 0.36).toFixed(3);
+      } else {
+        flashEl.style.opacity = '0';
+      }
+
+      const clipUrl = sc.clip_url || '';
+      const imgUrl = sc.image_url || '';
+      const hasVideo = Boolean(clipUrl);
+      const hasImage = !hasVideo && Boolean(imgUrl);
+
+      if (hasVideo) {
+        imageEl.style.display = 'none';
+        videoEl.style.display = 'block';
+        if (opts.livePreview) {
+          if (currentClipSrc !== clipUrl) {
+            currentClipSrc = clipUrl;
+            videoEl.src = clipUrl;
+            videoEl.loop = true;
+            videoEl.play().catch(() => {});
+          }
+        } else {
+          await loadVideoSrcAsync(clipUrl);
+          await seekVideoAsync(localMs / 1000);
+        }
+        applyCameraTransform(videoEl, sc.camera_motion || 'slow_push_in', localFrac, localMs, sc.sfx || 'none');
+      } else if (hasImage) {
+        videoEl.style.display = 'none';
+        imageEl.style.display = 'block';
+        await loadImageSrcAsync(imgUrl);
+        applyCameraTransform(imageEl, sc.camera_motion || 'slow_push_in', localFrac, localMs, sc.sfx || 'none');
+      } else {
+        videoEl.style.display = 'none';
+        imageEl.style.display = 'none';
+      }
+
+      drawAtmosphere(clampedMs, sc, localFrac, hasVideo || hasImage);
+      progressFillEl.style.width = `${((clampedMs / totalMs) * 100).toFixed(2)}%`;
+    },
+  };
+})();
+</script>
+</body>
+</html>

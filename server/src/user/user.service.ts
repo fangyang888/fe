@@ -122,12 +122,13 @@ export class UserService {
     return { success: true };
   }
 
-  /** 后台创建账号（账号密码登录用）。isAdmin=true 则挂 admin 角色 */
+  /** 后台创建账号或普通用户自助注册（账号密码登录用）。isAdmin=true 仅后台管理员接口允许挂 admin 角色 */
   async createAccount(data: {
     username: string;
     password: string;
     nickname?: string;
     isAdmin?: boolean;
+    openidPrefix?: string;
   }): Promise<User> {
     const username = data.username?.trim();
     if (!username || !data.password) {
@@ -144,10 +145,11 @@ export class UserService {
       if (adminRole) roles = [adminRole];
     }
 
+    const prefix = data.openidPrefix || (data.isAdmin ? 'admin' : 'user');
     const user = this.userRepo.create({
-      openid: `admin_${username}`,
+      openid: `${prefix}_${username}`,
       username,
-      nickname: data.nickname || username,
+      nickname: data.nickname?.trim() || username,
       password: hashPassword(data.password),
       status: 1,
       roles,

@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --background: #f5f7fb;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #1e293b;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #eff6ff;
+  --accent-foreground: #1d4ed8;
+  --destructive: #e11d48;
+  --destructive-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #2563eb;
+  --radius: 0.75rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+}
+
+/* Markdown Typography for K12 lessons, grading reports, plans & deep dives */
+.k12-prose {
+  @apply text-sm leading-relaxed text-slate-700;
+}
+.k12-prose h1 {
+  @apply text-lg font-bold text-slate-900 mt-4 mb-2 first:mt-0;
+}
+.k12-prose h2 {
+  @apply text-base font-bold text-slate-900 mt-4 mb-2 first:mt-0;
+}
+.k12-prose h3 {
+  @apply text-[14.5px] font-bold text-slate-800 mt-3 mb-1.5 first:mt-0;
+}
+.k12-prose p {
+  @apply my-1.5 first:mt-0 last:mb-0;
+}
+.k12-prose ul {
+  @apply list-disc pl-5 my-1.5 space-y-1;
+}
+.k12-prose ol {
+  @apply list-decimal pl-5 my-1.5 space-y-1;
+}
+.k12-prose blockquote {
+  @apply border-l-3 border-blue-400 bg-blue-50/70 rounded-r-lg px-3 py-2 my-2 text-slate-700;
+}
+.k12-prose code {
+  @apply rounded bg-slate-100 px-1.5 py-0.5 text-[12.5px] font-mono text-blue-700;
+}
+.k12-prose pre {
+  @apply rounded-lg bg-slate-900 text-slate-100 p-3 overflow-x-auto my-2;
+}
+.k12-prose pre code {
+  @apply bg-transparent text-inherit p-0;
+}
+.k12-prose table {
+  @apply w-full border-collapse my-2.5 text-[13px] overflow-hidden rounded-lg border border-slate-200;
+}
+.k12-prose th {
+  @apply bg-slate-100 text-left font-bold text-slate-800 px-3 py-2 border-b border-slate-200;
+}
+.k12-prose td {
+  @apply px-3 py-2 border-b border-slate-100 align-top;
+}
+.k12-prose strong {
+  @apply font-bold text-slate-900;
+}
+.k12-prose hr {
+  @apply my-3 border-slate-200;
+}

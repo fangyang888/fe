@@ -63,6 +63,14 @@ GEMINI_TTS_VOICE_PRESETS: dict[str, str] = {
     "comedy_dongbei_auntie": "Aoede",      # 东北爽朗大姐捧哏唠嗑腔（利索泼辣反问）
     "comedy_roaster_fast": "Puck",         # 毒舌脱口秀/相声逗哏（语速轻快带坏笑）
     "comedy_shrug_sidekick": "Fenrir",     # 憨萌相声捧哏（无辜懵圈拉长音）
+    # --- 暗黑历史阳谋 / 细思极恐冷知识 悬疑说书人音色 ---
+    "mystery_narrator_deep": "Charon",     # 低沉厚重权谋说书人（深沉压迫感、收放自如）
+    "mystery_narrator_cold": "Orus",       # 冷静犀利悬疑档案官（字字锋利、纪录片质感）
+    "mystery_narrator_whisper": "Fenrir",  # 深夜冷雾讲古人（微哑神秘、反转落地有冲击）
+    # --- 历史名人成语由来 全年龄国风演播音色 ---
+    "idiom_narrator_warm": "Orus",         # 温润博物讲史先生（清晰大气、全年龄通吃）
+    "idiom_narrator_epic": "Charon",       # 激昂史诗说书名家（铿锵有力、战争燃向主力）
+    "idiom_narrator_witty": "Puck",        # 轻快风趣名士讲古（生动有反差、逸事趣闻主力）
 }
 
 # 脱口秀专属表演指令（仅对 comedy_* 音色生效，0 元激活 Gemini Native Audio 表演力）
@@ -102,6 +110,33 @@ GEMINI_TTS_STYLE_PROMPTS: dict[str, str] = {
         "Perform the following Chinese comedy straight-man line in an innocent, hilariously puzzled, bemused everyday buddy voice "
         "with natural comedic pauses and playful disbelief. Speak ONLY the line below:"
     ),
+    "mystery_narrator_deep": (
+        "Narrate the following Chinese historical intrigue and dark strategy line in a deep, magnetic, cinematic storyteller voice: "
+        "brisk suspenseful short-video pacing, commanding calm weight, crisp dramatic pause right before the chilling revelation, "
+        "dark theatrical gravitas without sounding slow or robotic. Speak ONLY the line below:"
+    ),
+    "mystery_narrator_cold": (
+        "Narrate the following Chinese mystery documentary line in a razor-sharp, composed, chillingly calm investigative voice: "
+        "crisp articulation, subtle ominous undertone, authoritative short-video rhythm that pulls listeners into a secret truth. "
+        "Speak ONLY the line below:"
+    ),
+    "mystery_narrator_whisper": (
+        "Narrate the following Chinese eerie trivia line like a late-night folklore storyteller sharing a spine-tingling secret: "
+        "intimate low husky tone, gripping suspenseful cadence, sharp vocal drop on the unsettling twist. Speak ONLY the line below:"
+    ),
+    "idiom_narrator_warm": (
+        "Narrate the following Chinese historical idiom origin line in a warm, clear, charismatic cultural storyteller voice "
+        "suitable for both adults and students: crisp diction, vivid imagery, engaging short-video rhythm with natural breathing "
+        "and clear emphasis on the key historical turning point. Speak ONLY the line below:"
+    ),
+    "idiom_narrator_epic": (
+        "Narrate the following Chinese historical battle and hero idiom line in a bold, resonant, heroic cinema-trailer storyteller voice: "
+        "commanding presence, brisk dramatic momentum, crisp punch on decisive actions and iconic quotes. Speak ONLY the line below:"
+    ),
+    "idiom_narrator_witty": (
+        "Narrate the following Chinese historical celebrity anecdote and idiom line in a lively, witty, expressive storyteller voice: "
+        "playful spark, brisk engaging short-video pacing, vivid contrast on surprising twists and clever moments. Speak ONLY the line below:"
+    ),
 }
 
 # 逻辑教学角色 -> 阿里云百炼 Qwen3-TTS-Flash 预置中英音色（HTTPS 稳定直连，原生 WAV）
@@ -119,6 +154,12 @@ QWEN_TTS_VOICE_PRESETS: dict[str, str] = {
     "comedy_dongbei_auntie": "Serena",
     "comedy_roaster_fast": "Ethan",
     "comedy_shrug_sidekick": "Ryan",
+    "mystery_narrator_deep": "Ryan",
+    "mystery_narrator_cold": "Ryan",
+    "mystery_narrator_whisper": "Ryan",
+    "idiom_narrator_warm": "Ryan",
+    "idiom_narrator_epic": "Ryan",
+    "idiom_narrator_witty": "Ethan",
 }
 
 # 逻辑教学角色 -> 阿里云百炼 CosyVoice 预置中英双语音色（支持直接传入原始音色 ID 透传）
@@ -1492,7 +1533,9 @@ def build_default_tts(
 
     provider: BaseK12TTS
     if use_env_tts:
-        primary_env = (os.getenv("K12_TTS_PRIMARY") or "gemini").strip().lower()
+        region = (os.getenv("K12_DEPLOY_REGION") or "global").strip().lower()
+        allow_gemini_cn = (os.getenv("K12_ALLOW_GEMINI_IN_CN") or "false").strip().lower() in ("1", "true", "yes")
+        primary_env = (os.getenv("K12_TTS_PRIMARY") or ("bailian" if region == "cn" else "gemini")).strip().lower()
         use_gemini_first = (primary_env not in ("bailian", "dashscope", "qwen")) if prefer_gemini is None else prefer_gemini
         cloud_providers: list[tuple[str, BaseK12TTS]] = []
 
@@ -1501,7 +1544,7 @@ def build_default_tts(
 
         gemini_prov: BaseK12TTS | None = (
             GeminiTTSProvider(api_key=gemini_key, model=model if (model and "gemini" in model.lower()) else None)
-            if gemini_key
+            if (gemini_key and (region != "cn" or allow_gemini_cn))
             else None
         )
         dashscope_prov: BaseK12TTS | None = (

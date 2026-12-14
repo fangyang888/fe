@@ -42,17 +42,31 @@ from .expander import (
     ExpansionReport,
     KnowledgeExpander,
 )
-from .graph import (
-    DEFAULT_CHECKPOINT_DB_PATH,
-    K12Intent,
-    K12TutorState,
-    build_graph,
-    classify_intent,
-    close_shared_study_stores,
-    get_shared_study_store,
-    graph,
-    open_sqlite_graph,
+from .auth import (
+    SESSION_COOKIE_NAME,
+    ExternalAuthError,
+    ExternalFeServerAuthClient,
+    K12AuthManager,
+    K12SecurityConfig,
+    hash_password,
+    normalize_fe_server_user,
+    verify_fe_server_jwt,
+    verify_password,
 )
+try:
+    from .graph import (
+        DEFAULT_CHECKPOINT_DB_PATH,
+        K12Intent,
+        K12TutorState,
+        build_graph,
+        classify_intent,
+        close_shared_study_stores,
+        get_shared_study_store,
+        graph,
+        open_sqlite_graph,
+    )
+except ImportError:  # 精简生产镜像未安装 langgraph 时优雅跳过
+    pass
 from .knowledge_map import (
     PRIMARY_MATH_EDGES,
     PRIMARY_MATH_TOPICS,
@@ -159,6 +173,38 @@ from .vocab_trainer import (
     VocabTrainer,
 )
 
+
+from .ask_tutor import AskTutorReply, AskTutorService, VerifiedCalculation
+from .classroom_live import (
+    ClassroomMessage,
+    ClassroomTurnResult,
+    LiveClassroomService,
+    export_lesson_standalone_html,
+)
+from .english_speaking import (
+    PEP_ROLEPLAY_SCENARIOS,
+    EnglishSpeakingCoach,
+    RoleplayScenario,
+    RoleplayTurnReply,
+    SpeakingScoreReport,
+    WordPronunciationItem,
+)
+from .interactive_lab import (
+    BUILTIN_LAB_BUILDERS,
+    DEFAULT_LAB_CACHE_DIR,
+    InteractiveLabArtifact,
+    InteractiveLabService,
+    LabValidationResult,
+    validate_lab_html,
+)
+from .learner_memory import CATEGORY_LABELS, LearnerFact, LearnerMemoryManager
+from .photo_grader import (
+    CONFIDENCE_REVIEW_THRESHOLD,
+    PhotoGradeOutcome,
+    PhotoPaperGrader,
+    PhotoRecognitionResult,
+    RecognizedQuestionItem,
+)
 
 _TTS_EXPORTS = {
     "DEFAULT_AUDIO_CACHE_DIR",
@@ -379,4 +425,42 @@ __all__ = [
     "resolve_dashscope_api_key",
     "resolve_gemini_api_key",
     "resolve_gemini_tts_voice",
+    # Tier 1 & Tier 2 extensions
+    "CATEGORY_LABELS",
+    "LearnerFact",
+    "LearnerMemoryManager",
+    "CONFIDENCE_REVIEW_THRESHOLD",
+    "RecognizedQuestionItem",
+    "PhotoRecognitionResult",
+    "PhotoGradeOutcome",
+    "PhotoPaperGrader",
+    "VerifiedCalculation",
+    "AskTutorReply",
+    "AskTutorService",
+    "DEFAULT_LAB_CACHE_DIR",
+    "BUILTIN_LAB_BUILDERS",
+    "LabValidationResult",
+    "InteractiveLabArtifact",
+    "InteractiveLabService",
+    "validate_lab_html",
+    "WordPronunciationItem",
+    "SpeakingScoreReport",
+    "RoleplayScenario",
+    "RoleplayTurnReply",
+    "PEP_ROLEPLAY_SCENARIOS",
+    "EnglishSpeakingCoach",
+    "ClassroomMessage",
+    "ClassroomTurnResult",
+    "LiveClassroomService",
+    "export_lesson_standalone_html",
+    # Production auth & security
+    "SESSION_COOKIE_NAME",
+    "ExternalAuthError",
+    "ExternalFeServerAuthClient",
+    "K12SecurityConfig",
+    "K12AuthManager",
+    "hash_password",
+    "verify_password",
+    "normalize_fe_server_user",
+    "verify_fe_server_jwt",
 ]

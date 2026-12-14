@@ -1,0 +1,63 @@
+services:
+  k12-tutor:
+    build:
+      context: ../..
+      dockerfile: deploy/k12_tutor/Dockerfile
+      args:
+        # 国内服务器建议取消下一行注释加速构建：
+        # PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple/
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    container_name: k12-tutor-app
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    volumes:
+      # 教材索引库（44MB，上传 data/k12_kb_data 到宿主机对应目录）
+      - ../../data/k12_kb_data:/app/data/k12_kb_data:ro
+      # 学习档案 SQLite（WAL 模式）、音频缓存与互动实验缓存持久化目录
+      - k12_study_data:/app/data/study
+      - ../../data/k12_audio:/app/data/k12_audio
+      - ../../data/k12_labs:/app/data/k12_labs
+    command:
+      - python
+      - -m
+      - langgraph_py.k12_tutor.web_app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8090"
+      - --kb-dir
+      - /app/data/k12_kb_data
+      - --study-db
+      - /app/data/study/k12_study.db
+      - --use-llm
+      - --use-tts
+    expose:
+      - "8090"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  # 自动申请并续签免费 HTTPS 证书（手机麦克风口语录音与拍照批改强制要求 HTTPS）
+  caddy:
+    image: caddy:2-alpine
+    container_name: k12-tutor-caddy
+    restart: unless-stopped
+    depends_on:
+      k12-tutor:
+        condition: service_healthy
+    environment:
+      K12_DOMAIN: ${K12_DOMAIN:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  k12_study_data:
+  caddy_data:
+  caddy_config:

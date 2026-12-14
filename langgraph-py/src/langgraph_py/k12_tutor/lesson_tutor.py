@@ -21,11 +21,12 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from langgraph_py.doc_chunking import KnowledgeBaseManager
+if TYPE_CHECKING:
+    from langgraph_py.doc_chunking import KnowledgeBaseManager
 
 from .knowledge_map import (
     RENJIAO_UNIT_MAPPINGS,

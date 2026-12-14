@@ -1,0 +1,16 @@
+# 自动 HTTPS 反向代理配置：
+# 将环境变量 K12_DOMAIN 设为你的真实域名（如 tutor.example.com），Caddy 会自动申请并续签免费 Let's Encrypt 证书！
+# 仅 IP 测试（无域名）时保持 K12_DOMAIN=:80 即可，但正式给手机录音/拍照使用务必绑定域名走 HTTPS。
+{$K12_DOMAIN::80} {
+    encode zstd gzip
+
+    # 限制单次上传体积 <= 12MB，与后端 K12_MAX_BODY_MB=10 双重兜底
+    request_body {
+        max_size 12MB
+    }
+
+    reverse_proxy k12-tutor:8090 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Real-IP {remote_host}
+    }
+}

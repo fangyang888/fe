@@ -16,6 +16,8 @@ from enum import Enum
 import json
 import os
 import re
+import threading
+import time
 from typing import Any, Generic, TypeVar
 
 from dotenv import load_dotenv
@@ -105,18 +107,36 @@ class BaseK12LLM(ABC):
     @abstractmethod
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         tier: ModelTier = ModelTier.FAST,
         temperature: float = 0.2,
         max_tokens: int = 2048,
         json_mode: bool = False,
     ) -> LLMResponse:
-        """同步发起一次对话补全。"""
+        """同步发起一次对话补全（兼容纯文本与 OpenAI 多模态 content blocks）。"""
+
+    def complete_multimodal(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tier: ModelTier = ModelTier.STRONG,
+        temperature: float = 0.1,
+        max_tokens: int = 2048,
+        json_mode: bool = False,
+    ) -> LLMResponse:
+        """多模态对话补全入口（支持 image_url / input_audio 内容块）。"""
+        return self.complete(
+            messages,
+            tier=tier,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+        )
 
     def complete_structured(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         schema: type[T],
         *,
         tier: ModelTier = ModelTier.STRONG,
@@ -229,7 +249,7 @@ class OpenAIK12LLM(BaseK12LLM):
 
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         tier: ModelTier = ModelTier.FAST,
         temperature: float = 0.2,
@@ -276,20 +296,40 @@ class OpenAIK12LLM(BaseK12LLM):
         )
 
 
-class FallbackK12LLM(BaseK12LLM):
-    """多引擎自动降级路由器（默认：Gemini 优先 → 阿里云百炼 Qwen 兜底 → OpenAI 兼容兜底）。
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """识别 429 / RESOURCE_EXHAUSTED / 限流类异常以触发短冷却熔断。"""
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in ("429", "resource_exhausted", "rate limit", "too many requests", "quota exceeded")
+    )
 
-    任意主引擎发生超时、限流（429）、鉴权或空响应异常时，自动无缝切换至下一顺位引擎，
-    业务层与单测无感知。
+
+class FallbackK12LLM(BaseK12LLM):
+    """多引擎自动降级路由器（支持 429 冷却熔断器 + 调用统计，适配海外 Gemini 优先与国内百炼主力模式）。
+
+    任意主引擎发生超时、限流（429）、鉴权或空响应异常时，自动无缝切换至下一顺位引擎；
+    触发 429 限流时进入短冷却窗口（默认 60 秒），期间请求直走兜底引擎、不再重复等报错。
     """
 
-    def __init__(self, providers: list[tuple[str, BaseK12LLM]]) -> None:
+    def __init__(
+        self,
+        providers: list[tuple[str, BaseK12LLM]],
+        *,
+        cooldown_seconds: float = 60.0,
+    ) -> None:
         if not providers:
             raise ValueError("FallbackK12LLM 至少需要一个可用 provider")
         self.providers = list(providers)
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self._lock = threading.RLock()
+        self._cooldown_until: dict[str, float] = {}
+        self._call_counts: dict[str, int] = {name: 0 for name, _ in self.providers}
+        self._error_counts: dict[str, int] = {name: 0 for name, _ in self.providers}
         self.last_used_provider: str = ""
         self.last_error: str = ""
         self.fallback_count: int = 0
+        self.cooldown_skip_count: int = 0
 
     @property
     def provider_names(self) -> list[str]:
@@ -304,17 +344,55 @@ class FallbackK12LLM(BaseK12LLM):
                 parts.append(name)
         return " → 兜底 ".join(parts)
 
+    def get_stats(self) -> dict[str, Any]:
+        """返回各引擎调用次数、降级次数与当前 429 冷却状态（供 `/api/llm/stats` 观测）。"""
+        now = time.monotonic()
+        with self._lock:
+            active_cooldowns = {
+                name: round(max(0.0, until - now), 1)
+                for name, until in self._cooldown_until.items()
+                if until > now
+            }
+            return {
+                "providers": self.provider_names,
+                "last_used_provider": self.last_used_provider,
+                "fallback_count": self.fallback_count,
+                "cooldown_skip_count": self.cooldown_skip_count,
+                "cooldown_seconds": self.cooldown_seconds,
+                "active_cooldowns": active_cooldowns,
+                "call_counts": dict(self._call_counts),
+                "error_counts": dict(self._error_counts),
+                "last_error": self.last_error,
+            }
+
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         tier: ModelTier = ModelTier.FAST,
         temperature: float = 0.2,
         max_tokens: int = 2048,
         json_mode: bool = False,
     ) -> LLMResponse:
+        now = time.monotonic()
+        with self._lock:
+            ready: list[tuple[int, str, BaseK12LLM]] = []
+            cooling: list[tuple[int, str, BaseK12LLM]] = []
+            for idx, (name, prov) in enumerate(self.providers):
+                if self._cooldown_until.get(name, 0.0) > now:
+                    cooling.append((idx, name, prov))
+                else:
+                    ready.append((idx, name, prov))
+
+        if ready and cooling:
+            with self._lock:
+                self.cooldown_skip_count += len(cooling)
+            ordered = ready + cooling
+        else:
+            ordered = ready if ready else cooling
+
         errors: list[str] = []
-        for idx, (name, provider) in enumerate(self.providers):
+        for pos, (orig_idx, name, provider) in enumerate(ordered):
             try:
                 resp = provider.complete(
                     messages,
@@ -323,16 +401,23 @@ class FallbackK12LLM(BaseK12LLM):
                     max_tokens=max_tokens,
                     json_mode=json_mode,
                 )
-                self.last_used_provider = name
-                if idx > 0:
-                    self.fallback_count += 1
+                with self._lock:
+                    self.last_used_provider = name
+                    self._call_counts[name] = self._call_counts.get(name, 0) + 1
+                    self._cooldown_until.pop(name, None)
+                    if orig_idx > 0 or pos > 0:
+                        self.fallback_count += 1
                 if not resp.provider:
                     resp = resp.model_copy(update={"provider": name})
                 return resp
             except Exception as exc:
                 msg = f"{name}: {exc}"
                 errors.append(msg)
-                self.last_error = msg
+                with self._lock:
+                    self.last_error = msg
+                    self._error_counts[name] = self._error_counts.get(name, 0) + 1
+                    if self.cooldown_seconds > 0 and _is_rate_limit_error(exc):
+                        self._cooldown_until[name] = time.monotonic() + self.cooldown_seconds
         raise RuntimeError("所有 LLM 引擎均调用失败：" + " | ".join(errors))
 
 
@@ -340,7 +425,7 @@ class FallbackK12LLM(BaseK12LLM):
 class MockCallRecord:
     """记录 MockK12LLM 收到的调用明细，便于单测断言模型分级与重试次数。"""
 
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
     tier: ModelTier
     temperature: float
     json_mode: bool
@@ -359,7 +444,7 @@ class MockK12LLM(BaseK12LLM):
         self,
         responses: list[str | Exception] | None = None,
         *,
-        responder: Callable[[list[dict[str, str]], ModelTier], str] | None = None,
+        responder: Callable[[list[dict[str, Any]], ModelTier], str] | None = None,
         default_response: str = "{}",
     ) -> None:
         self._responses: list[str | Exception] = list(responses or [])
@@ -369,7 +454,7 @@ class MockK12LLM(BaseK12LLM):
 
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         tier: ModelTier = ModelTier.FAST,
         temperature: float = 0.2,
@@ -401,52 +486,80 @@ class MockK12LLM(BaseK12LLM):
         )
 
 
-def build_default_llm(*, allow_none: bool = False, prefer_gemini: bool = True) -> BaseK12LLM | None:
-    """从 `.env` 构建统一 LLM 路由链：默认 **Gemini 优先 → 阿里云百炼 Qwen 兜底 → OpenAI 兼容兜底**。
+def build_default_llm(
+    *,
+    allow_none: bool = False,
+    prefer_gemini: bool | None = None,
+    deploy_region: str | None = None,
+) -> BaseK12LLM | None:
+    """从 `.env` 构建统一 LLM 路由链（自动适配海外与国内服务器线路 + 429 冷却熔断）。
 
-    环境变量约定：
-    - Gemini（主引擎）：`GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）、可选 `GEMINI_FAST_MODEL` / `GEMINI_STRONG_MODEL`
-    - 阿里云百炼 Qwen（第一兜底）：`DASHSCOPE_API_KEY`、可选 `QWEN_FAST_MODEL` / `QWEN_STRONG_MODEL`
-    - 通用 OpenAI 兼容（第二兜底）：`OPENAI_API_KEY` + `OPENAI_BASE_URL`
+    区域与优先路由规则：
+    - `K12_DEPLOY_REGION=cn`（国内服务器模式）：优先使用 **阿里云百炼 Qwen → OpenAI 兼容**，
+      默认跳过直连不通的 Google Gemini（除非显式设置 `K12_ALLOW_GEMINI_IN_CN=true`），杜绝 45 秒超时卡顿；
+    - `K12_DEPLOY_REGION=global`（默认 / 海外香港新加坡服务器）：
+      默认 **Gemini 免费层优先 → 阿里云百炼 Qwen 兜底 → OpenAI 兼容兜底**；
+      也可单独用 `K12_LLM_PRIMARY=qwen` 反转主备顺序。
     """
     load_dotenv()
-    providers: list[tuple[str, BaseK12LLM]] = []
+    region = (deploy_region or os.getenv("K12_DEPLOY_REGION") or "global").strip().lower()
+    primary_env = (os.getenv("K12_LLM_PRIMARY") or "").strip().lower()
+    allow_gemini_cn = (os.getenv("K12_ALLOW_GEMINI_IN_CN") or "false").strip().lower() in ("1", "true", "yes")
+    cooldown_sec = float(os.getenv("K12_LLM_COOLDOWN_SECONDS") or "60")
+
+    if prefer_gemini is None:
+        if region == "cn" or primary_env in ("qwen", "bailian", "dashscope"):
+            use_gemini_first = False
+        else:
+            use_gemini_first = True
+    else:
+        use_gemini_first = bool(prefer_gemini)
 
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
-    if prefer_gemini and gemini_key:
-        providers.append(
-            (
-                "gemini",
-                OpenAIK12LLM(
-                    provider_name="gemini",
-                    base_url=(os.getenv("GEMINI_BASE_URL") or GEMINI_OPENAI_BASE_URL).strip(),
-                    api_key=gemini_key,
-                    fast_model=(os.getenv("GEMINI_FAST_MODEL") or DEFAULT_GEMINI_FAST_MODEL).strip(),
-                    strong_model=(os.getenv("GEMINI_STRONG_MODEL") or DEFAULT_GEMINI_STRONG_MODEL).strip(),
-                    timeout=45.0,
-                ),
-            )
-        )
-
     dashscope_key = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
-    if dashscope_key:
-        providers.append(
-            (
-                "qwen",
-                OpenAIK12LLM(
-                    provider_name="qwen",
-                    base_url=(os.getenv("DASHSCOPE_LLM_BASE_URL") or DASHSCOPE_OPENAI_BASE_URL).strip(),
-                    api_key=dashscope_key,
-                    fast_model=(os.getenv("QWEN_FAST_MODEL") or DEFAULT_QWEN_FAST_MODEL).strip(),
-                    strong_model=(os.getenv("QWEN_STRONG_MODEL") or DEFAULT_QWEN_STRONG_MODEL).strip(),
-                    timeout=45.0,
-                ),
-            )
+    openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+
+    gemini_pair: tuple[str, BaseK12LLM] | None = None
+    if gemini_key and (region != "cn" or allow_gemini_cn):
+        gemini_pair = (
+            "gemini",
+            OpenAIK12LLM(
+                provider_name="gemini",
+                base_url=(os.getenv("GEMINI_BASE_URL") or GEMINI_OPENAI_BASE_URL).strip(),
+                api_key=gemini_key,
+                fast_model=(os.getenv("GEMINI_FAST_MODEL") or DEFAULT_GEMINI_FAST_MODEL).strip(),
+                strong_model=(os.getenv("GEMINI_STRONG_MODEL") or DEFAULT_GEMINI_STRONG_MODEL).strip(),
+                timeout=45.0,
+            ),
         )
 
-    openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    qwen_pair: tuple[str, BaseK12LLM] | None = None
+    if dashscope_key:
+        qwen_pair = (
+            "qwen",
+            OpenAIK12LLM(
+                provider_name="qwen",
+                base_url=(os.getenv("DASHSCOPE_LLM_BASE_URL") or DASHSCOPE_OPENAI_BASE_URL).strip(),
+                api_key=dashscope_key,
+                fast_model=(os.getenv("QWEN_FAST_MODEL") or DEFAULT_QWEN_FAST_MODEL).strip(),
+                strong_model=(os.getenv("QWEN_STRONG_MODEL") or DEFAULT_QWEN_STRONG_MODEL).strip(),
+                timeout=45.0,
+            ),
+        )
+
+    openai_pair: tuple[str, BaseK12LLM] | None = None
     if openai_key:
-        providers.append(("openai", OpenAIK12LLM(provider_name="openai", api_key=openai_key, timeout=45.0)))
+        openai_pair = ("openai", OpenAIK12LLM(provider_name="openai", api_key=openai_key, timeout=45.0))
+
+    providers: list[tuple[str, BaseK12LLM]] = []
+    if use_gemini_first:
+        for p in (gemini_pair, qwen_pair, openai_pair):
+            if p is not None:
+                providers.append(p)
+    else:
+        for p in (qwen_pair, gemini_pair, openai_pair):
+            if p is not None:
+                providers.append(p)
 
     if not providers:
         if allow_none:
@@ -456,4 +569,4 @@ def build_default_llm(*, allow_none: bool = False, prefer_gemini: bool = True) -
         )
     if len(providers) == 1:
         return providers[0][1]
-    return FallbackK12LLM(providers)
+    return FallbackK12LLM(providers, cooldown_seconds=cooldown_sec)

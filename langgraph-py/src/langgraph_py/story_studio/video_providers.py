@@ -821,29 +821,114 @@ class ChromeFlowClipProvider(BaseVideoClipProvider):
 
     @staticmethod
     def _upload_reference_files(page: Any, ref_paths: list[Path]) -> int:
-        valid = [str(p.resolve()) for p in ref_paths if p.exists()]
-        if not valid:
+        valid_paths = [p.resolve() for p in ref_paths if p.exists()]
+        if not valid_paths:
             return 0
+        valid = [str(p) for p in valid_paths[:2]]
+
+        # 方式 1：页面已有隐藏/可见 <input type="file">
         try:
             file_inputs = page.locator('input[type="file"]')
             if file_inputs.count() > 0:
-                file_inputs.first.set_input_files(valid[:2])
-                page.wait_for_timeout(1200)
-                return min(len(valid), 2)
+                file_inputs.first.set_input_files(valid)
+                page.wait_for_timeout(1400)
+                return len(valid)
         except Exception:
             pass
-        # 兜底尝试点击“Add media / Ingredients / +”唤起文件选择器
-        for label in ("Add", "Upload", "Ingredients", "Frames"):
+
+        # 方式 2：点击 Flow 右侧聊天框底部的「+」或添加/上传按钮（兼容中英文界面 + 二级菜单）
+        plus_selectors = (
+            'button[aria-label*="Add" i]:visible',
+            'button[aria-label*="Upload" i]:visible',
+            'button[aria-label*="Attach" i]:visible',
+            'button[aria-label*="添加"]:visible',
+            'button[aria-label*="上传"]:visible',
+            'button[aria-label*="媒体"]:visible',
+            'button:has-text("add"):visible',
+            'button:has-text("+"):visible',
+        )
+        for sel in plus_selectors:
             try:
-                btn = page.get_by_role("button", name=re.compile(label, re.IGNORECASE)).first
-                if btn.is_visible(timeout=800):
-                    with page.expect_file_chooser(timeout=2500) as fc_info:
-                        btn.click()
-                    fc_info.value.set_files(valid[:2])
-                    page.wait_for_timeout(1200)
-                    return min(len(valid), 2)
+                btn = page.locator(sel).last
+                if not btn.is_visible(timeout=400):
+                    continue
+                # 先尝试直接触发文件选择器
+                try:
+                    with page.expect_file_chooser(timeout=1800) as fc_info:
+                        btn.click(timeout=1500)
+                    fc_info.value.set_files(valid)
+                    page.wait_for_timeout(1500)
+                    return len(valid)
+                except Exception:
+                    # 点击「+」后可能弹出了菜单（如「上传 / Upload / 从设备上传」）或动态插入了 input[type=file]
+                    page.wait_for_timeout(350)
+                    dyn_inputs = page.locator('input[type="file"]')
+                    if dyn_inputs.count() > 0:
+                        dyn_inputs.first.set_input_files(valid)
+                        page.wait_for_timeout(1500)
+                        return len(valid)
+                    for menu_sel in (
+                        '[role="menuitem"]:has-text("上传"):visible',
+                        '[role="menuitem"]:has-text("Upload"):visible',
+                        'button:has-text("上传"):visible',
+                        'button:has-text("Upload"):visible',
+                        'button:has-text("从设备"):visible',
+                    ):
+                        try:
+                            mbtn = page.locator(menu_sel).first
+                            if mbtn.is_visible(timeout=500):
+                                with page.expect_file_chooser(timeout=2200) as fc_info2:
+                                    mbtn.click(timeout=1500)
+                                fc_info2.value.set_files(valid)
+                                page.wait_for_timeout(1500)
+                                return len(valid)
+                        except Exception:
+                            continue
             except Exception:
                 continue
+
+        # 方式 3：通过浏览器原生 DataTransfer ClipboardEvent('paste') 直接把参考图粘贴进 Flow 提示词输入框
+        try:
+            first_p = valid_paths[0]
+            mime = "image/png" if first_p.suffix.lower() == ".png" else "image/jpeg"
+            b64 = base64.b64encode(first_p.read_bytes()).decode("ascii")
+            pasted = page.evaluate(
+                """([b64, name, mime]) => {
+                    const box = document.querySelector('[role="textbox"][contenteditable="true"]')
+                        || document.querySelector('[contenteditable="true"]')
+                        || document.querySelector('textarea:not([name*="recaptcha"])');
+                    if (!box) return false;
+                    box.focus();
+                    const bin = atob(b64);
+                    const arr = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                    const file = new File([arr], name, { type: mime });
+                    const dt = new DataTransfer();
+                    dt.items.add(file);
+                    const evt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+                    box.dispatchEvent(evt);
+                    return true;
+                }""",
+                [b64, first_p.name, mime],
+            )
+            if pasted:
+                page.wait_for_timeout(1400)
+                # 检查输入框附近或页面是否确实挂载了预览图（blob: / data:image）
+                attached = page.evaluate(
+                    """() => {
+                        const imgs = Array.from(document.querySelectorAll('img'));
+                        return imgs.some(i => {
+                            const src = i.getAttribute('src') || '';
+                            const alt = (i.getAttribute('alt') || '').toLowerCase();
+                            return (src.startsWith('blob:') || src.startsWith('data:image/'))
+                                && !alt.includes('avatar') && i.width >= 24;
+                        });
+                    }"""
+                )
+                if attached:
+                    return 1
+        except Exception:
+            pass
         return 0
 
     def generate_clip(
@@ -881,9 +966,29 @@ class ChromeFlowClipProvider(BaseVideoClipProvider):
 
             before_urls = self._collect_video_urls(flow_page)
 
-            # 1) 若提供主角定妆参考图，尝试上传锁定一致性
+            # 1) 若提供主角定妆参考图，尝试上传锁定一致性；若未能成功挂载，自动去掉“参考图”措辞避免 Flow 助手停下来反问索图
+            uploaded_refs = 0
             if reference_images:
-                self._upload_reference_files(flow_page, reference_images)
+                uploaded_refs = self._upload_reference_files(flow_page, reference_images)
+
+            effective_prompt = prompt
+            if reference_images and uploaded_refs == 0:
+                effective_prompt = re.sub(
+                    r"\([^)]*reference\s*(?:image|host)[^)]*\)",
+                    "",
+                    effective_prompt,
+                    flags=re.IGNORECASE,
+                )
+                effective_prompt = re.sub(
+                    r"Keep exact face and ancient costume of reference host[^.]*\.",
+                    "",
+                    effective_prompt,
+                    flags=re.IGNORECASE,
+                ).strip()
+                effective_prompt = (
+                    f"{effective_prompt} "
+                    "Generate this vertical 9:16 video directly from this text description right now without asking for any reference image."
+                )
 
             # 2) 先自动关闭可能遮挡输入框的浮层弹窗（例如右上角查看积分的账号面板 flow-account-panel-overlay 或右键菜单）
             try:
@@ -896,15 +1001,15 @@ class ChromeFlowClipProvider(BaseVideoClipProvider):
                 flow_page.wait_for_timeout(150)
             except Exception:
                 pass
-            # 若输入框有残留草稿，先点 Flow 官方「Clear prompt」按钮清理，再精准定位可见提示词框
-            # （绝不误选页面底部隐藏的 g-recaptcha-response textarea！）
-            try:
-                clear_btn = flow_page.locator('button[aria-label="Clear prompt"]').first
-                if clear_btn.is_visible(timeout=500) and clear_btn.is_enabled():
-                    clear_btn.click()
-                    flow_page.wait_for_timeout(150)
-            except Exception:
-                pass
+            # 注意：若刚刚成功挂载了参考图，不要点「Clear prompt」，避免把附件一起清空！
+            if uploaded_refs == 0:
+                try:
+                    clear_btn = flow_page.locator('button[aria-label="Clear prompt"]').first
+                    if clear_btn.is_visible(timeout=500) and clear_btn.is_enabled():
+                        clear_btn.click()
+                        flow_page.wait_for_timeout(150)
+                except Exception:
+                    pass
             box = flow_page.locator(
                 '[role="textbox"][contenteditable="true"]:visible, '
                 '[contenteditable="true"]:visible, '
@@ -917,9 +1022,9 @@ class ChromeFlowClipProvider(BaseVideoClipProvider):
             flow_page.keyboard.press("Backspace")
             # 使用 insert_text 瞬间写入完整英文提示词，稳定触发 Slate/React 启用「Start generation」按钮
             try:
-                flow_page.keyboard.insert_text(prompt)
+                flow_page.keyboard.insert_text(effective_prompt)
             except Exception:
-                flow_page.keyboard.type(prompt, delay=2)
+                flow_page.keyboard.type(effective_prompt, delay=2)
             flow_page.wait_for_timeout(400)
 
             # 3) 点击 Google Flow 官方生成按钮（aria-label="Start generation" / arrow_forward）

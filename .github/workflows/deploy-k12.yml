@@ -1,0 +1,235 @@
+name: Deploy K12 Tutor to Alibaba Cloud ECS
+
+on:
+  push:
+    branches: [main, feat/v4, feat/v6]
+    paths:
+      - 'langgraph-py/src/langgraph_py/__init__.py'
+      - 'langgraph-py/src/langgraph_py/k12_tutor/**'
+      - 'langgraph-py/frontend/k12-tutor-web/**'
+      - 'langgraph-py/deploy/k12_tutor/**'
+      - 'langgraph-py/data/k12_kb_data/kb_meta.db'
+      - '.github/workflows/deploy-k12.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-alibaba-ecs
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy-k12:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+          cache-dependency-path: langgraph-py/frontend/k12-tutor-web/pnpm-lock.yaml
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.5'
+          enable-cache: false
+
+      - name: Build K12 Frontend
+        run: |
+          pnpm --dir langgraph-py/frontend/k12-tutor-web install --frozen-lockfile
+          pnpm --dir langgraph-py/frontend/k12-tutor-web build
+          test -s langgraph-py/frontend/k12-tutor-web/dist/index.html
+
+      - name: Package uv for ECS
+        run: |
+          mkdir -p langgraph-py/deploy/k12_tutor/ecs/.deploy-bin
+          cp "$(command -v uv)" langgraph-py/deploy/k12_tutor/ecs/.deploy-bin/uv
+          chmod +x langgraph-py/deploy/k12_tutor/ecs/.deploy-bin/uv
+
+      - name: Upload K12 Tutor to ECS
+        timeout-minutes: 20
+        shell: bash
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          SSHPASS: ${{ secrets.ECS_PASSWORD }}
+        run: bash langgraph-py/deploy/k12_tutor/ecs/upload-k12-ecs.sh
+
+      - name: Post-deployment on ECS
+        uses: appleboy/ssh-action@v1
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          K12_AUTH_SECRET: ${{ secrets.K12_AUTH_SECRET }}
+          K12_INVITE_CODES: ${{ secrets.K12_INVITE_CODES || vars.K12_INVITE_CODES }}
+          K12_CORS_ORIGINS: ${{ vars.K12_CORS_ORIGINS || 'https://k12.fzmall.xyz' }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_AUDIO_FOLDER_TOKEN: ${{ secrets.FEISHU_AUDIO_FOLDER_TOKEN || vars.FEISHU_AUDIO_FOLDER_TOKEN }}
+        with:
+          host: ${{ secrets.ECS_HOST }}
+          username: ${{ secrets.ECS_USER }}
+          password: ${{ secrets.ECS_PASSWORD }}
+          envs: JWT_SECRET,DASHSCOPE_API_KEY,K12_AUTH_SECRET,K12_INVITE_CODES,K12_CORS_ORIGINS,FEISHU_APP_ID,FEISHU_APP_SECRET,FEISHU_AUDIO_FOLDER_TOKEN
+          script: |
+            set -euo pipefail
+
+            export PATH=$PATH:/usr/local/bin:/usr/bin:/bin
+            [ -s "$HOME/.nvm/nvm.sh" ] && \. "$HOME/.nvm/nvm.sh"
+
+            APP_DIR="/home/deploy/k12_tutor"
+            mkdir -p "$APP_DIR/data/k12_kb_data" "$APP_DIR/data/study" "$APP_DIR/data/k12_audio" "$APP_DIR/data/k12_labs" "$APP_DIR/backups"
+            cd "$APP_DIR"
+
+            chmod +x deploy/k12_tutor/ecs/start-k12.sh deploy/k12_tutor/ecs/backup-study-db.sh
+            UV_BIN=""
+            if [ -x "deploy/k12_tutor/ecs/.deploy-bin/uv" ]; then
+              chmod +x deploy/k12_tutor/ecs/.deploy-bin/uv
+              UV_BIN="$APP_DIR/deploy/k12_tutor/ecs/.deploy-bin/uv"
+            elif [ -x "/home/deploy/fe/python-agent/.deploy-bin/uv" ]; then
+              UV_BIN="/home/deploy/fe/python-agent/.deploy-bin/uv"
+            elif command -v uv >/dev/null 2>&1; then
+              UV_BIN="$(command -v uv)"
+            fi
+
+            REQ_FILE="deploy/k12_tutor/requirements-k12.txt"
+            REQ_HASH_FILE=".venv/.requirements.sha256"
+            CUR_REQ_HASH="$(sha256sum "$REQ_FILE" | awk '{print $1}')"
+            PIP_INDEX_URL="https://mirrors.aliyun.com/pypi/simple/"
+
+            if [ ! -x ".venv/bin/python" ]; then
+              if [ -n "$UV_BIN" ]; then
+                UV_CACHE_DIR=/home/deploy/fe/.uv-cache "$UV_BIN" venv .venv --python 3.13 || UV_CACHE_DIR=/home/deploy/fe/.uv-cache "$UV_BIN" venv .venv
+              else
+                python3 -m venv .venv
+              fi
+            fi
+
+            OLD_REQ_HASH="$(cat "$REQ_HASH_FILE" 2>/dev/null || true)"
+            if [ "$CUR_REQ_HASH" != "$OLD_REQ_HASH" ]; then
+              if [ -n "$UV_BIN" ]; then
+                UV_CACHE_DIR=/home/deploy/fe/.uv-cache "$UV_BIN" pip install --python .venv/bin/python -i "$PIP_INDEX_URL" -r "$REQ_FILE"
+              else
+                .venv/bin/pip install --no-cache-dir -i "$PIP_INDEX_URL" -r "$REQ_FILE"
+              fi
+              printf '%s\n' "$CUR_REQ_HASH" > "$REQ_HASH_FILE"
+            fi
+
+            # 安全生成/合并 .env.prod（不打印任何敏感值；未传 Secret 时保留 ECS 已有值）
+            umask 077
+            .venv/bin/python - <<'PY_ENV'
+            import os, pathlib, re, secrets
+
+            env_path = pathlib.Path(".env.prod")
+            existing = {}
+            if env_path.is_file():
+                for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    existing[k.strip()] = v.strip().strip('"').strip("'")
+
+            fe_jwt = ""
+            fe_env = pathlib.Path("/home/deploy/fe/server/.env")
+            if fe_env.is_file():
+                m = re.search(r"^JWT_SECRET=(.+)$", fe_env.read_text(encoding="utf-8", errors="ignore"), re.M)
+                if m:
+                    fe_jwt = m.group(1).strip().strip('"').strip("'")
+
+            def pick(secret_key, fallback_key=None, default=""):
+                val = (os.environ.get(secret_key) or "").strip()
+                if val:
+                    return val
+                if fallback_key and (existing.get(fallback_key) or "").strip():
+                    prev = existing[fallback_key].strip()
+                    if not prev.startswith("sk-replace-with-") and not prev.startswith("replace-with-"):
+                        return prev
+                return default
+
+            auth_secret = pick("K12_AUTH_SECRET", "K12_AUTH_SECRET") or secrets.token_hex(32)
+            ext_jwt = (os.environ.get("JWT_SECRET") or "").strip() or fe_jwt or existing.get("K12_EXTERNAL_JWT_SECRET", "")
+            dash_key = pick("DASHSCOPE_API_KEY", "DASHSCOPE_API_KEY")
+
+            lines = [
+                "# Auto-managed by deploy-k12.yml (chmod 600)",
+                "K12_DEPLOY_REGION=cn",
+                "K12_LLM_COOLDOWN_SECONDS=60",
+                f"DASHSCOPE_API_KEY={dash_key}",
+                "QWEN_FAST_MODEL=qwen-turbo",
+                "QWEN_STRONG_MODEL=qwen-plus",
+                "K12_AUTH_ENABLED=true",
+                "K12_EXTERNAL_AUTH_URL=http://127.0.0.1:3000",
+                f"K12_EXTERNAL_JWT_SECRET={ext_jwt}",
+                f"K12_AUTH_SECRET={auth_secret}",
+                f"K12_INVITE_CODES={pick('K12_INVITE_CODES', 'K12_INVITE_CODES')}",
+                f"K12_CORS_ORIGINS={(os.environ.get('K12_CORS_ORIGINS') or 'https://k12.fzmall.xyz').strip()}",
+                "K12_QUOTA_LLM_DAILY=80",
+                "K12_QUOTA_PHOTO_DAILY=15",
+                "K12_QUOTA_TTS_DAILY=120",
+                "K12_QUOTA_VIDEO_DAILY=0",
+                "K12_MAX_BODY_MB=10",
+                "K12_ALLOW_TEXTBOOK_PAGES=false",
+                "K12_ENABLE_VIDEO_EXPORT=false",
+                f"FEISHU_APP_ID={pick('FEISHU_APP_ID', 'FEISHU_APP_ID')}",
+                f"FEISHU_APP_SECRET={pick('FEISHU_APP_SECRET', 'FEISHU_APP_SECRET')}",
+                f"FEISHU_AUDIO_FOLDER_TOKEN={pick('FEISHU_AUDIO_FOLDER_TOKEN', 'FEISHU_AUDIO_FOLDER_TOKEN')}",
+            ]
+            env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.chmod(env_path, 0o600)
+            print("k12 .env.prod ready | dashscope_configured=", bool(dash_key), "| external_jwt_configured=", bool(ext_jwt))
+            PY_ENV
+
+            # 仅重启 k12-tutor，完全不影响 fe-server / python-agent / wv-agent-mcp
+            pm2 delete k12-tutor >/dev/null 2>&1 || true
+            if ! pm2 start deploy/k12_tutor/ecs/ecosystem.k12.cjs; then
+              pm2 logs k12-tutor --lines 80 --nostream || true
+              exit 1
+            fi
+            pm2 save
+
+            HEALTH_JSON=$(curl --fail --silent --show-error --max-time 15 --retry 10 --retry-delay 2 --retry-connrefused http://127.0.0.1:8090/api/health)
+            echo "k12 health: $HEALTH_JSON"
+            node -e 'const h=JSON.parse(process.argv[1]);if(h.status!=="ok"||!h.auth_enabled){process.exit(1)}' "$HEALTH_JSON"
+
+            AUTH_ME_JSON=$(curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8090/api/auth/me)
+            echo "k12 auth/me: $AUTH_ME_JSON"
+            node -e 'const m=JSON.parse(process.argv[1]);if(m.auth_provider!=="fe_server"){process.exit(1)}' "$AUTH_ME_JSON"
+
+            # 幂等安装每日凌晨 3 点 SQLite 在线热备定时任务
+            CRON_LINE="0 3 * * * /home/deploy/k12_tutor/deploy/k12_tutor/ecs/backup-study-db.sh >> /home/deploy/k12_tutor/backups/backup.log 2>&1"
+            (crontab -l 2>/dev/null | grep -v "backup-study-db.sh" || true; echo "$CRON_LINE") | crontab -
+
+            # 若 SSL 证书已放置到 /etc/nginx/ssl/k12.fzmall.xyz/，自动安装并重载独立 Nginx 配置 + 校验 HTTPS
+            if sudo test -s /etc/nginx/ssl/k12.fzmall.xyz/k12.fzmall.xyz.pem && sudo test -s /etc/nginx/ssl/k12.fzmall.xyz/k12.fzmall.xyz.key; then
+              NGINX_BACKUP=""
+              if sudo test -f /etc/nginx/conf.d/k12.conf; then
+                NGINX_BACKUP=$(mktemp /tmp/k12-nginx-before-deploy.XXXXXX)
+                sudo cp /etc/nginx/conf.d/k12.conf "$NGINX_BACKUP"
+              fi
+              sudo cp deploy/k12_tutor/ecs/nginx-k12.conf /etc/nginx/conf.d/k12.conf
+              if ! sudo nginx -t || ! sudo systemctl reload nginx; then
+                if [ -n "$NGINX_BACKUP" ]; then
+                  sudo cp "$NGINX_BACKUP" /etc/nginx/conf.d/k12.conf
+                else
+                  sudo rm -f /etc/nginx/conf.d/k12.conf
+                fi
+                sudo nginx -t && sudo systemctl reload nginx || true
+                exit 1
+              fi
+              [ -n "$NGINX_BACKUP" ] && rm -f "$NGINX_BACKUP"
+              curl --fail --silent --show-error --max-time 15 \
+                --resolve k12.fzmall.xyz:443:127.0.0.1 \
+                https://k12.fzmall.xyz/api/health
+              echo "HTTPS https://k12.fzmall.xyz verified!"
+            else
+              echo "NOTE: /etc/nginx/ssl/k12.fzmall.xyz/k12.fzmall.xyz.{pem,key} not found yet."
+              echo "k12-tutor is running on 127.0.0.1:8090. Upload the cert and re-run this workflow to enable HTTPS."
+            fi

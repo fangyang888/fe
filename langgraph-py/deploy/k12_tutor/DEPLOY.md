@@ -1,6 +1,38 @@
-# `k12_tutor` 公网上线部署指南（2核4G 轻量服务器 · 5 分钟跑通 HTTPS）
+# `k12_tutor` 公网上线部署指南
 
-## 1. 服务器选型速查
+## 方式 A（推荐）：部署到现有阿里云 ECS（`k12.fzmall.xyz`，复用 Nginx + PM2 + `fe/server`）
+适用于已经部署了 `fe/server`（`fzmall.xyz`）的阿里云 ECS，**零代码改动、不与 `fe` 的 CI/CD 冲突、不额外占 Docker 内存**。
+
+### 第 1 步：配好 DNS 与免费 HTTPS 证书（仅首次）
+1. 在域名 DNS 添加一条 `A` 记录：`k12.fzmall.xyz -> 47.106.103.79`（已备案主域名，二级域名免重备）。
+2. 将 `k12.fzmall.xyz` 的免费 SSL 证书（阿里云免费证书或 Certbot）放到 ECS：
+   ```bash
+   sudo mkdir -p /etc/nginx/ssl/k12.fzmall.xyz
+   # 放入：
+   #   /etc/nginx/ssl/k12.fzmall.xyz/k12.fzmall.xyz.pem
+   #   /etc/nginx/ssl/k12.fzmall.xyz/k12.fzmall.xyz.key
+   ```
+3. 把本地 `fe` 仓库（包含新增的 `POST /api/auth/register`）`git push` 上线一次，使线上 `fe/server` 支持自助注册。
+
+### 第 2 步：在 GitHub 仓库加 1 个 Secret，然后 `git push` 一键自动发布！
+已配置独立的 GitHub Actions 工作流 `.github/workflows/deploy-k12.yml`（直接复用你现有的 `ECS_HOST` / `ECS_USER` / `ECS_PASSWORD` / `JWT_SECRET`）：
+1. 在 GitHub 仓库 `fangyang888/fe` → **Settings → Secrets and variables → Actions** 新增 1 个 Secret：
+   - `DASHSCOPE_API_KEY`：你的阿里云百炼 API Key（可选还可加 `K12_INVITE_CODES` 控制内测邀请码）。
+2. 直接 `git push`（或到 GitHub Actions 点 **Deploy K12 Tutor to Alibaba Cloud ECS → Run workflow**）：
+   - 自动构建 React 前端 + 增量上传 `k12_tutor` 代码和 20MB 教材索引库 `kb_meta.db`；
+   - 自动用 `uv` 安装精简依赖、生成 `.env.prod`（自动同步 `JWT_SECRET`）、重启独立 PM2 进程 `k12-tutor`；
+   - 自动检测证书并安装/重载 `/etc/nginx/conf.d/k12.conf`，验证 `https://k12.fzmall.xyz/api/health` 并配置凌晨 3 点 SQLite 自动备份！
+
+> 如需跳过 GitHub Actions 从本地直推，也可运行：
+> `ECS_USER=deploy ECS_HOST=47.106.103.79 ./deploy/k12_tutor/ecs/deploy-ecs.sh --install-nginx`
+
+访问 `https://k12.fzmall.xyz`，确认自动跳 `/login` 且显示「fe/server 账号」徽标即可！
+
+---
+
+## 方式 B：独立全新轻量服务器（Docker + Caddy 自动 HTTPS，5 分钟跑通）
+
+### 1. 服务器选型速查
 * **方案 A（推荐面向国内用户，低延迟、免折腾代理）**：阿里云 / 腾讯云 **中国大陆 2核4G 轻量应用服务器**
   * 配置 `.env.prod`：`K12_DEPLOY_REGION=cn` + `DASHSCOPE_API_KEY=...`（自动切阿里云百炼 Qwen + 语音主力，跳过直连不通的 Google Gemini，杜绝 45s 超时）。
   * 域名需完成 ICP 备案。

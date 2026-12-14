@@ -445,6 +445,13 @@ class TestProductionHardening(unittest.TestCase):
             "requirements-k12.txt",
             ".env.prod.example",
             "DEPLOY.md",
+            "ecs/nginx-k12.conf",
+            "ecs/ecosystem.k12.cjs",
+            "ecs/start-k12.sh",
+            "ecs/.env.ecs.example",
+            "ecs/deploy-ecs.sh",
+            "ecs/upload-k12-ecs.sh",
+            "ecs/backup-study-db.sh",
         ):
             self.assertTrue((deploy_dir / fname).is_file(), f"missing deploy file: {fname}")
 

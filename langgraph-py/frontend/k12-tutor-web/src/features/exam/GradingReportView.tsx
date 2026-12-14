@@ -1,13 +1,19 @@
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, BookOpen, Sparkles, Star } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, BookOpen, Music, Sparkles, Star } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { fetchEnglishMemoryKit } from "@/shared/api/lesson";
 import { toggleMistakeFavorite } from "@/shared/api/mistakes";
-import type { ExamGradingReport, ExamPaper, QuestionGradingResult } from "@/shared/api/types";
+import type {
+  EnglishGrammarChant,
+  ExamGradingReport,
+  ExamPaper,
+  QuestionGradingResult,
+} from "@/shared/api/types";
 import { MarkdownView } from "@/shared/components/MarkdownView";
 import { useOverlayStore } from "@/shared/stores/useOverlayStore";
 
@@ -34,6 +40,38 @@ export function GradingReportView({ report, paper }: GradingReportViewProps) {
 
   const [favoritedMap, setFavoritedMap] = useState<Record<string, boolean>>({});
   const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  const isEnglishReport = useMemo(() => {
+    const subj = (report.subject || "").toLowerCase();
+    if (subj.includes("英语") || subj.includes("english")) return true;
+    return report.question_results.some((qr) =>
+      qr.knowledge_keys.some((k) => k.startsWith("en_"))
+    );
+  }, [report.subject, report.question_results]);
+
+  const hasMissedEnglishQuestion = useMemo(
+    () =>
+      isEnglishReport &&
+      report.question_results.some((qr) => !qr.is_full_score),
+    [isEnglishReport, report.question_results]
+  );
+
+  const memoryKitQuery = useQuery({
+    queryKey: ["english-memory-kit-all"],
+    queryFn: () => fetchEnglishMemoryKit(),
+    enabled: hasMissedEnglishQuestion,
+    staleTime: 30 * 60 * 1000,
+  });
+
+  const chantByKey = useMemo(() => {
+    const map = new Map<string, EnglishGrammarChant>();
+    for (const ch of memoryKitQuery.data?.grammar_chants || []) {
+      if (ch.knowledge_key && !map.has(ch.knowledge_key)) {
+        map.set(ch.knowledge_key, ch);
+      }
+    }
+    return map;
+  }, [memoryKitQuery.data]);
 
   const handleToggleFavorite = async (qr: QuestionGradingResult) => {
     const nextFav = !favoritedMap[qr.question_id];
@@ -162,6 +200,11 @@ export function GradingReportView({ report, paper }: GradingReportViewProps) {
         <div className="space-y-3">
           {report.question_results.map((qr) => {
             const isFav = Boolean(favoritedMap[qr.question_id]);
+            const matchedChant = !qr.is_full_score
+              ? qr.knowledge_keys
+                  .map((k) => chantByKey.get(k))
+                  .find((c): c is EnglishGrammarChant => Boolean(c))
+              : undefined;
             return (
               <div
                 key={qr.question_id}
@@ -248,6 +291,26 @@ export function GradingReportView({ report, paper }: GradingReportViewProps) {
                   <div className="rounded-lg bg-green-50/80 border border-green-200/70 px-3 py-2 text-xs text-green-800 whitespace-pre-wrap">
                     <strong>规范示范：</strong>
                     {qr.rewrite_demo}
+                  </div>
+                )}
+
+                {matchedChant && (
+                  <div className="rounded-lg border border-amber-200/90 bg-amber-50/75 px-3 py-2 text-xs text-amber-950 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-amber-800">
+                      <Music className="h-3.5 w-3.5 text-amber-600" />
+                      <span>关联 3 秒语法口诀 · {matchedChant.title}</span>
+                      <Badge variant="amber" className="text-[10px]">
+                        {matchedChant.formula}
+                      </Badge>
+                    </div>
+                    <div className="font-semibold leading-relaxed">
+                      {matchedChant.rhyme_lines.join("  ")}
+                    </div>
+                    {matchedChant.pitfall_warning && (
+                      <div className="text-[11px] text-rose-700">
+                        ⚠️ 避坑：{matchedChant.pitfall_warning}
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -31,6 +31,11 @@ import { useDialoguePlayer } from "@/shared/audio/useDialoguePlayer";
 import { MarkdownView } from "@/shared/components/MarkdownView";
 import { useOverlayStore } from "@/shared/stores/useOverlayStore";
 import { useProfileStore } from "@/shared/stores/useProfileStore";
+import {
+  EnglishMemoryStudio,
+  PhonicsWordBadges,
+  PictographDoodle,
+} from "./EnglishMemoryStudio";
 import { MicroQuizCard } from "./MicroQuizCard";
 
 interface EnglishLessonViewProps {
@@ -269,12 +274,19 @@ export function EnglishLessonView({
               <div className="text-[13px] font-bold text-slate-700">
                 {w.meaning_cn}
               </div>
-              {w.phonics_split && (
-                <div className="text-xs text-teal-700">
-                  拼读拆解：
-                  <code className="rounded bg-teal-50 px-1.5 py-0.5 font-mono font-semibold">
-                    {w.phonics_split}
-                  </code>
+              <div className="flex items-center justify-between gap-2">
+                <PhonicsWordBadges
+                  segments={w.phonics_segments}
+                  fallbackSplit={w.phonics_split}
+                />
+                <PictographDoodle kind={w.pictograph_kind} />
+              </div>
+              {w.memory_hook && (
+                <div className="rounded-lg border border-amber-200/80 bg-amber-50/75 px-2.5 py-1.5 text-[11.5px] leading-snug text-amber-900">
+                  <span className="font-extrabold text-amber-800">
+                    💡 {w.memory_method || "速记法"}：
+                  </span>
+                  {w.memory_hook}
                 </div>
               )}
               {w.example_sentence && (
@@ -297,6 +309,14 @@ export function EnglishLessonView({
           ))}
         </CardContent>
       </Card>
+
+      {/* Interactive Phonics Spinner Wheel + Rhythm Chant + 3-Second Grammar Chants */}
+      <EnglishMemoryStudio
+        wordFamilies={pack.word_families}
+        grammarChants={pack.grammar_chants}
+        unitRhythmChant={pack.unit_rhythm_chant}
+        ttsLive={ttsLive}
+      />
 
       {/* Step 3: Multi-Role Dialogue */}
       <Card>

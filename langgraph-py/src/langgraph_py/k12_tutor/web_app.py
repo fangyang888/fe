@@ -56,6 +56,7 @@ from .english_knowledge_map import (
     get_default_english_knowledge_map,
 )
 from .english_lesson_tutor import EnglishLessonTutor
+from .english_memory_kit import get_english_memory_kit
 from .english_question_gen import EnglishQuestionGenMode, EnglishQuestionGenerator
 from .english_speaking import EnglishSpeakingCoach
 from .english_verifier import verify_english_sentence, verify_english_spelling
@@ -1693,6 +1694,14 @@ def create_k12_web_app(
         )
         return JSONResponse(out.model_dump(mode="json"))
 
+    async def api_english_memory_kit(request: Request) -> JSONResponse:
+        raw_keys = (request.query_params.get("knowledge_keys") or "").strip()
+        raw_words = (request.query_params.get("words") or "").strip()
+        keys = [k.strip() for k in raw_keys.split(",") if k.strip()] if raw_keys else None
+        words = [w.strip() for w in raw_words.split(",") if w.strip()] if raw_words else None
+        payload = get_english_memory_kit(knowledge_keys=keys, words=words)
+        return JSONResponse(payload)
+
     # ------------------------------------------------------------------
     # 第一梯队 + 第二梯队新增 API：L2 画像 / 拍照批改 / 随时问老师 / 互动实验 / 口语陪练 / 费曼课堂
     # ------------------------------------------------------------------
@@ -2432,6 +2441,7 @@ def create_k12_web_app(
         Route("/api/english/vocab/seed", api_vocab_seed, methods=["POST"]),
         Route("/api/english/vocab/due", api_vocab_due, methods=["GET"]),
         Route("/api/english/vocab/review", api_vocab_review, methods=["POST"]),
+        Route("/api/english/memory_kit", api_english_memory_kit, methods=["GET"]),
         # 第一梯队 + 第二梯队新增路由
         Route("/api/memory/facts", api_memory_facts_list, methods=["GET"]),
         Route("/api/memory/facts", api_memory_facts_upsert, methods=["POST"]),

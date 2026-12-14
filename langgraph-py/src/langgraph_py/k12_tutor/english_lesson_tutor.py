@@ -30,6 +30,16 @@ from .english_knowledge_map import (
     PrimaryEnglishKnowledgeMap,
     get_default_english_knowledge_map,
 )
+from .english_memory_kit import (
+    EnglishGrammarChant,
+    PhonicsSegment,
+    UnitRhythmChant,
+    WordFamilyWheel,
+    build_unit_rhythm_chant,
+    build_word_memory_aid,
+    pick_grammar_chants,
+    pick_word_families_for_words,
+)
 from .knowledge_map import normalize_grade_semester
 from .lesson_tutor import HintResponse, LessonItem, LessonKind
 from .llm import BaseK12LLM, ModelTier
@@ -64,6 +74,10 @@ class WordCard(BaseModel):
     knowledge_key: str = ""
     audio_key_normal: str = ""
     audio_key_slow: str = ""
+    memory_method: str = ""
+    memory_hook: str = ""
+    pictograph_kind: str = ""
+    phonics_segments: list[PhonicsSegment] = Field(default_factory=list)
 
 
 class EnglishLessonTeachingPack(BaseModel):
@@ -80,6 +94,9 @@ class EnglishLessonTeachingPack(BaseModel):
     mistake_fix: str = ""
     step5_micro_quiz: list[ExamQuestion] = Field(default_factory=list)
     memory_chant: str
+    unit_rhythm_chant: UnitRhythmChant | None = None
+    grammar_chants: list[EnglishGrammarChant] = Field(default_factory=list)
+    word_families: list[WordFamilyWheel] = Field(default_factory=list)
     allowed_knowledge_keys: list[str] = Field(default_factory=list)
     evidence_paths: list[str] = Field(default_factory=list)
     source_file_id: str = ""
@@ -560,6 +577,24 @@ class EnglishLessonTutor:
             lesson, g_num
         )
 
+        # 为每张核心词卡注入自然拼读彩色音块 + 记忆钩子/象形图提示（0 API 成本确定性引擎）
+        for wc in words:
+            if not wc.phonics_segments or not wc.memory_hook:
+                aid = build_word_memory_aid(
+                    wc.word,
+                    meaning_cn=wc.meaning_cn,
+                    phonics_split=wc.phonics_split,
+                )
+                wc.memory_method = wc.memory_method or aid.memory_method
+                wc.memory_hook = wc.memory_hook or aid.memory_hook
+                wc.pictograph_kind = wc.pictograph_kind or aid.pictograph_kind
+                if not wc.phonics_segments:
+                    wc.phonics_segments = aid.phonics_segments
+
+        unit_rhythm_chant = build_unit_rhythm_chant(words, unit_title=lesson.unit_title)
+        grammar_chants = pick_grammar_chants(list(lesson.knowledge_keys), limit=4)
+        word_families = pick_word_families_for_words([w.word for w in words], limit=3)
+
         # 如注入了 TTS 且请求立即预热音频，则自动合成词卡（原速/0.75x慢速）与多角色对话并命中 L1/L2 缓存
         dialogue_audio: DialogueAudioBundle | None = None
         if synthesize_audio and self.tts is not None:
@@ -606,6 +641,9 @@ class EnglishLessonTutor:
             mistake_fix=m_fix,
             step5_micro_quiz=micro_quiz,
             memory_chant=chant,
+            unit_rhythm_chant=unit_rhythm_chant,
+            grammar_chants=grammar_chants,
+            word_families=word_families,
             allowed_knowledge_keys=allowed,
             evidence_paths=evidence_paths[:4],
             source_file_id=file_id,

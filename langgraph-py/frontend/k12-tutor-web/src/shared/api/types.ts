@@ -183,6 +183,64 @@ export interface MathLessonPack {
   textbook_pages: number[];
 }
 
+export interface PhonicsSegment {
+  text: string;
+  kind: "consonant" | "short_vowel" | "digraph" | "magic_e" | "compound" | "other";
+  tip?: string;
+}
+
+export interface WordMemoryAid {
+  word: string;
+  memory_method: string;
+  memory_hook: string;
+  pictograph_kind: string;
+  phonics_segments: PhonicsSegment[];
+}
+
+export interface WordFamilyItem {
+  onset: string;
+  word: string;
+  meaning_cn: string;
+}
+
+export interface WordFamilyWheel {
+  family_id: string;
+  rime: string;
+  sound_hint: string;
+  chant: string;
+  items: WordFamilyItem[];
+}
+
+export interface EnglishGrammarChant {
+  chant_id: string;
+  knowledge_key: string;
+  title: string;
+  formula: string;
+  rhyme_lines: string[];
+  examples: string[];
+  pitfall_warning: string;
+  tts_text: string;
+}
+
+export interface RhythmChantLine {
+  en: string;
+  cn: string;
+  beats: string;
+}
+
+export interface UnitRhythmChant {
+  title: string;
+  bpm: number;
+  lines: RhythmChantLine[];
+  full_tts_text: string;
+}
+
+export interface EnglishMemoryKitResponse {
+  grammar_chants: EnglishGrammarChant[];
+  word_families: WordFamilyWheel[];
+  word_aids: WordMemoryAid[];
+}
+
 export interface WordCard {
   word: string;
   phonetic?: string;
@@ -193,6 +251,10 @@ export interface WordCard {
   knowledge_key?: string;
   audio_key_normal?: string;
   audio_key_slow?: string;
+  memory_method?: string;
+  memory_hook?: string;
+  pictograph_kind?: string;
+  phonics_segments?: PhonicsSegment[];
 }
 
 export interface DialogueTurn {
@@ -213,6 +275,9 @@ export interface EnglishLessonPack {
   mistake_fix: string;
   step5_micro_quiz: ExamQuestion[];
   memory_chant: string;
+  unit_rhythm_chant?: UnitRhythmChant | null;
+  grammar_chants?: EnglishGrammarChant[];
+  word_families?: WordFamilyWheel[];
   allowed_knowledge_keys: string[];
   evidence_paths: string[];
   source_file_id: string;

@@ -1,6 +1,7 @@
 import { apiFetch } from "./client";
 import type {
   CheckQuizResponse,
+  EnglishMemoryKitResponse,
   HintResponse,
   SubjectId,
   SyllabusResponse,
@@ -66,4 +67,21 @@ export function requestLessonHint(body: {
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export function fetchEnglishMemoryKit(params?: {
+  knowledge_keys?: string[];
+  words?: string[];
+}): Promise<EnglishMemoryKitResponse> {
+  const sp = new URLSearchParams();
+  if (params?.knowledge_keys && params.knowledge_keys.length > 0) {
+    sp.set("knowledge_keys", params.knowledge_keys.join(","));
+  }
+  if (params?.words && params.words.length > 0) {
+    sp.set("words", params.words.join(","));
+  }
+  const qs = sp.toString();
+  return apiFetch<EnglishMemoryKitResponse>(
+    qs ? `/api/english/memory_kit?${qs}` : "/api/english/memory_kit"
+  );
 }

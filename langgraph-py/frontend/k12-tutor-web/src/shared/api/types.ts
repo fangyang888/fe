@@ -85,12 +85,14 @@ export interface AuthSubmitResponse {
 export interface SystemInfoResponse {
   lan_url: string;
   llm_mode: string;
+  exam_llm_mode?: string;
   tts_mode: string;
   tts_live: boolean;
   audio_stats: AudioCacheStats;
   kb_stats: KBStats;
   student_id: string;
   due_mistake_count: number;
+  favorite_mistake_count?: number;
   due_vocab_count: number;
   mastered_topic_count: number;
   tracked_topic_count: number;
@@ -299,15 +301,35 @@ export interface VerificationAuditEntry {
   note?: string;
 }
 
+export interface ExamPrintOptions {
+  include_answer_key: boolean;
+  answer_key_only: boolean;
+  layout: "standard" | "compact" | "drill_grid";
+  workspace_size: "compact" | "normal" | "spacious";
+  show_binding_line: boolean;
+  show_student_info: boolean;
+  show_answer_lines: boolean;
+  show_diagrams: boolean;
+  show_knowledge_tags: boolean;
+  duration_minutes?: number | null;
+  auto_print?: boolean;
+}
+
 export interface GenerateExamResponse {
   subject?: string;
   paper: ExamPaper;
   student_paper_md: string;
   teacher_key_md?: string;
+  common_pitfalls?: Record<string, string>;
   verification_audit: VerificationAuditEntry[];
   rejected_out_of_syllabus: number;
   audio_urls?: Record<string, string>;
   sample_answers: Record<string, string>;
+  generation_source?: string;
+  generation_provider?: string;
+  generation_model?: string;
+  fallback_reason?: string;
+  source_mistake_count?: number;
 }
 
 export interface StepEvaluation {
@@ -330,6 +352,8 @@ export interface QuestionGradingResult {
   max_score: number;
   is_full_score: boolean;
   grading_method: string;
+  grading_provider?: string;
+  grading_model?: string;
   needs_human_review?: boolean;
   step_evaluations: StepEvaluation[];
   mistake_types: string[];
@@ -355,6 +379,8 @@ export interface ExamGradingReport {
   auto_recorded_mistakes: number;
   summary_for_student: string;
   summary_for_parent: string;
+  grading_provider?: string;
+  grading_model?: string;
 }
 
 export interface GradeExamResponse {
@@ -381,6 +407,8 @@ export interface MistakeRecord {
     prompt?: string;
     [key: string]: unknown;
   };
+  is_favorite?: boolean;
+  favorite_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -397,6 +425,9 @@ export interface StudentMastery {
 export interface MistakesListResponse {
   student_id: string;
   due_count: number;
+  favorite_count?: number;
+  total_count?: number;
+  favorites_only?: boolean;
   mistakes: MistakeRecord[];
   mastery: StudentMastery[];
   weak_order: string[];
@@ -707,6 +738,8 @@ export interface PhotoRecognizeResponse {
   items: RecognizedQuestionItem[];
   needs_human_review: boolean;
   recognition_source: string;
+  recognition_provider?: string;
+  recognition_model?: string;
   verification_notes: string[];
 }
 

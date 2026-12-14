@@ -41,7 +41,7 @@ from .english_verifier import verify_english_sentence, verify_english_spelling
 from .expander import ExpansionDirection, KnowledgeExpander
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .lesson_tutor import LessonItem, LessonTutor
-from .llm import BaseK12LLM, ModelTier, build_default_llm
+from .llm import BaseK12LLM, ModelTier, build_default_llm, build_exam_and_grading_llm
 from .math_verifier import verify_choice_answer, verify_math_answer
 from .mistake_coach import MistakeCoach
 from .paper_grader import DEFAULT_K12_KB_DIR, K12PaperGrader
@@ -279,6 +279,9 @@ def build_graph(
     km = knowledge_map or get_default_knowledge_map()
     ekm: PrimaryEnglishKnowledgeMap = get_default_english_knowledge_map()
     resolved_llm = llm if llm is not None else (build_default_llm(allow_none=True) if auto_load_env_llm else None)
+    resolved_exam_llm = (
+        llm if llm is not None else (build_exam_and_grading_llm(allow_none=True) if auto_load_env_llm else None)
+    )
     resolved_kb_dir = Path(kb_dir)
 
     def _get_store() -> K12StudyStore:
@@ -291,15 +294,15 @@ def build_graph(
         return EnglishLessonTutor(kb_dir=resolved_kb_dir, llm=resolved_llm, store=_get_store(), knowledge_map=ekm)
 
     def _make_qgen() -> QuestionGenerator:
-        return QuestionGenerator(llm=resolved_llm, knowledge_map=km)
+        return QuestionGenerator(llm=resolved_exam_llm, knowledge_map=km)
 
     def _make_en_qgen() -> EnglishQuestionGenerator:
-        return EnglishQuestionGenerator(llm=resolved_llm, lesson_tutor=_make_en_tutor(), knowledge_map=ekm)
+        return EnglishQuestionGenerator(llm=resolved_exam_llm, lesson_tutor=_make_en_tutor(), knowledge_map=ekm)
 
     def _make_grader() -> K12PaperGrader:
         return K12PaperGrader(
             kb_dir=resolved_kb_dir,
-            llm=resolved_llm,
+            llm=resolved_exam_llm,
             store=_get_store(),
             knowledge_map=km,
             english_knowledge_map=ekm,

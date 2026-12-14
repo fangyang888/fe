@@ -36,6 +36,11 @@ from .english_verifier import (
     verify_english_sentence,
     verify_english_spelling,
 )
+from .exam_printer import (
+    ExamPrintOptions,
+    export_exam_printable_html,
+    render_question_diagram_svg,
+)
 from .expander import (
     DeepDiveReport,
     ExpansionDirection,
@@ -100,6 +105,7 @@ from .llm import (
     OpenAIK12LLM,
     StructuredCallResult,
     build_default_llm,
+    build_exam_and_grading_llm,
     extract_json_payload,
 )
 from .mistake_coach import (
@@ -144,6 +150,7 @@ from .question_gen import (
     QuestionGenMode,
     QuestionGenerator,
     VerificationAuditEntry,
+    build_paper_from_mistakes,
     build_question_visual,
     render_student_paper_md,
     render_teacher_key_md,
@@ -300,6 +307,7 @@ __all__ = [
     "MockCallRecord",
     "extract_json_payload",
     "build_default_llm",
+    "build_exam_and_grading_llm",
     # knowledge_map
     "TopicMeta",
     "PRIMARY_MATH_TOPICS",
@@ -336,9 +344,14 @@ __all__ = [
     "VerificationAuditEntry",
     "GeneratedPaperBundle",
     "QuestionGenerator",
+    "build_paper_from_mistakes",
     "build_question_visual",
     "render_student_paper_md",
     "render_teacher_key_md",
+    # exam_printer (A4 printable exam HTML)
+    "ExamPrintOptions",
+    "export_exam_printable_html",
+    "render_question_diagram_svg",
     # mistake_coach (M3)
     "RetryPromptCard",
     "RetryAttemptOutcome",

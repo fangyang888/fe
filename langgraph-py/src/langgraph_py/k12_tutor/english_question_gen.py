@@ -72,6 +72,10 @@ class GeneratedEnglishPaperBundle(BaseModel):
     audits: list[VerificationAuditEntry] = Field(default_factory=list)
     rejected_count: int = 0
     audio_assets: dict[str, AudioAsset] = Field(default_factory=dict)
+    generation_source: str = Field(default="offline", description="llm | offline")
+    generation_provider: str = Field(default="", description="实际出卷引擎提供商，如 gemini / qwen / openai / offline")
+    generation_model: str = Field(default="", description="实际出卷模型名称")
+    fallback_reason: str = Field(default="", description="若降级为离线出卷，记录降级原因")
 
 
 class _DraftEnglishQuestion(BaseModel):
@@ -261,8 +265,8 @@ class EnglishQuestionGenerator:
         return q, VerificationAuditEntry(
             question_id=qid,
             status=status,
-            expected_before=draft.exact_answer or "",
-            expected_after=exact or "",
+            original_answer=draft.exact_answer or "",
+            verified_answer=exact or "",
             note=note,
         )
 
@@ -476,6 +480,7 @@ class EnglishQuestionGenerator:
         lesson: LessonItem | None = None,
         unit_hint: str = "",
         target_mistake: MistakeRecord | None = None,
+        difficulty: str = "standard",
         count: int | None = None,
         synthesize_audio: bool = False,
     ) -> GeneratedEnglishPaperBundle:
@@ -507,20 +512,32 @@ class EnglishQuestionGenerator:
 
         title = ""
         drafts: list[_DraftEnglishQuestion] = []
+        gen_source = "offline"
+        gen_provider = "offline"
+        gen_model = "deterministic"
+        fallback_reason = ""
+        norm_diff = (difficulty or "standard").strip().lower()
+        diff_hint = {
+            "easy": "基础巩固（核心词汇与简单问候/问答句型）",
+            "standard": "标准单元测试（贴合人教版 PEP 单元测验难度）",
+            "challenge": "综合拔高（增加情境对话理解与看图/情景写话，仍严守年级大纲）",
+        }.get(norm_diff, "标准单元测试")
 
-        # 若注入了 LLM，优先请 LLM 基于本单元素材与大纲上限生成草稿，失败无缝回退离线确定性出卷
+        # 若注入了 LLM（默认 Google Gemini 优先 -> 百炼/OpenAI 兜底），优先基于本单元素材与大纲上限生成草稿，失败无缝回退离线确定性出卷
         if self.llm is not None:
             allowed_str = ", ".join(allowed_keys)
-            word_summary = ", ".join(f"{w.word}({w.meaning_cn})" for w in pack.step2_word_cards[:6])
+            word_summary = ", ".join(f"{w.word}({w.meaning_cn})" for w in pack.step2_word_cards[:8])
+            desired_n = count or (5 if en_mode == EnglishQuestionGenMode.VOCAB_DICTATION else 6)
             messages = [
                 {
                     "role": "system",
                     "content": (
-                        f"你是人教版 PEP 小学{g_num}年级{sem}英语教研员，负责出 {en_mode.value} 试卷。\n"
+                        f"你是人教版 PEP 小学{g_num}年级{sem}英语教研员，负责命制适合打印作答的 {en_mode.value} 试卷。\n"
                         f"严格红线：1) 所有题目的 knowledge_keys 只能从 [{allowed_str}] 中选择，严禁超纲；\n"
                         "2) LISTENING_CHOICE 和 DICTATION 必须提供非空 `audio_script`；\n"
                         "3) SENTENCE_ORDER 题干格式必须为 `连词成句：word1 / word2 / ... (?)`，词袋必须与 `exact_answer` 完全一致；\n"
-                        "4) 仅输出纯 JSON 对象，含 `title` 和 `questions` 数组。"
+                        "4) 题干开头不要自带“1.”序号，分值使用整数（单元卷合计 100 分）；\n"
+                        "5) 仅输出纯 JSON 对象，含 `title` 和 `questions` 数组。"
                     ),
                 },
                 {
@@ -528,14 +545,27 @@ class EnglishQuestionGenerator:
                     "content": (
                         f"目标单元：{lesson.unit_title}\n"
                         f"核心词汇：{word_summary}\n"
-                        f"模式：{en_mode.value}，题量参考：{count or 5}"
+                        f"难度要求：{diff_hint}\n"
+                        f"模式：{en_mode.value}，题量参考：{desired_n}"
                     ),
                 },
             ]
-            res = self.llm.complete_structured(messages, _LLMEnglishPaperDraft, tier=ModelTier.STRONG, max_retries=1)
+            max_toks = min(8192, max(3072, desired_n * 600))
+            res = self.llm.complete_structured(
+                messages,
+                _LLMEnglishPaperDraft,
+                tier=ModelTier.STRONG,
+                max_retries=1,
+                max_tokens=max_toks,
+            )
             if res.ok and res.parsed is not None and res.parsed.questions:
                 title = res.parsed.title.strip()
                 drafts = list(res.parsed.questions)
+                gen_source = "llm"
+                gen_provider = res.provider or "llm"
+                gen_model = res.model or ""
+            else:
+                fallback_reason = res.error or "LLM 未返回有效英语试卷，已降级离线确定性出卷"
 
         if not drafts:
             title, drafts = self._build_offline_drafts(
@@ -570,6 +600,11 @@ class EnglishQuestionGenerator:
 
         # 如果 LLM 产出全部被超纲拦截，兜底补回离线合规卷
         if not questions:
+            gen_source = "offline"
+            gen_provider = "offline"
+            gen_model = "deterministic"
+            if not fallback_reason:
+                fallback_reason = "LLM 英语题目全部触发超纲护栏，已降级离线合规卷"
             title, fallback_drafts = self._build_offline_drafts(
                 mode=en_mode,
                 grade_num=g_num,
@@ -621,4 +656,8 @@ class EnglishQuestionGenerator:
             audits=audits,
             rejected_count=rejected,
             audio_assets=audio_assets,
+            generation_source=gen_source,
+            generation_provider=gen_provider,
+            generation_model=gen_model,
+            fallback_reason=fallback_reason,
         )

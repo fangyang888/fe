@@ -1,16 +1,60 @@
 import { apiFetch } from "./client";
 import type {
   ExamQuestion,
+  GenerateExamResponse,
+  MistakeRecord,
   MistakesListResponse,
   RetryStartResponse,
   RetrySubmitResponse,
+  SubjectId,
   VariantVerifyResponse,
 } from "./types";
 
-export function fetchMistakes(studentId: string): Promise<MistakesListResponse> {
+export function fetchMistakes(
+  studentId: string,
+  favoritesOnly = false
+): Promise<MistakesListResponse> {
+  const favParam = favoritesOnly ? "&favorites_only=true" : "";
   return apiFetch<MistakesListResponse>(
-    `/api/mistakes?student_id=${encodeURIComponent(studentId)}`
+    `/api/mistakes?student_id=${encodeURIComponent(studentId)}${favParam}`
   );
+}
+
+export function toggleMistakeFavorite(body: {
+  student_id: string;
+  mistake_id?: string;
+  paper_id?: string;
+  question_id?: string;
+  is_favorite: boolean;
+  knowledge_key?: string;
+  mistake_type?: string;
+  student_answer?: string;
+  question_snapshot?: Record<string, unknown>;
+}): Promise<{ mistake: MistakeRecord | null; is_favorite: boolean }> {
+  return apiFetch<{ mistake: MistakeRecord | null; is_favorite: boolean }>(
+    "/api/mistakes/favorite",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    }
+  );
+}
+
+export function buildPaperFromMistakes(body: {
+  student_id: string;
+  mode?: "original" | "variant";
+  favorites_only?: boolean;
+  mistake_ids?: string[];
+  subject?: SubjectId;
+  grade?: string;
+  semester?: string;
+  num_questions?: number;
+  title?: string;
+}): Promise<GenerateExamResponse> {
+  return apiFetch<GenerateExamResponse>("/api/mistakes/build_paper", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export function startMistakeRetry(body: {

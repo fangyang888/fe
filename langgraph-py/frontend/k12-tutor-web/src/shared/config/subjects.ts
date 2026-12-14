@@ -75,6 +75,13 @@ export const SUBJECT_REGISTRY: Record<SubjectId, SubjectConfig> = {
         mode: "unit_exam",
         numQuestions: 6,
       },
+      {
+        id: "math_calc_sheet",
+        label: "🧮 每日口算打印卡 (20题·¥0)",
+        variant: "outline",
+        mode: "calculation_sheet",
+        numQuestions: 20,
+      },
     ],
     quickExpandChips: [
       { topicKey: "08_分数加减法", label: "分数加减法", mode: "expand" },

@@ -148,7 +148,9 @@ class QuestionGradingResult(BaseModel):
     awarded_score: float = Field(ge=0)
     max_score: float = Field(gt=0)
     is_full_score: bool
-    grading_method: str = Field(default="deterministic", description="deterministic | hybrid_rubric | llm_rubric")
+    grading_method: str = Field(default="deterministic", description="deterministic | hybrid_rubric | llm_rubric | llm_assisted")
+    grading_provider: str = Field(default="", description="实际执行批改的模型提供商（如 gemini / qwen / openai；确定性判分为空）")
+    grading_model: str = Field(default="", description="实际执行批改的模型名称")
     needs_human_review: bool = False
     step_evaluations: list[StepEvaluation] = Field(default_factory=list)
     mistake_types: list[K12MistakeType] = Field(default_factory=list)
@@ -176,6 +178,8 @@ class ExamGradingReport(BaseModel):
     auto_recorded_mistakes: int = 0
     summary_for_student: str = ""
     summary_for_parent: str = ""
+    grading_provider: str = Field(default="", description="本卷批改主要使用的 LLM 提供商（如 gemini / qwen / deterministic）")
+    grading_model: str = Field(default="", description="本卷批改主要使用的 LLM 模型名称")
 
     def to_markdown(self) -> str:
         """导出清晰直观的整卷批改与学情诊断 Markdown 报告。"""
@@ -240,6 +244,8 @@ class MistakeRecord(BaseModel):
     pitfall_note: str = ""
     student_answer: str = ""
     question_snapshot: dict[str, Any] = Field(default_factory=dict)
+    is_favorite: bool = Field(default=False, description="用户是否收藏该错题（用于收藏夹筛选与一键打印错题卷）")
+    favorite_at: str = Field(default="", description="收藏时间 ISO 字符串")
     created_at: str = ""
     updated_at: str = ""
 

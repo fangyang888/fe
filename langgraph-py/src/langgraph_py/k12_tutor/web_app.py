@@ -59,18 +59,26 @@ from .english_lesson_tutor import EnglishLessonTutor
 from .english_question_gen import EnglishQuestionGenMode, EnglishQuestionGenerator
 from .english_speaking import EnglishSpeakingCoach
 from .english_verifier import verify_english_sentence, verify_english_spelling
+from .exam_printer import ExamPrintOptions, export_exam_printable_html
 from .expander import KnowledgeExpander
 from .interactive_lab import DEFAULT_LAB_CACHE_DIR, InteractiveLabService
 from .knowledge_map import PRIMARY_MATH_TOPICS, PrimaryMathKnowledgeMap, get_default_knowledge_map
 from .learner_memory import LearnerMemoryManager
 from .lesson_tutor import LessonTutor
-from .llm import BaseK12LLM, FallbackK12LLM, OpenAIK12LLM, build_default_llm
+from .llm import BaseK12LLM, FallbackK12LLM, OpenAIK12LLM, build_default_llm, build_exam_and_grading_llm
 from .math_verifier import verify_choice_answer, verify_math_answer
 from .mistake_coach import MistakeCoach
 from .paper_grader import CONCEPTS_KB_ID, DEFAULT_K12_KB_DIR, TEXTBOOK_KB_ID, K12PaperGrader
 from .photo_grader import PhotoPaperGrader
 from .plan_generator import StudyPlanGenerator, render_study_plan_md
-from .question_gen import QuestionGenMode, QuestionGenerator, build_question_visual, render_student_paper_md
+from .question_gen import (
+    QuestionGenMode,
+    QuestionGenerator,
+    build_paper_from_mistakes,
+    build_question_visual,
+    render_student_paper_md,
+    render_teacher_key_md,
+)
 from .schemas import ExamPaper, ExamQuestion, K12QuestionType, RubricStep
 from .store import DEFAULT_STUDY_DB_PATH, K12StudyStore
 from .tts import (
@@ -536,6 +544,7 @@ def create_k12_web_app(
     study_db_path: str | Path = DEFAULT_STUDY_DB_PATH,
     store: K12StudyStore | None = None,
     llm: BaseK12LLM | None = None,
+    exam_llm: BaseK12LLM | None = None,
     use_env_llm: bool = False,
     tts: K12TTSService | None = None,
     use_env_tts: bool = False,
@@ -565,17 +574,29 @@ def create_k12_web_app(
     km: PrimaryMathKnowledgeMap = get_default_knowledge_map()
     ekm: PrimaryEnglishKnowledgeMap = get_default_english_knowledge_map()
 
+    def _describe_llm(target: BaseK12LLM | None) -> str:
+        if isinstance(target, FallbackK12LLM):
+            return f"智能路由：{target.describe()}"
+        if isinstance(target, OpenAIK12LLM):
+            return f"大模型模式：{target.describe()}"
+        if target is not None:
+            return f"自定义 LLM（{type(target).__name__}）"
+        return "离线确定性引擎（0 API 费用）"
+
     resolved_llm = llm
     if resolved_llm is None and use_env_llm:
         resolved_llm = build_default_llm(allow_none=True, deploy_region=sec_cfg.deploy_region)
 
-    llm_label = "离线确定性引擎（0 API 费用）"
-    if isinstance(resolved_llm, FallbackK12LLM):
-        llm_label = f"智能路由：{resolved_llm.describe()}"
-    elif isinstance(resolved_llm, OpenAIK12LLM):
-        llm_label = f"大模型模式：{resolved_llm.describe()}"
-    elif resolved_llm is not None:
-        llm_label = f"自定义 LLM（{type(resolved_llm).__name__}）"
+    # 改题与出考卷专用通道：默认 Google Gemini 优先 -> 百炼 Qwen / Qwen-VL 兜底 -> OpenAI 兼容兜底
+    resolved_exam_llm = exam_llm
+    if resolved_exam_llm is None:
+        if llm is not None:
+            resolved_exam_llm = llm
+        elif use_env_llm:
+            resolved_exam_llm = build_exam_and_grading_llm(allow_none=True, deploy_region=sec_cfg.deploy_region)
+
+    llm_label = _describe_llm(resolved_llm)
+    exam_llm_label = _describe_llm(resolved_exam_llm)
 
     owns_tts = tts is None
     active_tts = (
@@ -599,9 +620,9 @@ def create_k12_web_app(
         tts=active_tts,
         knowledge_map=ekm,
     )
-    qgen = QuestionGenerator(llm=resolved_llm, knowledge_map=km)
+    qgen = QuestionGenerator(llm=resolved_exam_llm, knowledge_map=km)
     en_qgen = EnglishQuestionGenerator(
-        llm=resolved_llm,
+        llm=resolved_exam_llm,
         tts=active_tts,
         lesson_tutor=en_tutor,
         knowledge_map=ekm,
@@ -609,7 +630,7 @@ def create_k12_web_app(
     vocab_trainer = VocabTrainer(store=active_store, lesson_tutor=en_tutor, tts=active_tts)
     grader = K12PaperGrader(
         kb_dir=resolved_kb_dir,
-        llm=resolved_llm,
+        llm=resolved_exam_llm,
         store=active_store,
         knowledge_map=km,
         english_knowledge_map=ekm,
@@ -656,7 +677,7 @@ def create_k12_web_app(
     memory_mgr = LearnerMemoryManager(active_store, llm=resolved_llm)
     photo_grader = PhotoPaperGrader(
         grader=grader,
-        llm=resolved_llm,
+        llm=resolved_exam_llm,
         store=active_store,
         memory=memory_mgr,
         knowledge_map=km,
@@ -762,15 +783,16 @@ def create_k12_web_app(
         student_id = _resolve_student_id(request, request.query_params.get("student_id"))
         def _load_info() -> tuple[Any, ...]:
             due = active_store.get_due_mistakes(student_id)
+            fav_mistakes = active_store.list_mistakes(student_id, favorites_only=True)
             mastery = active_store.get_student_mastery(student_id)
             due_vocab = active_store.get_due_vocab(student_id)
             audio_stats = active_tts.get_stats()
             kb_stats = _read_kb_stats(resolved_kb_dir)
             gamif = active_store.get_gamification_profile(student_id)
             facts_list = active_store.list_learner_facts(student_id, limit=20)
-            return due, mastery, due_vocab, audio_stats, kb_stats, gamif, facts_list
+            return due, fav_mistakes, mastery, due_vocab, audio_stats, kb_stats, gamif, facts_list
 
-        due, mastery, due_vocab, audio_stats, kb_stats, gamif, facts_list = await _run_sync(_load_info)
+        due, fav_mistakes, mastery, due_vocab, audio_stats, kb_stats, gamif, facts_list = await _run_sync(_load_info)
         topics = [
             {
                 "key": m.key,
@@ -795,12 +817,14 @@ def create_k12_web_app(
             {
                 "lan_url": lan_url,
                 "llm_mode": llm_label,
+                "exam_llm_mode": exam_llm_label,
                 "tts_mode": tts_label,
                 "tts_live": is_live_tts_provider(active_tts.provider),
                 "audio_stats": audio_stats.model_dump(mode="json"),
                 "kb_stats": kb_stats,
                 "student_id": student_id,
                 "due_mistake_count": len(due),
+                "favorite_mistake_count": len(fav_mistakes),
                 "due_vocab_count": len(due_vocab),
                 "mastered_topic_count": sum(1 for m in mastery if m.mastery_score >= 0.85),
                 "tracked_topic_count": len(mastery),
@@ -1021,17 +1045,25 @@ def create_k12_web_app(
     async def api_exam_generate(request: Request) -> JSONResponse:
         body = await request.json()
         subject = str(body.get("subject") or "数学")
-        student_id = str(body.get("student_id") or "demo_xiaoming").strip()
+        student_id = _resolve_student_id(request, body.get("student_id"))
         preset = body.get("preset")
+        difficulty = str(body.get("difficulty") or "standard").strip().lower()
+        custom_title = str(body.get("title") or "").strip() or None
         if preset == "grade3_demo":
             paper, sample_answers = _build_grade3_demo_preset(student_id)
+            await _run_sync(active_store.save_exam_paper, paper)
             return JSONResponse(
                 {
                     "paper": paper.model_dump(mode="json"),
                     "student_paper_md": render_student_paper_md(paper),
+                    "teacher_key_md": render_teacher_key_md(paper),
+                    "common_pitfalls": {},
                     "verification_audit": [],
                     "rejected_out_of_syllabus": 0,
                     "sample_answers": sample_answers,
+                    "generation_source": "preset",
+                    "generation_provider": "offline",
+                    "generation_model": "grade3_demo",
                 }
             )
 
@@ -1044,16 +1076,20 @@ def create_k12_web_app(
             unit_hint = str(body.get("unit_hint") or "Unit 1")
             count = int(body.get("num_questions") or 5) if body.get("num_questions") else None
             synthesize_audio = bool(body.get("synthesize_audio", False))
-            with op_lock:
-                en_bundle = en_qgen.generate_paper(
-                    mode=en_mode_raw,
-                    student_id=student_id,
-                    grade=grade,
-                    semester=semester,
-                    unit_hint=unit_hint,
-                    count=count,
-                    synthesize_audio=synthesize_audio,
-                )
+            en_bundle = await _run_sync(
+                en_qgen.generate_paper,
+                mode=en_mode_raw,
+                student_id=student_id,
+                grade=grade,
+                semester=semester,
+                unit_hint=unit_hint,
+                difficulty=difficulty,
+                count=count,
+                synthesize_audio=synthesize_audio,
+            )
+            if custom_title:
+                en_bundle.paper.title = custom_title
+            await _run_sync(active_store.save_exam_paper, en_bundle.paper)
             sample_ans = {}
             if preset == "english_g3_demo":
                 for q in en_bundle.paper.questions:
@@ -1069,38 +1105,113 @@ def create_k12_web_app(
                     "paper": en_bundle.paper.model_dump(mode="json"),
                     "student_paper_md": en_bundle.student_markdown,
                     "teacher_key_md": en_bundle.teacher_markdown,
+                    "common_pitfalls": {},
                     "verification_audit": [a.model_dump(mode="json") for a in en_bundle.audits],
                     "rejected_out_of_syllabus": en_bundle.rejected_count,
                     "audio_urls": {
                         qid: f"/api/audio/{asset.cache_key}" for qid, asset in en_bundle.audio_assets.items()
                     },
                     "sample_answers": sample_ans,
+                    "generation_source": en_bundle.generation_source,
+                    "generation_provider": en_bundle.generation_provider,
+                    "generation_model": en_bundle.generation_model,
+                    "fallback_reason": en_bundle.fallback_reason,
                 }
             )
 
         mode = str(body.get("mode") or QuestionGenMode.MICRO_QUIZ.value)
+        if mode not in {m.value for m in QuestionGenMode}:
+            mode = QuestionGenMode.MICRO_QUIZ.value
         grade = str(body.get("grade") or "三年级")
         semester = str(body.get("semester") or "上册")
         knowledge_keys = body.get("knowledge_keys") or None
-        num_questions = int(body.get("num_questions") or 4)
-        with op_lock:
-            bundle = qgen.generate(
-                mode=mode,
-                grade=grade,
-                semester=semester,
-                student_id=student_id,
-                knowledge_keys=knowledge_keys,
-                num_questions=num_questions,
-            )
+        raw_num = body.get("num_questions")
+        num_questions = int(raw_num) if raw_num else (20 if mode == QuestionGenMode.CALCULATION_SHEET.value else 4)
+        focus_favorites = bool(body.get("focus_favorites", False))
+        weak_keys: list[str] | None = None
+        if focus_favorites:
+            favs = await _run_sync(active_store.list_mistakes, student_id, favorites_only=True)
+            weak_keys = list(dict.fromkeys(m.knowledge_key for m in favs if m.knowledge_key and not m.knowledge_key.startswith("en_")))
+
+        bundle = await _run_sync(
+            qgen.generate,
+            mode=mode,
+            grade=grade,
+            semester=semester,
+            student_id=student_id,
+            knowledge_keys=knowledge_keys,
+            weak_knowledge_keys=weak_keys,
+            difficulty=difficulty,
+            num_questions=num_questions,
+            title=custom_title,
+        )
+        await _run_sync(active_store.save_exam_paper, bundle.paper)
         return JSONResponse(
             {
                 "paper": bundle.paper.model_dump(mode="json"),
                 "student_paper_md": bundle.student_paper_md,
                 "teacher_key_md": bundle.teacher_key_md,
+                "common_pitfalls": bundle.common_pitfalls,
                 "verification_audit": [a.model_dump(mode="json") for a in bundle.verification_audit],
                 "rejected_out_of_syllabus": bundle.rejected_out_of_syllabus,
                 "sample_answers": {},
+                "generation_source": bundle.generation_source,
+                "generation_provider": bundle.generation_provider,
+                "generation_model": bundle.generation_model,
+                "fallback_reason": bundle.fallback_reason,
             }
+        )
+
+    async def api_exam_export_html(request: Request) -> Response:
+        body = await request.json()
+        student_id = _resolve_student_id(request, body.get("student_id"))
+        paper_dict = body.get("paper")
+        paper_id = str(body.get("paper_id") or "").strip()
+        paper: ExamPaper | None = None
+        if isinstance(paper_dict, dict):
+            paper = ExamPaper.model_validate(paper_dict)
+        elif paper_id:
+            paper = await _run_sync(active_store.get_exam_paper, paper_id, student_id=student_id)
+        if paper is None:
+            return JSONResponse({"error": "缺少有效的 paper 或 paper_id"}, status_code=400)
+
+        raw_opts = body.get("options") if isinstance(body.get("options"), dict) else {}
+        merged_opts = {
+            **raw_opts,
+            **{
+                k: body[k]
+                for k in (
+                    "include_answer_key",
+                    "answer_key_only",
+                    "layout",
+                    "workspace_size",
+                    "show_binding_line",
+                    "show_student_info",
+                    "show_answer_lines",
+                    "show_diagrams",
+                    "show_knowledge_tags",
+                    "duration_minutes",
+                    "auto_print",
+                )
+                if k in body
+            },
+        }
+        opts = ExamPrintOptions.model_validate(merged_opts)
+        pitfalls = body.get("common_pitfalls") if isinstance(body.get("common_pitfalls"), dict) else {}
+        html_doc = await _run_sync(
+            export_exam_printable_html,
+            paper,
+            options=opts,
+            common_pitfalls={str(k): str(v) for k, v in pitfalls.items()},
+        )
+        headers: dict[str, str] = {}
+        if bool(body.get("download", False)):
+            safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", paper.paper_id or "exam")[:48]
+            headers["Content-Disposition"] = f'attachment; filename="k12_{safe_id}.html"'
+        return Response(
+            content=html_doc.encode("utf-8"),
+            media_type="text/html; charset=utf-8",
+            headers=headers,
         )
 
     async def api_exam_grade(request: Request) -> JSONResponse:
@@ -1136,15 +1247,20 @@ def create_k12_web_app(
 
     async def api_mistakes_list(request: Request) -> JSONResponse:
         student_id = _resolve_student_id(request, request.query_params.get("student_id"))
+        favorites_only = (request.query_params.get("favorites_only") or "false").strip().lower() in ("1", "true", "yes")
+
         def _load_mk() -> tuple[Any, ...]:
+            all_list = active_store.list_mistakes(student_id)
             return (
-                active_store.list_mistakes(student_id),
+                all_list,
                 active_store.get_due_mistakes(student_id),
                 active_store.get_student_mastery(student_id),
                 active_store.list_grading_reports(student_id, limit=5),
             )
 
         all_mistakes, due_mistakes, mastery, reports = await _run_sync(_load_mk)
+        fav_count = sum(1 for m in all_mistakes if m.is_favorite)
+        filtered_mistakes = [m for m in all_mistakes if m.is_favorite] if favorites_only else all_mistakes
 
         weak_keys = [m.knowledge_key for m in mastery if m.mastery_score < 0.85]
         weak_order = km.topological_weakness_order(weak_keys, include_missing_prereqs=True)
@@ -1152,7 +1268,10 @@ def create_k12_web_app(
             {
                 "student_id": student_id,
                 "due_count": len(due_mistakes),
-                "mistakes": [m.model_dump(mode="json") for m in all_mistakes],
+                "favorite_count": fav_count,
+                "total_count": len(all_mistakes),
+                "favorites_only": favorites_only,
+                "mistakes": [m.model_dump(mode="json") for m in filtered_mistakes],
                 "mastery": [m.model_dump(mode="json") for m in mastery],
                 "weak_order": weak_order,
                 "recent_exams": [
@@ -1165,6 +1284,183 @@ def create_k12_web_app(
                     }
                     for r in reports
                 ],
+            }
+        )
+
+    async def api_mistake_favorite(request: Request) -> JSONResponse:
+        body = await request.json()
+        student_id = _resolve_student_id(request, body.get("student_id"))
+        is_favorite = bool(body.get("is_favorite", True))
+        mistake_id = str(body.get("mistake_id") or "").strip()
+        paper_id = str(body.get("paper_id") or "").strip()
+        question_id = str(body.get("question_id") or "").strip()
+
+        if mistake_id:
+            updated = await _run_sync(active_store.set_mistake_favorite, student_id, mistake_id, is_favorite)
+            if updated is None:
+                return JSONResponse({"error": f"未找到错题: {mistake_id}"}, status_code=404)
+            return JSONResponse({"mistake": updated.model_dump(mode="json"), "is_favorite": updated.is_favorite})
+
+        if paper_id and question_id:
+            snap = body.get("question_snapshot") if isinstance(body.get("question_snapshot"), dict) else {}
+            k_key = str(body.get("knowledge_key") or "").strip()
+            if not k_key and isinstance(snap.get("knowledge_keys"), list) and snap["knowledge_keys"]:
+                k_key = str(snap["knowledge_keys"][0])
+            updated = await _run_sync(
+                active_store.set_question_favorite,
+                student_id=student_id,
+                paper_id=paper_id,
+                question_id=question_id,
+                is_favorite=is_favorite,
+                knowledge_key=k_key or "综合",
+                mistake_type=str(body.get("mistake_type") or "concept_gap"),
+                student_answer=str(body.get("student_answer") or ""),
+                question_snapshot=snap,
+            )
+            return JSONResponse(
+                {
+                    "mistake": updated.model_dump(mode="json") if updated is not None else None,
+                    "is_favorite": bool(updated.is_favorite) if updated is not None else False,
+                }
+            )
+
+        return JSONResponse({"error": "请提供 mistake_id 或 paper_id + question_id"}, status_code=400)
+
+    async def api_mistakes_build_paper(request: Request) -> JSONResponse:
+        """根据用户收藏的错题一键生成可打印重做卷（original，0 费用）或同考点变式巩固卷（variant，Google Gemini 优先 -> 兜底）。"""
+        body = await request.json()
+        student_id = _resolve_student_id(request, body.get("student_id"))
+        build_mode = str(body.get("mode") or "original").strip().lower()
+        favorites_only = bool(body.get("favorites_only", True))
+        raw_ids = body.get("mistake_ids")
+        id_filter = {str(x).strip() for x in raw_ids if str(x).strip()} if isinstance(raw_ids, list) and raw_ids else None
+        subject_filter = str(body.get("subject") or "").strip()
+        grade = str(body.get("grade") or "三年级").strip()
+        semester = str(body.get("semester") or "上册").strip()
+        custom_title = str(body.get("title") or "").strip()
+
+        all_mk = await _run_sync(active_store.list_mistakes, student_id, favorites_only=favorites_only)
+        if id_filter:
+            selected = [m for m in all_mk if m.mistake_id in id_filter]
+        else:
+            selected = list(all_mk)
+
+        if subject_filter:
+            want_en = _is_en_subj(subject_filter)
+            filtered_by_subj = []
+            for m in selected:
+                snap = m.question_snapshot or {}
+                snap_subj = str(snap.get("subject") or "")
+                is_m_en = _is_en_subj(snap_subj) or m.knowledge_key.startswith("en_") or str(snap.get("question_type") or "") in (
+                    "listening_choice",
+                    "dictation",
+                    "sentence_order",
+                )
+                if is_m_en == want_en:
+                    filtered_by_subj.append(m)
+            if filtered_by_subj:
+                selected = filtered_by_subj
+
+        if not selected:
+            msg = (
+                "还没有收藏错题哦！请先在错题本或批改报告里点击 ⭐ 收藏想要重做或打印的错题。"
+                if favorites_only
+                else "当前错题本为空，先去做一份试卷并批改吧！"
+            )
+            return JSONResponse({"error": msg, "code": "NO_FAVORITE_MISTAKES"}, status_code=400)
+
+        if build_mode == "variant":
+            # 按收藏错题考点生成同考点变式巩固卷（Google Gemini 优先 -> 兜底）
+            first_mk = selected[0]
+            first_snap = first_mk.question_snapshot or {}
+            is_en = _is_en_subj(subject_filter or str(first_snap.get("subject") or "")) or first_mk.knowledge_key.startswith("en_")
+            num_q = max(2, min(12, int(body.get("num_questions") or len(selected))))
+            if is_en:
+                en_bundle = await _run_sync(
+                    en_qgen.generate_paper,
+                    mode=EnglishQuestionGenMode.MISTAKE_VARIANT,
+                    student_id=student_id,
+                    grade=grade,
+                    semester=semester,
+                    target_mistake=first_mk,
+                    count=num_q,
+                )
+                if custom_title:
+                    en_bundle.paper.title = custom_title
+                else:
+                    en_bundle.paper.title = f"收藏错题同考点变式巩固卷（{en_bundle.paper.grade}英语）"
+                await _run_sync(active_store.save_exam_paper, en_bundle.paper)
+                return JSONResponse(
+                    {
+                        "subject": "英语",
+                        "paper": en_bundle.paper.model_dump(mode="json"),
+                        "student_paper_md": en_bundle.student_markdown,
+                        "teacher_key_md": en_bundle.teacher_markdown,
+                        "common_pitfalls": {},
+                        "verification_audit": [a.model_dump(mode="json") for a in en_bundle.audits],
+                        "rejected_out_of_syllabus": en_bundle.rejected_count,
+                        "sample_answers": {},
+                        "generation_source": en_bundle.generation_source,
+                        "generation_provider": en_bundle.generation_provider,
+                        "generation_model": en_bundle.generation_model,
+                        "fallback_reason": en_bundle.fallback_reason,
+                        "source_mistake_count": len(selected),
+                    }
+                )
+            k_keys = list(dict.fromkeys(m.knowledge_key for m in selected if m.knowledge_key and not m.knowledge_key.startswith("en_")))
+            bundle = await _run_sync(
+                qgen.generate,
+                mode=QuestionGenMode.MISTAKE_VARIANT,
+                grade=grade,
+                semester=semester,
+                student_id=student_id,
+                knowledge_keys=k_keys or None,
+                mistake=first_mk,
+                num_questions=num_q,
+                title=custom_title or f"小学{grade}{semester}·收藏错题同考点变式巩固卷",
+            )
+            await _run_sync(active_store.save_exam_paper, bundle.paper)
+            return JSONResponse(
+                {
+                    "paper": bundle.paper.model_dump(mode="json"),
+                    "student_paper_md": bundle.student_paper_md,
+                    "teacher_key_md": bundle.teacher_key_md,
+                    "common_pitfalls": bundle.common_pitfalls,
+                    "verification_audit": [a.model_dump(mode="json") for a in bundle.verification_audit],
+                    "rejected_out_of_syllabus": bundle.rejected_out_of_syllabus,
+                    "sample_answers": {},
+                    "generation_source": bundle.generation_source,
+                    "generation_provider": bundle.generation_provider,
+                    "generation_model": bundle.generation_model,
+                    "fallback_reason": bundle.fallback_reason,
+                    "source_mistake_count": len(selected),
+                }
+            )
+
+        # 默认 original：0 API 费用直接将用户收藏的错题组装为可打印/重做卷
+        bundle = await _run_sync(
+            build_paper_from_mistakes,
+            selected,
+            student_id=student_id,
+            title=custom_title,
+            subject=subject_filter or None,
+            grade=f"小学{grade}{semester}" if grade else None,
+        )
+        await _run_sync(active_store.save_exam_paper, bundle.paper)
+        return JSONResponse(
+            {
+                "subject": bundle.paper.subject,
+                "paper": bundle.paper.model_dump(mode="json"),
+                "student_paper_md": bundle.student_paper_md,
+                "teacher_key_md": bundle.teacher_key_md,
+                "common_pitfalls": bundle.common_pitfalls,
+                "verification_audit": [],
+                "rejected_out_of_syllabus": 0,
+                "sample_answers": {},
+                "generation_source": bundle.generation_source,
+                "generation_provider": bundle.generation_provider,
+                "generation_model": bundle.generation_model,
+                "source_mistake_count": len(selected),
             }
         )
 
@@ -1480,33 +1776,49 @@ def create_k12_web_app(
             }
         )
 
+    async def _resolve_reference_paper(body: dict[str, Any], student_id: str) -> ExamPaper | None:
+        raw_ref = body.get("reference_paper")
+        if isinstance(raw_ref, dict):
+            try:
+                return ExamPaper.model_validate(raw_ref)
+            except Exception:
+                return None
+        ref_id = str(body.get("reference_paper_id") or "").strip()
+        if ref_id:
+            return await _run_sync(active_store.get_exam_paper, ref_id, student_id=student_id)
+        return None
+
     async def api_exam_photo_recognize(request: Request) -> JSONResponse:
         body = await request.json()
         student_id = _resolve_student_id(request, body.get("student_id"))
+        ref_paper = await _resolve_reference_paper(body, student_id)
         rec = await _run_sync(
             photo_grader.recognize_photo,
             student_id=student_id,
-            subject=str(body.get("subject") or "数学"),
-            grade=str(body.get("grade") or "小学三年级上册"),
+            subject=str(body.get("subject") or (ref_paper.subject if ref_paper else "数学")),
+            grade=str(body.get("grade") or (ref_paper.grade if ref_paper else "小学三年级上册")),
             image_data=str(body.get("image_data") or ""),
             mime_type=str(body.get("mime_type") or "image/jpeg"),
             ocr_hint_text=str(body.get("ocr_hint_text") or ""),
             paper_title=str(body.get("paper_title") or ""),
+            reference_paper=ref_paper,
         )
         return JSONResponse(rec.model_dump(mode="json"))
 
     async def api_exam_photo_grade(request: Request) -> JSONResponse:
         body = await request.json()
         student_id = _resolve_student_id(request, body.get("student_id"))
+        ref_paper = await _resolve_reference_paper(body, student_id)
         outcome = await _run_sync(
             photo_grader.recognize_and_grade,
             student_id=student_id,
-            subject=str(body.get("subject") or "数学"),
-            grade=str(body.get("grade") or "小学三年级上册"),
+            subject=str(body.get("subject") or (ref_paper.subject if ref_paper else "数学")),
+            grade=str(body.get("grade") or (ref_paper.grade if ref_paper else "小学三年级上册")),
             image_data=str(body.get("image_data") or ""),
             mime_type=str(body.get("mime_type") or "image/jpeg"),
             ocr_hint_text=str(body.get("ocr_hint_text") or ""),
             paper_title=str(body.get("paper_title") or ""),
+            reference_paper=ref_paper,
             auto_save=bool(body.get("auto_save", True)),
         )
         return JSONResponse(
@@ -1718,12 +2030,19 @@ def create_k12_web_app(
             else f"ip:{request.client.host if request.client else 'local'}"
         )
         llm_stats = resolved_llm.get_stats() if isinstance(resolved_llm, FallbackK12LLM) else {"mode": llm_label}
+        exam_llm_stats = (
+            resolved_exam_llm.get_stats()
+            if isinstance(resolved_exam_llm, FallbackK12LLM)
+            else {"mode": exam_llm_label}
+        )
         quota_today = await _run_sync(active_store.get_daily_quota_summary, subject_key)
         return JSONResponse(
             {
                 "llm_mode": llm_label,
+                "exam_llm_mode": exam_llm_label,
                 "deploy_region": sec_cfg.deploy_region,
                 "llm_stats": llm_stats,
+                "exam_llm_stats": exam_llm_stats,
                 "quota_today": quota_today,
                 "quota_limits": {
                     "llm": sec_cfg.quota_llm_daily,
@@ -2094,8 +2413,11 @@ def create_k12_web_app(
         Route("/api/lesson/check_quiz", api_lesson_check_quiz, methods=["POST"]),
         Route("/api/lesson/hint", api_lesson_hint, methods=["POST"]),
         Route("/api/exam/generate", api_exam_generate, methods=["POST"]),
+        Route("/api/exam/export_html", api_exam_export_html, methods=["POST"]),
         Route("/api/exam/grade", api_exam_grade, methods=["POST"]),
         Route("/api/mistakes", api_mistakes_list, methods=["GET"]),
+        Route("/api/mistakes/favorite", api_mistake_favorite, methods=["POST"]),
+        Route("/api/mistakes/build_paper", api_mistakes_build_paper, methods=["POST"]),
         Route("/api/mistakes/retry/start", api_mistake_retry_start, methods=["POST"]),
         Route("/api/mistakes/retry/submit", api_mistake_retry_submit, methods=["POST"]),
         Route("/api/mistakes/variant/verify", api_mistake_variant_verify, methods=["POST"]),

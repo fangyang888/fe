@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  Link2,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -17,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { gradeExam, recognizePhotoExam } from "@/shared/api/exam";
 import type {
   ExamGradingReport,
+  ExamPaper,
   PhotoRecognizeResponse,
   SubjectId,
 } from "@/shared/api/types";
@@ -26,7 +28,8 @@ interface PhotoGradePanelProps {
   subject: SubjectId;
   grade: string;
   semester: string;
-  onGraded: (report: ExamGradingReport) => void;
+  currentPaper?: ExamPaper | null;
+  onGraded: (report: ExamGradingReport, paper?: ExamPaper) => void;
 }
 
 export function PhotoGradePanel({
@@ -34,12 +37,14 @@ export function PhotoGradePanel({
   subject,
   grade,
   semester,
+  currentPaper,
   onGraded,
 }: PhotoGradePanelProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [imageData, setImageData] = useState("");
   const [imageName, setImageName] = useState("");
   const [ocrHint, setOcrHint] = useState("");
+  const [bindCurrentPaper, setBindCurrentPaper] = useState(Boolean(currentPaper));
   const [recognizing, setRecognizing] = useState(false);
   const [grading, setGrading] = useState(false);
   const [rec, setRec] = useState<PhotoRecognizeResponse | null>(null);
@@ -59,17 +64,22 @@ export function PhotoGradePanel({
   const handleRecognize = async () => {
     setRecognizing(true);
     try {
+      const useRef = Boolean(bindCurrentPaper && currentPaper);
       const res = await recognizePhotoExam({
         student_id: studentId,
         subject,
         grade: `小学${grade}${semester}`,
         image_data: imageData || undefined,
         ocr_hint_text: ocrHint.trim() || undefined,
+        reference_paper: useRef ? currentPaper! : undefined,
       });
       setRec(res);
       setEditedAnswers({ ...res.student_answers });
+      const provText = res.recognition_provider
+        ? `${res.recognition_provider === "gemini" ? "Google Gemini" : `兜底 ${res.recognition_provider}`}${res.recognition_model ? ` (${res.recognition_model})` : ""}`
+        : res.recognition_source;
       toast.success(
-        `已识别 ${res.paper.questions.length} 道题（来源：${res.recognition_source}），请核对手写答案后提交批改`
+        `已识别 ${res.paper.questions.length} 道题（引擎：${provText}），请核对手写答案后提交批改`
       );
     } catch (err) {
       toast.error(`拍照识题失败：${(err as Error).message}`);
@@ -88,7 +98,7 @@ export function PhotoGradePanel({
         student_answers: editedAnswers,
         auto_save: true,
       });
-      onGraded(res.report);
+      onGraded(res.report, rec.paper);
       toast.success(
         `📸 拍照作业批改完成！实得 ${res.report.total_score}/${res.report.max_score} 分，自动入错题本并更新 L2 画像`
       );
@@ -109,6 +119,26 @@ export function PhotoGradePanel({
       </CardHeader>
 
       <CardContent className="pt-4 space-y-4">
+        {currentPaper && (
+          <label className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3.5 py-2 text-xs text-blue-900 cursor-pointer">
+            <span className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={bindCurrentPaper}
+                onChange={(e) => setBindCurrentPaper(e.target.checked)}
+              />
+              <Link2 className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+              <span>
+                <strong>关联当前打印/生成考卷：</strong>
+                《{currentPaper.title}》（编号 <code>{currentPaper.paper_id}</code>，拍照自动对齐题号与标答）
+              </span>
+            </span>
+            <Badge variant="default" className="text-[10px]">
+              Google Gemini 视觉优先 → 兜底
+            </Badge>
+          </label>
+        )}
+
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="space-y-2.5">
             <input
@@ -204,6 +234,14 @@ export function PhotoGradePanel({
                 <ShieldCheck className="h-3 w-3 mr-1" />
                 已拆出 {rec.paper.questions.length} 题
               </Badge>
+              {rec.recognition_provider && (
+                <Badge variant={rec.recognition_provider === "gemini" ? "default" : "secondary"}>
+                  <Sparkles className="h-3 w-3 mr-1" />
+                  {rec.recognition_provider === "gemini"
+                    ? `Google Gemini (${rec.recognition_model || "vision"})`
+                    : `兜底 ${rec.recognition_provider} (${rec.recognition_model || ""})`}
+                </Badge>
+              )}
               {rec.needs_human_review && (
                 <Badge variant="amber">
                   <AlertTriangle className="h-3 w-3 mr-1" />

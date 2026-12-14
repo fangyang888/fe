@@ -1,32 +1,113 @@
-import { ArrowRight, BookOpen } from "lucide-react";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, BookOpen, Sparkles, Star } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ExamGradingReport } from "@/shared/api/types";
+import { toggleMistakeFavorite } from "@/shared/api/mistakes";
+import type { ExamGradingReport, ExamPaper, QuestionGradingResult } from "@/shared/api/types";
 import { MarkdownView } from "@/shared/components/MarkdownView";
 import { useOverlayStore } from "@/shared/stores/useOverlayStore";
 
 interface GradingReportViewProps {
   report: ExamGradingReport;
+  paper?: ExamPaper | null;
 }
 
-export function GradingReportView({ report }: GradingReportViewProps) {
+function formatProviderBadge(provider?: string, model?: string): string {
+  if (!provider || provider === "deterministic") {
+    return "⚡ Python 确定性验算";
+  }
+  if (provider === "gemini") {
+    return `Google Gemini${model ? ` (${model})` : ""}`;
+  }
+  return `兜底 ${provider}${model ? ` (${model})` : ""}`;
+}
+
+export function GradingReportView({ report, paper }: GradingReportViewProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const openDocDrawer = useOverlayStore((s) => s.openDocDrawer);
   const pct = (report.accuracy_rate * 100).toFixed(1);
+
+  const [favoritedMap, setFavoritedMap] = useState<Record<string, boolean>>({});
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  const handleToggleFavorite = async (qr: QuestionGradingResult) => {
+    const nextFav = !favoritedMap[qr.question_id];
+    setTogglingId(qr.question_id);
+    try {
+      const srcQ = paper?.questions.find((q) => q.question_id === qr.question_id);
+      const snapshot: Record<string, unknown> = {
+        seq_no: qr.seq_no,
+        question_type: qr.question_type,
+        prompt: qr.prompt,
+        max_score: qr.max_score,
+        awarded_score: qr.awarded_score,
+        exact_answer: srcQ?.exact_answer ?? null,
+        require_simplified: srcQ?.require_simplified ?? true,
+        require_unit: srcQ?.require_unit ?? null,
+        rubric_steps: srcQ?.rubric_steps ?? [],
+        reference_solution: srcQ?.reference_solution || qr.rewrite_demo || "",
+        audio_script: srcQ?.audio_script ?? null,
+        audio_voice: srcQ?.audio_voice ?? "teacher_bilingual",
+        audio_rate: srcQ?.audio_rate ?? 1.0,
+        audio_repeat: srcQ?.audio_repeat ?? 2,
+        accepted_answers: srcQ?.accepted_answers ?? [],
+        visual_diagram: srcQ?.visual_diagram ?? {},
+        knowledge_keys: qr.knowledge_keys,
+        mistake_types: qr.mistake_types,
+        kid_friendly_feedback: qr.kid_friendly_feedback,
+        rewrite_demo: qr.rewrite_demo || "",
+        evidence_doc_ids: qr.evidence_doc_ids,
+        evidence_paths: qr.evidence_paths,
+        subject: report.subject,
+        grade: report.grade,
+      };
+      await toggleMistakeFavorite({
+        student_id: report.student_id,
+        paper_id: report.paper_id,
+        question_id: qr.question_id,
+        is_favorite: nextFav,
+        knowledge_key: qr.knowledge_keys[0] || "综合",
+        mistake_type: qr.mistake_types[0] || "concept_gap",
+        student_answer: qr.student_answer,
+        question_snapshot: snapshot,
+      });
+      setFavoritedMap((prev) => ({ ...prev, [qr.question_id]: nextFav }));
+      queryClient.invalidateQueries({ queryKey: ["mistakes"] });
+      queryClient.invalidateQueries({ queryKey: ["system-info"] });
+      toast.success(
+        nextFav
+          ? `已收藏第 ${qr.seq_no} 题到错题打印夹，可在「错题本」一键打印收藏卷！`
+          : `已取消收藏第 ${qr.seq_no} 题`
+      );
+    } catch (err) {
+      toast.error(`操作收藏失败：${(err as Error).message}`);
+    } finally {
+      setTogglingId(null);
+    }
+  };
 
   return (
     <Card className="border-blue-200/90">
       <CardHeader className="border-b border-slate-100">
-        <CardTitle className="text-base">📊 整卷批改与学情诊断报告</CardTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          <CardTitle className="text-base">📊 整卷批改与学情诊断报告</CardTitle>
+          <Badge variant={report.grading_provider === "gemini" ? "teal" : "secondary"}>
+            <Sparkles className="h-3 w-3 mr-1" />
+            {formatProviderBadge(report.grading_provider, report.grading_model)}
+          </Badge>
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"
             onClick={() => navigate("/mistakes")}
           >
-            🎯 去错题本消错 <ArrowRight className="h-3.5 w-3.5" />
+            🎯 去错题本 / 打印收藏卷 <ArrowRight className="h-3.5 w-3.5" />
           </Button>
           <Button variant="outline" size="sm" onClick={() => navigate("/plan")}>
             📅 生成 7 天补弱方案 <ArrowRight className="h-3.5 w-3.5" />
@@ -56,7 +137,7 @@ export function GradingReportView({ report }: GradingReportViewProps) {
               {report.auto_recorded_mistakes} 题
             </div>
             <div className="mt-1 text-xs font-semibold text-slate-500">
-              自动沉淀进错题本
+              自动沉淀进错题本（可点击 ⭐ 收藏打印）
             </div>
           </div>
         </div>
@@ -79,89 +160,115 @@ export function GradingReportView({ report }: GradingReportViewProps) {
 
         {/* Per-question results */}
         <div className="space-y-3">
-          {report.question_results.map((qr) => (
-            <div
-              key={qr.question_id}
-              className="rounded-xl border border-slate-200/90 bg-white p-4 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-extrabold text-slate-900">
-                    第 {qr.seq_no} 题
-                  </span>
-                  {qr.is_full_score ? (
-                    <Badge variant="green">✅ 满分</Badge>
-                  ) : qr.awarded_score > 0 ? (
-                    <Badge variant="amber">⚠️ 部分得分</Badge>
-                  ) : (
-                    <Badge variant="rose">❌ 需攻克</Badge>
-                  )}
-                  {qr.mistake_types.map((mt) => (
-                    <Badge key={mt} variant="rose">
-                      {mt}
-                    </Badge>
-                  ))}
-                </div>
-                <span className="text-sm font-extrabold text-slate-800">
-                  {qr.awarded_score} / {qr.max_score} 分
-                </span>
-              </div>
-
-              <div className="text-[13.5px] text-slate-800">{qr.prompt}</div>
-              <div className="text-xs text-slate-600">
-                <strong>学生作答：</strong>
-                <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-900">
-                  {qr.student_answer || "（未作答）"}
-                </code>
-              </div>
-
-              {qr.step_evaluations.length > 0 && (
-                <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 text-xs space-y-1">
-                  <div className="font-bold text-slate-700">分步采分明细：</div>
-                  <ul className="list-disc pl-5 space-y-1 text-slate-600">
-                    {qr.step_evaluations.map((st) => (
-                      <li key={st.step_id}>
-                        <code className="font-mono text-blue-700">{st.step_id}</code>{" "}
-                        ({st.status}):{" "}
-                        <strong>
-                          {st.awarded_score}/{st.max_score}
-                        </strong>{" "}
-                        — {st.comment}
-                      </li>
+          {report.question_results.map((qr) => {
+            const isFav = Boolean(favoritedMap[qr.question_id]);
+            return (
+              <div
+                key={qr.question_id}
+                className="rounded-xl border border-slate-200/90 bg-white p-4 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-extrabold text-slate-900">
+                      第 {qr.seq_no} 题
+                    </span>
+                    {qr.is_full_score ? (
+                      <Badge variant="green">✅ 满分</Badge>
+                    ) : qr.awarded_score > 0 ? (
+                      <Badge variant="amber">⚠️ 部分得分</Badge>
+                    ) : (
+                      <Badge variant="rose">❌ 需攻克</Badge>
+                    )}
+                    {qr.grading_provider && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        {qr.grading_provider === "gemini"
+                          ? `Gemini (${qr.grading_model || "flash"})`
+                          : `兜底 ${qr.grading_provider}`}
+                      </Badge>
+                    )}
+                    {qr.mistake_types.map((mt) => (
+                      <Badge key={mt} variant="rose">
+                        {mt}
+                      </Badge>
                     ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="text-[13px] text-slate-800">
-                <strong>老师点评：</strong>
-                {qr.kid_friendly_feedback}
-              </div>
-
-              {!qr.is_full_score && qr.rewrite_demo && (
-                <div className="rounded-lg bg-green-50/80 border border-green-200/70 px-3 py-2 text-xs text-green-800 whitespace-pre-wrap">
-                  <strong>规范示范：</strong>
-                  {qr.rewrite_demo}
-                </div>
-              )}
-
-              {qr.evidence_doc_ids.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {qr.evidence_doc_ids.map((docId, idx) => (
-                    <button
-                      key={docId}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
                       type="button"
-                      onClick={() => openDocDrawer(docId)}
-                      className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                      size="sm"
+                      variant={isFav ? "amber" : "outline"}
+                      disabled={togglingId === qr.question_id}
+                      onClick={() => handleToggleFavorite(qr)}
+                      className="h-7 px-2.5 text-xs"
+                      title="收藏到错题打印夹，可在错题本按收藏一键生成打印卷"
                     >
-                      <BookOpen className="h-3 w-3" />
-                      {qr.evidence_paths[idx] || docId}
-                    </button>
-                  ))}
+                      <Star
+                        className={`h-3.5 w-3.5 ${isFav ? "fill-current" : ""}`}
+                      />
+                      {isFav ? "已收藏" : "收藏错题"}
+                    </Button>
+                    <span className="text-sm font-extrabold text-slate-800">
+                      {qr.awarded_score} / {qr.max_score} 分
+                    </span>
+                  </div>
                 </div>
-              )}
-            </div>
-          ))}
+
+                <div className="text-[13.5px] text-slate-800">{qr.prompt}</div>
+                <div className="text-xs text-slate-600">
+                  <strong>学生作答：</strong>
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-900">
+                    {qr.student_answer || "（未作答）"}
+                  </code>
+                </div>
+
+                {qr.step_evaluations.length > 0 && (
+                  <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 text-xs space-y-1">
+                    <div className="font-bold text-slate-700">分步采分明细：</div>
+                    <ul className="list-disc pl-5 space-y-1 text-slate-600">
+                      {qr.step_evaluations.map((st) => (
+                        <li key={st.step_id}>
+                          <code className="font-mono text-blue-700">{st.step_id}</code>{" "}
+                          ({st.status}):{" "}
+                          <strong>
+                            {st.awarded_score}/{st.max_score}
+                          </strong>{" "}
+                          — {st.comment}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="text-[13px] text-slate-800">
+                  <strong>老师点评：</strong>
+                  {qr.kid_friendly_feedback}
+                </div>
+
+                {!qr.is_full_score && qr.rewrite_demo && (
+                  <div className="rounded-lg bg-green-50/80 border border-green-200/70 px-3 py-2 text-xs text-green-800 whitespace-pre-wrap">
+                    <strong>规范示范：</strong>
+                    {qr.rewrite_demo}
+                  </div>
+                )}
+
+                {qr.evidence_doc_ids.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {qr.evidence_doc_ids.map((docId, idx) => (
+                      <button
+                        key={docId}
+                        type="button"
+                        onClick={() => openDocDrawer(docId)}
+                        className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        {qr.evidence_paths[idx] || docId}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </CardContent>
     </Card>

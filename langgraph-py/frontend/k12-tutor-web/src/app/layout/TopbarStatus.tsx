@@ -136,11 +136,20 @@ export function TopbarStatus({ onOpenMobileMenu }: { onOpenMobileMenu: () => voi
             </div>
 
             <div className="space-y-1.5">
-              <div className="font-semibold text-slate-500">大模型引擎</div>
+              <div className="font-semibold text-slate-500">常规大模型引擎</div>
               <div className="rounded-lg bg-slate-50 p-2 text-slate-700 break-words">
                 {info?.llm_mode || "未连接"}
               </div>
             </div>
+
+            {info?.exam_llm_mode && (
+              <div className="space-y-1.5">
+                <div className="font-semibold text-slate-500">改题 / 出考卷引擎（谷歌优先 → 兜底）</div>
+                <div className="rounded-lg bg-blue-50/70 border border-blue-100 p-2 text-blue-900 break-words">
+                  {info.exam_llm_mode}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="font-semibold text-slate-500 flex items-center gap-1">

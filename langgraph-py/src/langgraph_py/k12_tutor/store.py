@@ -129,6 +129,8 @@ class K12StudyStore:
                     pitfall_note TEXT NOT NULL DEFAULT '',
                     student_answer TEXT NOT NULL DEFAULT '',
                     question_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    is_favorite INTEGER NOT NULL DEFAULT 0,
+                    favorite_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     UNIQUE (student_id, paper_id, question_id)
@@ -309,6 +311,21 @@ class K12StudyStore:
             ):
                 if col_name not in existing_cols:
                     cur.execute(f"ALTER TABLE vocab_mastery ADD COLUMN {col_name} {col_def}")
+
+            # 兼容既有数据库的安全增量迁移（mistake_book 用户收藏列）
+            mk_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(mistake_book)").fetchall()
+            }
+            for col_name, col_def in (
+                ("is_favorite", "INTEGER NOT NULL DEFAULT 0"),
+                ("favorite_at", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in mk_cols:
+                    cur.execute(f"ALTER TABLE mistake_book ADD COLUMN {col_name} {col_def}")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mistake_student_fav ON mistake_book (student_id, is_favorite, favorite_at DESC)"
+            )
             self._conn.commit()
 
     def close(self) -> None:
@@ -458,14 +475,24 @@ class K12StudyStore:
                         "max_score": qr.max_score,
                         "awarded_score": qr.awarded_score,
                         "exact_answer": src_q.exact_answer if src_q else None,
+                        "require_simplified": src_q.require_simplified if src_q else True,
                         "require_unit": src_q.require_unit if src_q else None,
+                        "rubric_steps": [s.model_dump(mode="json") for s in src_q.rubric_steps] if src_q else [],
                         "reference_solution": src_q.reference_solution if src_q else "",
+                        "audio_script": src_q.audio_script if src_q else None,
+                        "audio_voice": src_q.audio_voice if src_q else "teacher_bilingual",
+                        "audio_rate": src_q.audio_rate if src_q else 1.0,
+                        "audio_repeat": src_q.audio_repeat if src_q else 2,
+                        "accepted_answers": list(src_q.accepted_answers) if src_q else [],
+                        "visual_diagram": dict(src_q.visual_diagram) if src_q else {},
                         "knowledge_keys": k_keys,
                         "mistake_types": [m.value for m in qr.mistake_types],
                         "kid_friendly_feedback": qr.kid_friendly_feedback,
                         "rewrite_demo": qr.rewrite_demo,
                         "evidence_doc_ids": qr.evidence_doc_ids,
                         "evidence_paths": qr.evidence_paths,
+                        "subject": paper.subject,
+                        "grade": paper.grade,
                     }
                     mistake_id = f"mk_{uuid.uuid4().hex[:12]}"
                     self._conn.execute(
@@ -545,11 +572,56 @@ class K12StudyStore:
             ).fetchall()
         return [ExamGradingReport.model_validate_json(r["report_json"]) for r in rows]
 
+    def save_exam_paper(self, paper: ExamPaper, *, now: datetime | None = None) -> None:
+        """单独持久化一份已生成试卷（便于打印后凭 paper_id 关联拍照批改）。"""
+        ts = _iso(_utc_now(now))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO exam_papers (paper_id, student_id, title, grade, subject, paper_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(paper_id) DO UPDATE SET
+                    title = excluded.title,
+                    grade = excluded.grade,
+                    subject = excluded.subject,
+                    paper_json = excluded.paper_json
+                """,
+                (
+                    paper.paper_id,
+                    paper.student_id,
+                    paper.title,
+                    paper.grade,
+                    paper.subject,
+                    paper.model_dump_json(),
+                    ts,
+                ),
+            )
+
+    def get_exam_paper(self, paper_id: str, *, student_id: str | None = None) -> ExamPaper | None:
+        """按 paper_id 读取已保存试卷。"""
+        with self._lock:
+            if student_id:
+                row = self._conn.execute(
+                    "SELECT paper_json FROM exam_papers WHERE paper_id = ? AND student_id = ? LIMIT 1",
+                    (paper_id, student_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT paper_json FROM exam_papers WHERE paper_id = ? LIMIT 1",
+                    (paper_id,),
+                ).fetchone()
+        if row is None:
+            return None
+        return ExamPaper.model_validate_json(row["paper_json"])
+
     # ------------------------------------------------------------------
     # 3. 错题本查询与遗忘曲线状态推进（mistake_book）
     # ------------------------------------------------------------------
     @staticmethod
     def _row_to_mistake(row: sqlite3.Row) -> MistakeRecord:
+        keys = row.keys()
+        is_fav = bool(row["is_favorite"]) if "is_favorite" in keys else False
+        fav_at = str(row["favorite_at"] or "") if "favorite_at" in keys else ""
         return MistakeRecord(
             mistake_id=row["mistake_id"],
             student_id=row["student_id"],
@@ -563,6 +635,8 @@ class K12StudyStore:
             pitfall_note=row["pitfall_note"],
             student_answer=row["student_answer"],
             question_snapshot=json.loads(row["question_snapshot_json"] or "{}"),
+            is_favorite=is_fav,
+            favorite_at=fav_at,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -617,19 +691,145 @@ class K12StudyStore:
         student_id: str,
         *,
         status: MistakeStatus | None = None,
+        favorites_only: bool = False,
     ) -> list[MistakeRecord]:
+        clauses = ["student_id = ?"]
+        params: list[Any] = [student_id]
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        if favorites_only:
+            clauses.append("is_favorite = 1")
+        where_sql = " AND ".join(clauses)
+        order_sql = "favorite_at DESC, updated_at DESC" if favorites_only else "is_favorite DESC, updated_at DESC"
         with self._lock:
-            if status is not None:
-                rows = self._conn.execute(
-                    "SELECT * FROM mistake_book WHERE student_id = ? AND status = ? ORDER BY updated_at DESC",
-                    (student_id, status.value),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM mistake_book WHERE student_id = ? ORDER BY updated_at DESC",
-                    (student_id,),
-                ).fetchall()
+            rows = self._conn.execute(
+                f"SELECT * FROM mistake_book WHERE {where_sql} ORDER BY {order_sql}",
+                tuple(params),
+            ).fetchall()
         return [self._row_to_mistake(r) for r in rows]
+
+    def set_mistake_favorite(
+        self,
+        student_id: str,
+        mistake_id: str,
+        is_favorite: bool,
+        *,
+        now: datetime | None = None,
+    ) -> MistakeRecord | None:
+        """按 mistake_id 设置/取消错题收藏状态。"""
+        ts = _iso(_utc_now(now))
+        fav_int = 1 if is_favorite else 0
+        fav_at = ts if is_favorite else ""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE mistake_book
+                SET is_favorite = ?, favorite_at = ?, updated_at = ?
+                WHERE student_id = ? AND mistake_id = ?
+                """,
+                (fav_int, fav_at, ts, student_id, mistake_id),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM mistake_book WHERE student_id = ? AND mistake_id = ? LIMIT 1",
+                (student_id, mistake_id),
+            ).fetchone()
+        return self._row_to_mistake(row) if row is not None else None
+
+    def set_question_favorite(
+        self,
+        *,
+        student_id: str,
+        paper_id: str,
+        question_id: str,
+        is_favorite: bool,
+        knowledge_key: str = "综合",
+        mistake_type: K12MistakeType | str = K12MistakeType.CONCEPT_GAP,
+        student_answer: str = "",
+        question_snapshot: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> MistakeRecord | None:
+        """按 (student_id, paper_id, question_id) 收藏/取消收藏题目。
+
+        若错题本中已存在该题则直接更新收藏标记；
+        若原本满分未自动入错题本且用户主动点击收藏（`is_favorite=True`），则作为精选收藏题写入错题夹。
+        """
+        ts = _iso(_utc_now(now))
+        fav_int = 1 if is_favorite else 0
+        fav_at = ts if is_favorite else ""
+        mt_val = mistake_type.value if isinstance(mistake_type, K12MistakeType) else str(mistake_type)
+        try:
+            K12MistakeType(mt_val)
+        except ValueError:
+            mt_val = K12MistakeType.CONCEPT_GAP.value
+
+        with self._lock, self._conn:
+            existing = self._conn.execute(
+                """
+                SELECT * FROM mistake_book
+                WHERE student_id = ? AND paper_id = ? AND question_id = ?
+                LIMIT 1
+                """,
+                (student_id, paper_id, question_id),
+            ).fetchone()
+            if existing is not None:
+                snap_json = (
+                    json.dumps(question_snapshot, ensure_ascii=False)
+                    if question_snapshot
+                    else existing["question_snapshot_json"]
+                )
+                self._conn.execute(
+                    """
+                    UPDATE mistake_book
+                    SET is_favorite = ?, favorite_at = ?, question_snapshot_json = ?, updated_at = ?
+                    WHERE mistake_id = ?
+                    """,
+                    (fav_int, fav_at, snap_json, ts, existing["mistake_id"]),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM mistake_book WHERE mistake_id = ?",
+                    (existing["mistake_id"],),
+                ).fetchone()
+                return self._row_to_mistake(row) if row is not None else None
+
+            if not is_favorite:
+                return None
+
+            mistake_id = f"mk_{uuid.uuid4().hex[:12]}"
+            self._conn.execute(
+                """
+                INSERT INTO mistake_book (
+                    mistake_id, student_id, paper_id, question_id, knowledge_key,
+                    mistake_type, status, review_stage, next_review_at, pitfall_note,
+                    student_answer, question_snapshot_json, is_favorite, favorite_at,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mistake_id,
+                    student_id,
+                    paper_id,
+                    question_id,
+                    knowledge_key or "综合",
+                    mt_val,
+                    MistakeStatus.NEW.value,
+                    0,
+                    ts,
+                    "",
+                    student_answer,
+                    json.dumps(question_snapshot or {}, ensure_ascii=False),
+                    1,
+                    ts,
+                    ts,
+                    ts,
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM mistake_book WHERE mistake_id = ?",
+                (mistake_id,),
+            ).fetchone()
+            return self._row_to_mistake(row) if row is not None else None
 
     def update_mistake_status(
         self,

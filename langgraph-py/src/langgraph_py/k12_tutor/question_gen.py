@@ -64,10 +64,11 @@ _OUT_OF_SYLLABUS_KEYWORD_GUARDS: tuple[tuple[str, str], ...] = (
 class QuestionGenMode(str, Enum):
     """出题场景模式。"""
 
-    MICRO_QUIZ = "micro_quiz"            # 2~3 题随堂过关
-    UNIT_EXAM = "unit_exam"              # 6~10 题单元整卷
-    MISTAKE_VARIANT = "mistake_variant"  # 错题同考点换场景变式
-    DEEP_THINKING = "deep_thinking"      # 说理/反例/一题多解拓展
+    MICRO_QUIZ = "micro_quiz"                # 2~4 题随堂过关
+    UNIT_EXAM = "unit_exam"                  # 6~12 题单元整卷（按大题分组 + 整数 100 分）
+    MISTAKE_VARIANT = "mistake_variant"      # 错题同考点换场景变式
+    DEEP_THINKING = "deep_thinking"          # 说理/反例/一题多解拓展
+    CALCULATION_SHEET = "calculation_sheet"  # 每日口算/计算 A4 打印卡（0 费用纯确定性 + SymPy 验算）
 
 
 class _DraftQuestion(BaseModel):
@@ -115,6 +116,10 @@ class GeneratedPaperBundle(BaseModel):
     common_pitfalls: dict[str, str] = Field(default_factory=dict)
     verification_audit: list[VerificationAuditEntry] = Field(default_factory=list)
     rejected_out_of_syllabus: int = 0
+    generation_source: str = Field(default="offline", description="llm | offline | mistakes_bookmark")
+    generation_provider: str = Field(default="", description="实际出卷引擎提供商，如 gemini / qwen / openai / offline")
+    generation_model: str = Field(default="", description="实际出卷模型名称")
+    fallback_reason: str = Field(default="", description="若降级为离线出卷，记录降级原因")
 
 
 def render_student_paper_md(paper: ExamPaper) -> str:
@@ -314,6 +319,57 @@ def build_question_visual(question: ExamQuestion) -> dict[str, Any]:
     return {}
 
 
+_SECTION_ORDER: dict[K12QuestionType, int] = {
+    K12QuestionType.CHOICE: 1,
+    K12QuestionType.FILL_BLANK: 2,
+    K12QuestionType.CALCULATION: 3,
+    K12QuestionType.WORD_PROBLEM: 4,
+    K12QuestionType.READING_WRITING: 5,
+    K12QuestionType.LISTENING_CHOICE: 0,
+    K12QuestionType.DICTATION: 1,
+    K12QuestionType.SENTENCE_ORDER: 3,
+}
+
+
+def _allocate_clean_100_scores(questions: list[ExamQuestion]) -> list[float]:
+    """为单元整卷分配整洁的整数分值且严格合计 100 分（按题型权重配分，杜绝 16.7 分这种怪分数）。"""
+    n = len(questions)
+    if n == 0:
+        return []
+    weights_map = {
+        K12QuestionType.CHOICE: 1.0,
+        K12QuestionType.FILL_BLANK: 1.0,
+        K12QuestionType.CALCULATION: 1.25,
+        K12QuestionType.WORD_PROBLEM: 1.85,
+        K12QuestionType.READING_WRITING: 1.85,
+    }
+    weights = [weights_map.get(q.question_type, 1.0) for q in questions]
+    total_w = sum(weights) or float(n)
+    raw_scores = [100.0 * w / total_w for w in weights]
+    # 优先取整（题量 <= 10 时尽量贴近 5 的倍数或干净整数）
+    int_scores = [max(2, int(round(s))) for s in raw_scores]
+    diff = 100 - sum(int_scores)
+    # 优先把余数微调到应用题/大题上，其次从后往前微调
+    adjust_order = sorted(
+        range(n),
+        key=lambda i: (
+            0 if questions[i].question_type in (K12QuestionType.WORD_PROBLEM, K12QuestionType.READING_WRITING) else 1,
+            -i,
+        ),
+    )
+    step = 1 if diff > 0 else -1
+    idx_ptr = 0
+    while diff != 0 and adjust_order:
+        target_i = adjust_order[idx_ptr % len(adjust_order)]
+        if int_scores[target_i] + step >= 2:
+            int_scores[target_i] += step
+            diff -= step
+        idx_ptr += 1
+        if idx_ptr > 500:
+            break
+    return [float(s) for s in int_scores]
+
+
 class QuestionGenerator:
     """中小学防超纲 + Python 确定性验算自动出题引擎。"""
 
@@ -335,6 +391,8 @@ class QuestionGenerator:
         subject: str = "数学",
         student_id: str = "default_student",
         knowledge_keys: list[str] | None = None,
+        weak_knowledge_keys: list[str] | None = None,
+        difficulty: str = "standard",
         lesson: LessonItem | None = None,
         mistake: MistakeRecord | None = None,
         num_questions: int | None = None,
@@ -357,6 +415,8 @@ class QuestionGenerator:
         raw_targets: list[str] = []
         if knowledge_keys:
             raw_targets.extend(knowledge_keys)
+        if weak_knowledge_keys:
+            raw_targets.extend(weak_knowledge_keys)
         if lesson and lesson.knowledge_keys:
             raw_targets.extend(lesson.knowledge_keys)
         if mistake and mistake.knowledge_key:
@@ -371,20 +431,44 @@ class QuestionGenerator:
             QuestionGenMode.UNIT_EXAM: 6,
             QuestionGenMode.MISTAKE_VARIANT: 2,
             QuestionGenMode.DEEP_THINKING: 2,
+            QuestionGenMode.CALCULATION_SHEET: 20,
         }
         desired_count = num_questions or default_counts[gen_mode]
+        if gen_mode == QuestionGenMode.CALCULATION_SHEET:
+            desired_count = max(8, min(36, int(desired_count)))
+        else:
+            desired_count = max(1, min(20, int(desired_count)))
         source_doc_ids = list(lesson.doc_ids[:3]) if lesson else []
+
+        norm_diff = (difficulty or "standard").strip().lower()
+        if norm_diff not in ("easy", "standard", "challenge"):
+            norm_diff = "standard"
 
         draft_title: str = title or self._default_title(gen_mode, grade_label, lesson, target_keys)
         drafts: list[_DraftQuestion] = []
+        gen_source = "offline"
+        gen_provider = "offline"
+        gen_model = "deterministic"
+        fallback_reason = ""
 
-        if self.llm is not None:
-            llm_draft = self._generate_with_llm(
+        # 口算/计算打印卡永远走 0 API 费用纯确定性出题 + SymPy 验算
+        if gen_mode == QuestionGenMode.CALCULATION_SHEET:
+            drafts = self._generate_calculation_sheet_drafts(
+                grade_num=g_num,
+                semester=sem,
+                allowed_keys=allowed_keys,
+                num_questions=desired_count,
+                difficulty=norm_diff,
+                seed=seed,
+            )
+        elif self.llm is not None:
+            llm_draft, llm_provider, llm_model, llm_err = self._generate_with_llm(
                 mode=gen_mode,
                 grade_label=grade_label,
                 subject=subject,
                 allowed_keys=allowed_keys,
                 target_keys=target_keys,
+                difficulty=norm_diff,
                 lesson=lesson,
                 mistake=mistake,
                 num_questions=desired_count,
@@ -392,29 +476,35 @@ class QuestionGenerator:
             if llm_draft is not None and llm_draft.questions:
                 draft_title = title or llm_draft.title or draft_title
                 drafts = llm_draft.questions
+                gen_source = "llm"
+                gen_provider = llm_provider or "llm"
+                gen_model = llm_model or ""
+            else:
+                fallback_reason = llm_err or "LLM 未返回有效题目，已降级离线确定性出题"
 
         if not drafts:
             drafts = self._generate_offline_drafts(
                 mode=gen_mode,
+                grade_num=g_num,
                 target_keys=target_keys,
                 allowed_keys=allowed_keys,
                 mistake=mistake,
                 num_questions=desired_count,
+                difficulty=norm_diff,
                 seed=seed,
             )
 
         # 双层防错后置校验：1) 严查防超纲；2) sympy 复算校验并自动修正 exact_answer
-        verified_questions: list[ExamQuestion] = []
-        pitfalls: dict[str, str] = {}
-        audit_entries: list[VerificationAuditEntry] = []
+        verified_items: list[tuple[ExamQuestion, VerificationAuditEntry, str]] = []
+        rejected_audits: list[VerificationAuditEntry] = []
         rejected_count = 0
 
         for idx, dq in enumerate(drafts, start=1):
-            qid = f"q{len(verified_questions) + 1}"
+            qid = f"q{len(verified_items) + 1}"
             violation = self._check_out_of_syllabus(dq, allowed_set)
             if violation is not None:
                 rejected_count += 1
-                audit_entries.append(
+                rejected_audits.append(
                     VerificationAuditEntry(
                         question_id=f"rejected_{idx}",
                         verify_expr=dq.verify_expr or "",
@@ -429,38 +519,63 @@ class QuestionGenerator:
             q_obj, audit = self._verify_and_build_question(
                 draft=dq,
                 question_id=qid,
-                seq_no=len(verified_questions) + 1,
+                seq_no=len(verified_items) + 1,
                 fallback_keys=target_keys,
                 source_doc_ids=source_doc_ids,
             )
-            verified_questions.append(q_obj)
-            audit_entries.append(audit)
-            if dq.common_pitfall:
-                pitfalls[qid] = dq.common_pitfall
+            verified_items.append((q_obj, audit, dq.common_pitfall))
 
         # 若 LLM 生成题目被超纲过滤太多导致为空，自动用离线合规题补齐
-        if not verified_questions:
+        if not verified_items:
+            gen_source = "offline"
+            gen_provider = "offline"
+            gen_model = "deterministic"
+            if not fallback_reason:
+                fallback_reason = "LLM 出题全部触发超纲护栏，已降级离线合规题库"
             fallback_drafts = self._generate_offline_drafts(
                 mode=gen_mode,
+                grade_num=g_num,
                 target_keys=target_keys,
                 allowed_keys=allowed_keys,
                 mistake=mistake,
                 num_questions=desired_count,
+                difficulty=norm_diff,
                 seed=seed,
             )
             for dq in fallback_drafts:
-                qid = f"q{len(verified_questions) + 1}"
+                qid = f"q{len(verified_items) + 1}"
                 q_obj, audit = self._verify_and_build_question(
                     draft=dq,
                     question_id=qid,
-                    seq_no=len(verified_questions) + 1,
+                    seq_no=len(verified_items) + 1,
                     fallback_keys=target_keys,
                     source_doc_ids=source_doc_ids,
                 )
-                verified_questions.append(q_obj)
-                audit_entries.append(audit)
-                if dq.common_pitfall:
-                    pitfalls[qid] = dq.common_pitfall
+                verified_items.append((q_obj, audit, dq.common_pitfall))
+
+        # 单元整卷优化：按中国学校考卷习惯按大题题型分组排序，并重算为干净的整数 100 分
+        if gen_mode == QuestionGenMode.UNIT_EXAM and len(verified_items) >= 2:
+            verified_items.sort(key=lambda it: (_SECTION_ORDER.get(it[0].question_type, 9), it[0].seq_no))
+            clean_scores = _allocate_clean_100_scores([it[0] for it in verified_items])
+            for idx, ((q_obj, audit, pitfall), new_score) in enumerate(zip(verified_items, clean_scores), start=1):
+                new_qid = f"q{idx}"
+                q_obj.question_id = new_qid
+                q_obj.seq_no = idx
+                q_obj.max_score = new_score
+                if q_obj.question_type == K12QuestionType.WORD_PROBLEM:
+                    q_obj.rubric_steps = build_default_word_problem_rubric(
+                        q_obj.model_copy(update={"rubric_steps": []})
+                    )
+                audit.question_id = new_qid
+
+        verified_questions: list[ExamQuestion] = []
+        pitfalls: dict[str, str] = {}
+        audit_entries: list[VerificationAuditEntry] = list(rejected_audits)
+        for q_obj, audit, pitfall in verified_items:
+            verified_questions.append(q_obj)
+            audit_entries.append(audit)
+            if pitfall:
+                pitfalls[q_obj.question_id] = pitfall
 
         paper_id = f"gen_{gen_mode.value}_{uuid.uuid4().hex[:8]}"
         paper = ExamPaper(
@@ -484,6 +599,10 @@ class QuestionGenerator:
             common_pitfalls=pitfalls,
             verification_audit=audit_entries,
             rejected_out_of_syllabus=rejected_count,
+            generation_source=gen_source,
+            generation_provider=gen_provider,
+            generation_model=gen_model,
+            fallback_reason=fallback_reason,
         )
 
     # ------------------------------------------------------------------
@@ -583,7 +702,7 @@ class QuestionGenerator:
         return q, audit
 
     # ------------------------------------------------------------------
-    # LLM 出题通道（ModelTier.STRONG）
+    # LLM 出题通道（ModelTier.STRONG，默认 Google Gemini 优先 -> 百炼/OpenAI 兜底）
     # ------------------------------------------------------------------
     def _generate_with_llm(
         self,
@@ -593,20 +712,28 @@ class QuestionGenerator:
         subject: str,
         allowed_keys: list[str],
         target_keys: list[str],
+        difficulty: str = "standard",
         lesson: LessonItem | None,
         mistake: MistakeRecord | None,
         num_questions: int,
-    ) -> _LLMPaperDraft | None:
+    ) -> tuple[_LLMPaperDraft | None, str, str, str]:
         assert self.llm is not None
         mode_desc = {
             QuestionGenMode.MICRO_QUIZ: "随堂过关微测（基础巩固，难度梯度平滑）",
-            QuestionGenMode.UNIT_EXAM: "单元综合测试卷（覆盖选择、计算、填空与应用题）",
+            QuestionGenMode.UNIT_EXAM: "标准单元综合测试卷（适合打印成 A4 纸质卷，均衡覆盖选择、填空、计算与生活应用题）",
             QuestionGenMode.MISTAKE_VARIANT: "错题变式巩固题（必须保持同一考点，更换生活场景与数字，绝不照抄原题）",
             QuestionGenMode.DEEP_THINKING: "思维深研拓展题（聚焦说理判断、构造反例或一题多解）",
+            QuestionGenMode.CALCULATION_SHEET: "每日口算与计算练习卡",
         }[mode]
+        diff_desc = {
+            "easy": "基础巩固（题干简明直观、计算量温和，重在建立信心）",
+            "standard": "标准单元测试（贴合人教版校内期末/单元测验难度，前易后难）",
+            "challenge": "综合拔高（加入易错陷阱与两步综合应用，仍严守年级大纲绝不超纲）",
+        }.get(difficulty, "标准单元测试")
         context_lines = [
             f"- 学段：{grade_label} · {subject}",
             f"- 出题模式：{mode_desc}，共 {num_questions} 题",
+            f"- 难度要求：{diff_desc}",
             f"- 核心考查知识点：{', '.join(target_keys)}",
             f"- 允许使用的全部大纲知识点上限（严禁超纲）：{', '.join(allowed_keys)}",
         ]
@@ -620,34 +747,205 @@ class QuestionGenerator:
             )
 
         sys_prompt = (
-            "你是一位严谨的中国小学数学教研员，负责命制高质量、零错题、严守年级大纲的练习卷。\n"
+            "你是一位严谨的中国小学数学教研员，负责命制适合直接打印作答的高质量、零错题、严守年级大纲的纸质考卷。\n"
             "强制要求：\n"
             "1. 严禁超纲：所有题目知识点与解法必须落在给定学段允许列表中；\n"
-            "2. 所有计算题、数值填空题与数值应用题**必须**提供 `verify_expr`（如 `'1/7 + 3/7'` 或 `'(12 + 8) * 2'`），供 Python 确定性验算；\n"
-            "3. 只返回纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题含 `question_type` "
+            "2. 所有计算题、数值填空题与数值应用题**必须**提供 `verify_expr`（如 `'1/7 + 3/7'` 或 `'(12 + 8) * 2'`），供 Python SymPy 确定性验算；\n"
+            "3. 排版规范（适配 A4 考卷打印）：题干开头**不要**自带“1.”、“第1题”等序号；选择题选项请用清晰格式 `A. ...  B. ...  C. ...` 写在题干后半段；填空题留出 `（    ）`；涉及长度/时间/面积/重量等单位的题目必须填写 `require_unit`；\n"
+            "4. 分值请使用干净整数（单元整卷尽量合计 100 分，应用题分值高于选择填空）；\n"
+            "5. 只返回纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题含 `question_type` "
             "(choice|fill_blank|calculation|word_problem|reading_writing)、`prompt`、`max_score`、`knowledge_keys`、"
             "`exact_answer`、`verify_expr`、`require_simplified`、`require_unit`、`reference_solution`、`common_pitfall`。"
         )
+        max_toks = min(8192, max(3072, num_questions * 600))
         res = self.llm.complete_structured(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n".join(context_lines)}],
             _LLMPaperDraft,
             tier=ModelTier.STRONG,
             max_retries=2,
             temperature=0.35,
+            max_tokens=max_toks,
         )
-        return res.parsed if (res.ok and res.parsed is not None) else None
+        if res.ok and res.parsed is not None:
+            return res.parsed, res.provider, res.model, ""
+        return None, res.provider, res.model, res.error
 
     # ------------------------------------------------------------------
-    # 离线 0 API 费用参数化题库模板（经过同一套 sympy 验算与防超纲护栏）
+    # 离线 0 API 费用参数化题库模板 + 每日口算打印卡生成器（均经 SymPy 验算）
     # ------------------------------------------------------------------
+    def _generate_calculation_sheet_drafts(
+        self,
+        *,
+        grade_num: int,
+        semester: str,
+        allowed_keys: list[str],
+        num_questions: int,
+        difficulty: str = "standard",
+        seed: int | None = None,
+    ) -> list[_DraftQuestion]:
+        """0 API 费用生成按年级大纲定制的口算/计算 A4 打印题卡（每题均经 SymPy 精确验算）。"""
+        import random
+
+        seed_val = (
+            seed
+            if seed is not None
+            else int(hashlib.md5(f"calc:{grade_num}:{semester}:{difficulty}:{num_questions}:{uuid.uuid4().hex[:6]}".encode()).hexdigest()[:8], 16)
+        )
+        rng = random.Random(seed_val)
+        drafts: list[_DraftQuestion] = []
+        seen_exprs: set[str] = set()
+        score_each = round(100.0 / max(1, num_questions), 1)
+        if 100 % num_questions == 0:
+            score_each = float(100 // num_questions)
+        else:
+            score_each = 5.0
+
+        has_frac_add = "08_分数加减法" in allowed_keys
+        has_dec = "09_小数的认识与加减" in allowed_keys
+        has_mul_div = "03_乘法和除法" in allowed_keys
+
+        def _push(prompt: str, expr: str, k_key: str, pitfall: str = "注意进退位和运算顺序。") -> bool:
+            if expr in seen_exprs:
+                return False
+            ev = safe_eval_math_expr(expr)
+            if not ev.ok or not ev.exact_str:
+                return False
+            seen_exprs.add(expr)
+            drafts.append(
+                _DraftQuestion(
+                    question_type=K12QuestionType.CALCULATION,
+                    prompt=prompt,
+                    max_score=score_each,
+                    knowledge_keys=[k_key if k_key in allowed_keys else allowed_keys[0]],
+                    exact_answer=ev.exact_str,
+                    verify_expr=expr,
+                    require_simplified=True,
+                    reference_solution=f"{prompt} {ev.exact_str}",
+                    common_pitfall=pitfall,
+                )
+            )
+            return True
+
+        attempts = 0
+        while len(drafts) < num_questions and attempts < num_questions * 15:
+            attempts += 1
+            if grade_num == 1:
+                upper = 20 if difficulty == "easy" else (50 if difficulty == "standard" else 99)
+                if rng.random() < 0.55:
+                    a = rng.randint(3, max(8, upper - 5))
+                    b = rng.randint(2, max(4, upper - a))
+                    _push(f"{a} + {b} =", f"{a} + {b}", "02_加法和减法", "个位相加满十记得向前一位进 1。")
+                else:
+                    a = rng.randint(8, upper)
+                    b = rng.randint(2, a - 1)
+                    _push(f"{a} - {b} =", f"{a} - {b}", "02_加法和减法", "不够减时记得向十位借 1 当 10。")
+            elif grade_num == 2:
+                pick = rng.random()
+                if pick < 0.4 and has_mul_div:
+                    a, b = rng.randint(2, 9), rng.randint(2, 9)
+                    _push(f"{a} × {b} =", f"{a} * {b}", "03_乘法和除法", "熟背九九乘法口诀，别看串行。")
+                elif pick < 0.7 and has_mul_div:
+                    b = rng.randint(2, 9)
+                    q = rng.randint(2, 9)
+                    a = b * q
+                    _push(f"{a} ÷ {b} =", f"{a} / {b}", "03_乘法和除法", "用乘法口诀倒推检验商。")
+                else:
+                    a = rng.randint(15, 79)
+                    b = rng.randint(12, 85)
+                    if rng.random() < 0.5:
+                        _push(f"{a} + {b} =", f"{a} + {b}", "02_加法和减法")
+                    else:
+                        hi, lo = max(a, b) + 10, min(a, b)
+                        _push(f"{hi} - {lo} =", f"{hi} - {lo}", "02_加法和减法")
+            elif grade_num == 3:
+                pick = rng.random()
+                if pick < 0.35 and has_frac_add:
+                    den = rng.choice([4, 5, 6, 7, 8, 9, 10, 12])
+                    if rng.random() < 0.65:
+                        n1 = rng.randint(1, den - 2)
+                        n2 = rng.randint(1, den - n1)
+                        _push(
+                            f"{n1}/{den} + {n2}/{den} =",
+                            f"{n1}/{den} + {n2}/{den}",
+                            "08_分数加减法",
+                            "同分母相加分母不变，算完能约分要化简。",
+                        )
+                    else:
+                        n1 = rng.randint(2, den)
+                        n2 = rng.randint(1, n1 - 1)
+                        _push(
+                            f"{n1}/{den} - {n2}/{den} =",
+                            f"{n1}/{den} - {n2}/{den}",
+                            "08_分数加减法",
+                            "同分母相减分母不变，只把分子相减。",
+                        )
+                elif pick < 0.7:
+                    a = rng.randint(12, 98 if difficulty == "easy" else 380)
+                    b = rng.randint(3, 9)
+                    _push(f"{a} × {b} =", f"{a} * {b}", "03_乘法和除法", "列竖式注意数位对齐与连续进位。")
+                else:
+                    a = rng.randint(120, 650)
+                    b = rng.randint(45, 340)
+                    if rng.random() < 0.5:
+                        _push(f"{a} + {b} =", f"{a} + {b}", "02_加法和减法")
+                    else:
+                        hi, lo = max(a, b) + 50, min(a, b)
+                        _push(f"{hi} - {lo} =", f"{hi} - {lo}", "02_加法和减法")
+            elif grade_num == 4:
+                pick = rng.random()
+                if pick < 0.35 and has_dec:
+                    a = rng.randint(11, 95)
+                    b = rng.randint(11, 85)
+                    if rng.random() < 0.6:
+                        _push(f"{a/10:.1f} + {b/10:.1f} =", f"{a}/10 + {b}/10", "09_小数的认识与加减", "小数加减法务必小数点对齐。")
+                    else:
+                        hi, lo = max(a, b) + 12, min(a, b)
+                        _push(f"{hi/10:.1f} - {lo/10:.1f} =", f"{hi}/10 - {lo}/10", "09_小数的认识与加减", "小数点对齐，末尾不够减补 0。")
+                elif pick < 0.7:
+                    a = rng.randint(12, 48)
+                    b = rng.randint(11, 35)
+                    _push(f"{a} × {b} =", f"{a} * {b}", "03_乘法和除法", "两位数乘法注意第二层积末尾对齐十位。")
+                else:
+                    a = rng.randint(15, 60)
+                    b = rng.randint(3, 9)
+                    c = rng.randint(10, 50)
+                    _push(f"{a} + {b} × {c} =", f"{a} + {b} * {c}", "04_四则混合运算与运算律", "先算乘除、后算加减。")
+            else:
+                # 5~6 年级：异分母分数加减、分数/小数乘除与四则混合
+                pick = rng.random()
+                if pick < 0.45 and has_frac_add:
+                    d1, d2 = rng.choice([(2, 3), (3, 4), (2, 5), (3, 5), (4, 6), (3, 8), (4, 5)])
+                    n1 = rng.randint(1, d1 - 1)
+                    n2 = rng.randint(1, d2 - 1)
+                    _push(
+                        f"{n1}/{d1} + {n2}/{d2} =",
+                        f"{n1}/{d1} + {n2}/{d2}",
+                        "08_分数加减法",
+                        "异分母先通分再相加，最终化成最简分数。",
+                    )
+                elif pick < 0.75:
+                    a = rng.randint(12, 65)
+                    b = rng.randint(2, 9)
+                    c = rng.randint(10, 45)
+                    _push(f"({a} + {c}) × {b} =", f"({a} + {c}) * {b}", "04_四则混合运算与运算律", "先算括号里面再乘。")
+                else:
+                    b = rng.randint(3, 12)
+                    q = rng.randint(12, 48)
+                    a = b * q
+                    _push(f"{a} ÷ {b} =", f"{a} / {b}", "03_乘法和除法")
+
+        return drafts
+
     def _generate_offline_drafts(
         self,
         *,
         mode: QuestionGenMode,
+        grade_num: int = 3,
         target_keys: list[str],
         allowed_keys: list[str],
         mistake: MistakeRecord | None,
         num_questions: int,
+        difficulty: str = "standard",
         seed: int | None,
     ) -> list[_DraftQuestion]:
         # 生成确定性偏移量，避免错题变式与原题撞数字
@@ -658,26 +956,50 @@ class QuestionGenerator:
         orig_prompt = (mistake.question_snapshot.get("prompt", "") if mistake else "") or ""
 
         pool: list[_DraftQuestion] = []
+        seen_prompts: set[str] = set()
+
+        def _extend_unique(items: list[_DraftQuestion]) -> None:
+            for it in items:
+                if it.prompt not in seen_prompts:
+                    seen_prompts.add(it.prompt)
+                    pool.append(it)
+
         for idx, k in enumerate(target_keys):
-            pool.extend(self._templates_for_topic(k, mode=mode, variant_idx=seed_val + idx, orig_prompt=orig_prompt))
+            _extend_unique(self._templates_for_topic(k, mode=mode, variant_idx=seed_val + idx, orig_prompt=orig_prompt))
 
         # 若目标知识点题池不足，从允许大纲里补充相邻基础题
         if len(pool) < num_questions:
             for extra_k in reversed(allowed_keys):
                 if extra_k not in target_keys:
-                    pool.extend(
+                    _extend_unique(
                         self._templates_for_topic(extra_k, mode=mode, variant_idx=seed_val + len(pool), orig_prompt=orig_prompt)
                     )
                 if len(pool) >= num_questions:
                     break
 
-        selected = pool[:num_questions]
-        # 按总分 100 或随堂均匀配分
-        if mode == QuestionGenMode.UNIT_EXAM and selected:
-            per = round(100.0 / len(selected), 1)
-            for i, q in enumerate(selected):
-                q.max_score = round(100.0 - per * (len(selected) - 1), 1) if i == len(selected) - 1 else per
-        return selected
+        # 若仍不足（例如家长勾选了 8~12 题整卷），轮换 variant_idx 并补入本学段口算计算题
+        for rot in (1, 2):
+            if len(pool) >= num_questions:
+                break
+            for idx, k in enumerate(target_keys):
+                _extend_unique(
+                    self._templates_for_topic(k, mode=mode, variant_idx=seed_val + idx + rot, orig_prompt=orig_prompt)
+                )
+                if len(pool) >= num_questions:
+                    break
+
+        if len(pool) < num_questions:
+            extra_calc = self._generate_calculation_sheet_drafts(
+                grade_num=grade_num,
+                semester="上册",
+                allowed_keys=allowed_keys,
+                num_questions=num_questions - len(pool) + 2,
+                difficulty=difficulty,
+                seed=(seed_val + 97),
+            )
+            _extend_unique(extra_calc)
+
+        return pool[:num_questions]
 
     @staticmethod
     def _templates_for_topic(
@@ -839,14 +1161,118 @@ class QuestionGenerator:
     ) -> str:
         mode_cn = {
             QuestionGenMode.MICRO_QUIZ: "随堂过关微测",
-            QuestionGenMode.UNIT_EXAM: "单元综合练习卷",
+            QuestionGenMode.UNIT_EXAM: "单元综合测试卷",
             QuestionGenMode.MISTAKE_VARIANT: "错题同考点变式巩固卷",
             QuestionGenMode.DEEP_THINKING: "思维深研拓展挑战",
+            QuestionGenMode.CALCULATION_SHEET: "每日口算与计算练习卡",
         }[mode]
+        if mode == QuestionGenMode.CALCULATION_SHEET:
+            return f"{grade_label}·{mode_cn}"
         if lesson is not None:
             return f"{grade_label}·{lesson.unit_title}（{lesson.section_title}）{mode_cn}"
         topic_hint = re.sub(r"^\d+_", "", target_keys[0]) if target_keys else "数学"
         return f"{grade_label}·{topic_hint}{mode_cn}"
+
+
+def build_paper_from_mistakes(
+    mistakes: list[MistakeRecord],
+    *,
+    student_id: str,
+    title: str = "",
+    subject: str | None = None,
+    grade: str | None = None,
+) -> GeneratedPaperBundle:
+    """将用户收藏的错题清单直接组装为可打印/可重做的标准考卷（0 API 费用，保留原题配图与标答）。"""
+    if not mistakes:
+        raise ValueError("请先收藏至少 1 道错题后再生成收藏错题卷")
+
+    questions: list[ExamQuestion] = []
+    pitfalls: dict[str, str] = {}
+    inferred_subject = (subject or "").strip()
+    inferred_grade = (grade or "").strip()
+
+    for idx, mk in enumerate(mistakes, start=1):
+        snap = mk.question_snapshot or {}
+        if not inferred_subject and snap.get("subject"):
+            inferred_subject = str(snap["subject"])
+        if not inferred_grade and snap.get("grade"):
+            inferred_grade = str(snap["grade"])
+        raw_qt = str(snap.get("question_type") or K12QuestionType.CALCULATION.value)
+        try:
+            qt = K12QuestionType(raw_qt)
+        except ValueError:
+            qt = K12QuestionType.CALCULATION
+        k_keys = list(snap.get("knowledge_keys") or ([mk.knowledge_key] if mk.knowledge_key else []))
+        if not inferred_subject:
+            if any(k.startswith("en_") for k in k_keys) or qt in (
+                K12QuestionType.LISTENING_CHOICE,
+                K12QuestionType.DICTATION,
+                K12QuestionType.SENTENCE_ORDER,
+            ):
+                inferred_subject = "英语"
+        raw_rubric = snap.get("rubric_steps") or []
+        rubric_steps: list[RubricStep] = []
+        for rs in raw_rubric:
+            if isinstance(rs, dict):
+                try:
+                    rubric_steps.append(RubricStep.model_validate(rs))
+                except Exception:
+                    pass
+        qid = f"fav_q{idx}"
+        q_obj = ExamQuestion(
+            question_id=qid,
+            seq_no=idx,
+            question_type=qt,
+            prompt=str(snap.get("prompt") or f"错题复习（{mk.knowledge_key}）"),
+            max_score=float(snap.get("max_score") or 10.0),
+            knowledge_keys=k_keys,
+            source_doc_ids=list(snap.get("evidence_doc_ids") or []),
+            exact_answer=snap.get("exact_answer"),
+            require_simplified=bool(snap.get("require_simplified", True)),
+            require_unit=snap.get("require_unit"),
+            rubric_steps=rubric_steps,
+            reference_solution=str(snap.get("reference_solution") or snap.get("rewrite_demo") or ""),
+            audio_script=snap.get("audio_script"),
+            audio_voice=str(snap.get("audio_voice") or "teacher_bilingual"),
+            audio_rate=float(snap.get("audio_rate") or 1.0),
+            audio_repeat=int(snap.get("audio_repeat") or 2),
+            accepted_answers=list(snap.get("accepted_answers") or []),
+            visual_diagram=dict(snap.get("visual_diagram") or {}),
+        )
+        if not q_obj.visual_diagram and (inferred_subject or "数学") != "英语":
+            q_obj.visual_diagram = build_question_visual(q_obj)
+        if q_obj.question_type == K12QuestionType.WORD_PROBLEM and not q_obj.rubric_steps:
+            q_obj.rubric_steps = build_default_word_problem_rubric(q_obj)
+        questions.append(q_obj)
+        if mk.pitfall_note:
+            pitfalls[qid] = mk.pitfall_note
+        elif snap.get("kid_friendly_feedback"):
+            pitfalls[qid] = f"上次错答 `{mk.student_answer or '空'}`：{str(snap['kid_friendly_feedback'])[:80]}"
+
+    final_subject = inferred_subject or "数学"
+    final_grade = inferred_grade or "小学三年级上册"
+    final_title = title.strip() or f"{final_grade}·{final_subject}收藏错题精选重做卷（共 {len(questions)} 题）"
+
+    paper = ExamPaper(
+        paper_id=f"fav_mistakes_{uuid.uuid4().hex[:8]}",
+        title=final_title,
+        student_id=student_id,
+        grade=final_grade,
+        subject=final_subject,
+        questions=questions,
+    )
+    return GeneratedPaperBundle(
+        mode=QuestionGenMode.MISTAKE_VARIANT,
+        paper=paper,
+        student_paper_md=render_student_paper_md(paper),
+        teacher_key_md=render_teacher_key_md(paper, common_pitfalls=pitfalls),
+        common_pitfalls=pitfalls,
+        verification_audit=[],
+        rejected_out_of_syllabus=0,
+        generation_source="mistakes_bookmark",
+        generation_provider="bookmark",
+        generation_model="favorites_original",
+    )
 
 
 def _grade_cn(g_num: int) -> str:

@@ -67,6 +67,8 @@ class PhotoRecognitionResult(BaseModel):
     items: list[RecognizedQuestionItem] = Field(default_factory=list)
     needs_human_review: bool = False
     recognition_source: str = "vision_llm"
+    recognition_provider: str = ""
+    recognition_model: str = ""
     verification_notes: list[str] = Field(default_factory=list)
 
 
@@ -205,27 +207,50 @@ class PhotoPaperGrader:
         mime_type: str = "image/jpeg",
         ocr_hint_text: str = "",
         paper_title: str = "",
+        reference_paper: ExamPaper | None = None,
     ) -> PhotoRecognitionResult:
-        """识别作业照片中的题目与手写答案，并用 SymPy 确定性核验数学答案。"""
+        """识别作业/打印试卷照片中的题目与手写答案，并用 SymPy 确定性核验数学答案。"""
         data_url = normalize_image_data_url(image_data, mime_type=mime_type)
         items: list[RecognizedQuestionItem] = []
-        title = paper_title.strip() or f"{grade}{subject}拍照作业批改"
+        title = (
+            paper_title.strip()
+            or (reference_paper.title if reference_paper is not None else "")
+            or f"{grade}{subject}拍照作业批改"
+        )
         source = "offline_parser"
+        rec_provider = ""
+        rec_model = ""
         notes: list[str] = []
 
+        ref_by_seq: dict[int, ExamQuestion] = {}
+        if reference_paper is not None:
+            for rq in reference_paper.questions:
+                ref_by_seq[rq.seq_no] = rq
+
         if self.llm is not None and data_url:
-            is_en = "英语" in subject or "english" in subject.lower()
+            ref_block = ""
+            if reference_paper is not None and reference_paper.questions:
+                ref_lines = [
+                    f"第 {rq.seq_no} 题（{rq.question_type.value}）：{rq.prompt}"
+                    for rq in sorted(reference_paper.questions, key=lambda x: x.seq_no)
+                ]
+                ref_block = (
+                    "\n\n【本页对应的打印原卷题单（请严格按题号对齐提取学生手写答案，未作答的题目 student_handwriting 填 \"\"）】：\n"
+                    + "\n".join(ref_lines)
+                )
+
             sys_prompt = (
-                "你是资深中小学作业拍照识题助手。请仔细查看作业照片，拆出每一道题的题干与学生手写答案，严格输出 JSON：\n"
+                "你是资深中小学纸质试卷与作业本拍照识题助手。请仔细查看照片（支持打印试卷手写答题及手抄作业本），"
+                "按题号顺序完整拆出每一道题的题干与学生手写答案，严格输出纯 JSON：\n"
                 "{\n"
-                '  "paper_title": "作业标题",\n'
+                '  "paper_title": "作业或试卷标题",\n'
                 f'  "subject": "{subject}",\n'
                 '  "questions": [\n'
                 "    {\n"
                 '      "seq_no": 1,\n'
                 '      "question_type": "calculation|fill_blank|choice|word_problem|dictation|sentence_order|reading_writing",\n'
-                '      "prompt": "完整题目文本",\n'
-                '      "student_handwriting": "学生手写的原始答案（不要替学生改正！）",\n'
+                '      "prompt": "完整题目文本（若为选择题请保留选项）",\n'
+                '      "student_handwriting": "学生手写的原始答案（完整保留算式/单位/答句或原始拼写错误，绝不要替学生改正！空白填 \"\"）",\n'
                 '      "exact_answer": "标准答案（简答题可为空）",\n'
                 '      "verify_expr": "数学可计算表达式如 1/8 + 3/8 或 (6+4)*2（非数学题为空）",\n'
                 '      "require_unit": "单位要求如 厘米（没有则 null）",\n'
@@ -234,7 +259,7 @@ class PhotoPaperGrader:
                 "    }\n"
                 "  ]\n"
                 "}\n"
-                "注意：手写涂改、模糊不清的题目请诚实给较低 confidence（< 0.85），切勿瞎猜。"
+                "注意：手写涂改、字迹模糊或难以辨认的题目请诚实给较低 confidence（< 0.85），切勿臆造或替学生纠错。"
             )
             user_blocks: list[dict[str, Any]] = [
                 {
@@ -242,6 +267,7 @@ class PhotoPaperGrader:
                     "text": (
                         f"学科：{subject}；年级：{grade}。"
                         + (f"家长补充文字：{ocr_hint_text}" if ocr_hint_text.strip() else "请识别图片中的全部题目与手写答案。")
+                        + ref_block
                     ),
                 },
                 {"type": "image_url", "image_url": {"url": data_url}},
@@ -255,14 +281,17 @@ class PhotoPaperGrader:
                 tier=ModelTier.STRONG,
                 max_retries=1,
                 temperature=0.1,
+                max_tokens=4096,
             )
             if res.ok and res.parsed is not None and res.parsed.questions:
                 source = "vision_llm"
-                title = paper_title.strip() or res.parsed.paper_title or title
+                rec_provider = res.provider
+                rec_model = res.model
+                title = paper_title.strip() or (reference_paper.title if reference_paper else "") or res.parsed.paper_title or title
                 items = list(res.parsed.questions)
             else:
                 notes.append(f"视觉模型解析降级：{res.error or '返回空列表'}")
-                if not is_en and ocr_hint_text.strip():
+                if ocr_hint_text.strip():
                     items = self._parse_offline_text_lines(ocr_hint_text, subject=subject)
         elif ocr_hint_text.strip():
             items = self._parse_offline_text_lines(ocr_hint_text, subject=subject)
@@ -325,7 +354,17 @@ class PhotoPaperGrader:
         any_review = False
 
         for idx, it in enumerate(items, start=1):
+            ref_q = ref_by_seq.get(it.seq_no) or ref_by_seq.get(idx)
             it.seq_no = idx
+            if ref_q is not None:
+                it.question_type = ref_q.question_type
+                it.prompt = ref_q.prompt
+                if ref_q.exact_answer:
+                    it.exact_answer = ref_q.exact_answer
+                if ref_q.require_unit:
+                    it.require_unit = ref_q.require_unit
+                if ref_q.knowledge_keys:
+                    it.knowledge_keys = list(ref_q.knowledge_keys)
             if not it.knowledge_keys:
                 it.knowledge_keys = self._infer_topic_keys(it.prompt, subject)
             if it.confidence < CONFIDENCE_REVIEW_THRESHOLD:
@@ -333,7 +372,7 @@ class PhotoPaperGrader:
                 if not it.review_note:
                     it.review_note = f"手写识别置信度较低 ({it.confidence:.2f} < {CONFIDENCE_REVIEW_THRESHOLD})，请核对"
 
-            if it.verify_expr and "英语" not in subject:
+            if it.verify_expr and "英语" not in subject and ref_q is None:
                 ev = safe_eval_math_expr(it.verify_expr)
                 if ev.ok and ev.exact_str:
                     expected_str = f"{ev.exact_str}{it.require_unit}" if it.require_unit else ev.exact_str
@@ -349,8 +388,12 @@ class PhotoPaperGrader:
             if it.needs_human_review:
                 any_review = True
 
-            qid = f"photo_q{idx}"
-            max_sc = 10.0 if it.question_type in (K12QuestionType.WORD_PROBLEM, K12QuestionType.READING_WRITING) else 5.0
+            qid = ref_q.question_id if ref_q is not None else f"photo_q{idx}"
+            max_sc = (
+                ref_q.max_score
+                if ref_q is not None
+                else (10.0 if it.question_type in (K12QuestionType.WORD_PROBLEM, K12QuestionType.READING_WRITING) else 5.0)
+            )
             questions.append(
                 ExamQuestion(
                     question_id=qid,
@@ -359,15 +402,21 @@ class PhotoPaperGrader:
                     prompt=it.prompt,
                     max_score=max_sc,
                     knowledge_keys=it.knowledge_keys,
+                    source_doc_ids=list(ref_q.source_doc_ids) if ref_q is not None else [],
                     exact_answer=it.exact_answer,
-                    require_simplified=True,
+                    require_simplified=ref_q.require_simplified if ref_q is not None else True,
                     require_unit=it.require_unit,
+                    rubric_steps=list(ref_q.rubric_steps) if ref_q is not None else [],
+                    reference_solution=ref_q.reference_solution if ref_q is not None else "",
+                    accepted_answers=list(ref_q.accepted_answers) if ref_q is not None else [],
+                    audio_script=ref_q.audio_script if ref_q is not None else None,
+                    visual_diagram=dict(ref_q.visual_diagram) if ref_q is not None else {},
                 )
             )
             student_answers[qid] = it.student_handwriting
 
         paper = ExamPaper(
-            paper_id=f"photo_{uuid.uuid4().hex[:10]}",
+            paper_id=reference_paper.paper_id if reference_paper is not None else f"photo_{uuid.uuid4().hex[:10]}",
             title=title,
             student_id=student_id,
             grade=grade,
@@ -381,6 +430,8 @@ class PhotoPaperGrader:
             items=items,
             needs_human_review=any_review,
             recognition_source=source,
+            recognition_provider=rec_provider,
+            recognition_model=rec_model,
             verification_notes=notes,
         )
 
@@ -394,6 +445,7 @@ class PhotoPaperGrader:
         mime_type: str = "image/jpeg",
         ocr_hint_text: str = "",
         paper_title: str = "",
+        reference_paper: ExamPaper | None = None,
         auto_save: bool = True,
     ) -> PhotoGradeOutcome:
         """一步完成：拍照拆题 → SymPy 验算标答 → 全量改卷入错题本 → 提炼 L2 学习画像。"""
@@ -405,6 +457,7 @@ class PhotoPaperGrader:
             mime_type=mime_type,
             ocr_hint_text=ocr_hint_text,
             paper_title=paper_title,
+            reference_paper=reference_paper,
         )
         rec.paper.student_answers = dict(rec.student_answers)
         report = self.grader.grade_paper(

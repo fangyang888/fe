@@ -117,6 +117,17 @@ class _LLMRubricGradingPayload(BaseModel):
     rewrite_demo: str = ""
 
 
+class _LLMMathAssistPayload(BaseModel):
+    """当学生计算/填空作答含大段文字过程导致确定性解析器无法直出结果时，由 LLM 提取最终答案并辅助判分。"""
+
+    extracted_answer: str = Field(default="", description="从学生自由文本中提取出的最终答案（如 '1/2' 或 '20厘米'）")
+    awarded_score: float = Field(default=0.0, ge=0.0)
+    is_full_score: bool = False
+    mistake_types: list[str] = Field(default_factory=list)
+    kid_friendly_feedback: str = ""
+    rewrite_demo: str = ""
+
+
 _MISTAKE_LABEL_CN: dict[str, str] = {
     K12MistakeType.CONCEPT_GAP.value: "概念/公式理解偏差",
     K12MistakeType.PREREQUISITE_WEAK.value: "前置基础薄弱",
@@ -693,6 +704,8 @@ class K12PaperGrader:
                     payload=call_res.parsed,
                     evidence=evidence,
                     grading_method="hybrid_rubric" if sent_anchor is not None else "llm_rubric",
+                    grading_provider=call_res.provider,
+                    grading_model=call_res.model,
                 )
             return self._grade_english_rubric_offline(
                 question=question,
@@ -838,6 +851,12 @@ class K12PaperGrader:
             require_simplified=question.require_simplified,
             require_unit=question.require_unit,
         )
+        # 当学生写了文字步骤/自由表达导致确定性解析器无法直接提取数值时，优先走谷歌模型（失败自动兜底）提取并复核
+        if not outcome.parsed_ok and bool(ans) and self.llm is not None and question.exact_answer:
+            assisted = self._grade_unparsed_math_with_llm(question, ans, grade=grade)
+            if assisted is not None:
+                return assisted
+
         evidence = EvidenceBundle() if outcome.is_full_score else self._retrieve_evidence(question, grade)
         return QuestionGradingResult(
             question_id=question.question_id,
@@ -856,6 +875,120 @@ class K12PaperGrader:
             evidence_paths=evidence.paths,
             kid_friendly_feedback=outcome.feedback,
             rewrite_demo="" if outcome.is_full_score else (question.reference_solution or f"规范答案：{question.exact_answer}"),
+        )
+
+    def _grade_unparsed_math_with_llm(
+        self,
+        question: ExamQuestion,
+        ans: str,
+        *,
+        grade: str,
+    ) -> QuestionGradingResult | None:
+        """对带文字过程/手写 OCR 噪声的计算与填空题：先用 LLM 提取最终结论，再用 Python 确定性引擎复验。"""
+        assert self.llm is not None
+        mistake_enum_vals = ", ".join(m.value for m in K12MistakeType)
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    f"你是严谨温和的中国{grade}数学老师。学生的计算/填空作答包含了文字步骤或手写识别噪声，"
+                    "请你从中提取学生给出的最终答案 `extracted_answer`（例如 '1/2' 或 '20厘米'，切勿替学生改对！），"
+                    "并对照标准答案给出评分和鼓励式点评。\n"
+                    "只返回纯 JSON：`extracted_answer`, `awarded_score`, `is_full_score`, "
+                    f"`mistake_types`（从 [{mistake_enum_vals}] 选择，满分时为空数组）, `kid_friendly_feedback`, `rewrite_demo`。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"【题目（满分 {question.max_score:g} 分）】{question.prompt}\n"
+                    f"【Python 验算标准答案】{question.exact_answer}\n"
+                    f"【单位要求】{question.require_unit or '无'}\n"
+                    f"【学生原始作答】{ans}"
+                ),
+            },
+        ]
+        call_res = self.llm.complete_structured(
+            messages,
+            _LLMMathAssistPayload,
+            tier=ModelTier.STRONG,
+            max_retries=1,
+            temperature=0.0,
+            max_tokens=1024,
+        )
+        if not call_res.ok or call_res.parsed is None:
+            return None
+
+        payload = call_res.parsed
+        extracted = (payload.extracted_answer or "").strip()
+
+        # 若 LLM 成功抽出干净的最终答案，立刻回喂给 Python 确定性验算器二次核实（杜绝 LLM 误判数学值）
+        if extracted:
+            recheck = verify_math_answer(
+                prompt=question.prompt,
+                student_answer=extracted,
+                expected_answer=question.exact_answer or "",
+                max_score=question.max_score,
+                require_simplified=question.require_simplified,
+                require_unit=question.require_unit,
+            )
+            if recheck.parsed_ok:
+                evidence = EvidenceBundle() if recheck.is_full_score else self._retrieve_evidence(question, grade)
+                fb = payload.kid_friendly_feedback.strip() or recheck.feedback
+                if not recheck.is_full_score and recheck.feedback not in fb:
+                    fb = f"{recheck.feedback}（{fb}）" if fb else recheck.feedback
+                return QuestionGradingResult(
+                    question_id=question.question_id,
+                    seq_no=question.seq_no,
+                    question_type=question.question_type,
+                    prompt=question.prompt,
+                    student_answer=ans,
+                    awarded_score=recheck.awarded_score,
+                    max_score=question.max_score,
+                    is_full_score=recheck.is_full_score,
+                    grading_method="llm_assisted",
+                    grading_provider=call_res.provider,
+                    grading_model=call_res.model,
+                    needs_human_review=False,
+                    mistake_types=recheck.mistake_types,
+                    knowledge_keys=list(question.knowledge_keys),
+                    evidence_doc_ids=evidence.doc_ids,
+                    evidence_paths=evidence.paths,
+                    kid_friendly_feedback=fb,
+                    rewrite_demo=(
+                        ""
+                        if recheck.is_full_score
+                        else (payload.rewrite_demo or question.reference_solution or f"规范答案：{question.exact_answer}")
+                    ),
+                )
+
+        # 回落：Python 强制钳制 LLM 给出的分数
+        clamped = round(max(0.0, min(question.max_score, float(payload.awarded_score))), 2)
+        is_full = abs(clamped - question.max_score) < 1e-6 and bool(payload.is_full_score)
+        valid_mt = {m.value: m for m in K12MistakeType}
+        parsed_mt = [valid_mt[m] for m in payload.mistake_types if m in valid_mt]
+        if not is_full and not parsed_mt:
+            parsed_mt = [K12MistakeType.CARELESS_CALCULATION]
+        evidence = EvidenceBundle() if is_full else self._retrieve_evidence(question, grade)
+        return QuestionGradingResult(
+            question_id=question.question_id,
+            seq_no=question.seq_no,
+            question_type=question.question_type,
+            prompt=question.prompt,
+            student_answer=ans,
+            awarded_score=question.max_score if is_full else clamped,
+            max_score=question.max_score,
+            is_full_score=is_full,
+            grading_method="llm_assisted",
+            grading_provider=call_res.provider,
+            grading_model=call_res.model,
+            needs_human_review=False,
+            mistake_types=[] if is_full else parsed_mt,
+            knowledge_keys=list(question.knowledge_keys),
+            evidence_doc_ids=evidence.doc_ids,
+            evidence_paths=evidence.paths,
+            kid_friendly_feedback=payload.kid_friendly_feedback or ("答案正确，非常棒！" if is_full else "请对照标准答案复核计算过程。"),
+            rewrite_demo="" if is_full else (payload.rewrite_demo or question.reference_solution or f"规范答案：{question.exact_answer}"),
         )
 
     def _grade_rubric_question(self, question: ExamQuestion, ans: str, *, grade: str) -> QuestionGradingResult:
@@ -933,6 +1066,8 @@ class K12PaperGrader:
                     payload=call_res.parsed,
                     evidence=evidence,
                     grading_method="hybrid_rubric" if det_anchor is not None else "llm_rubric",
+                    grading_provider=call_res.provider,
+                    grading_model=call_res.model,
                 )
 
             # 降级兜底：LLM 重试后仍失败，绝不静默判 0 分，改为离线启发式暂估 + needs_human_review=True
@@ -1009,6 +1144,8 @@ class K12PaperGrader:
         payload: _LLMRubricGradingPayload,
         evidence: EvidenceBundle,
         grading_method: str,
+        grading_provider: str = "",
+        grading_model: str = "",
     ) -> QuestionGradingResult:
         """Python 强制钳制每个采分点得分并重新汇总总分（绝不信任 LLM 心算）。"""
         raw_by_id = {s.step_id: s for s in payload.step_evaluations}
@@ -1077,6 +1214,8 @@ class K12PaperGrader:
             max_score=question.max_score,
             is_full_score=is_full,
             grading_method=grading_method,
+            grading_provider=grading_provider,
+            grading_model=grading_model,
             needs_human_review=False,
             step_evaluations=clamped_steps,
             mistake_types=[] if is_full else parsed_mistakes,
@@ -1278,6 +1417,11 @@ class K12PaperGrader:
             review_count=review_count,
         )
 
+        llm_providers = [r.grading_provider for r in results if r.grading_provider]
+        llm_models = [r.grading_model for r in results if r.grading_model]
+        report_provider = llm_providers[0] if llm_providers else ("deterministic" if results else "")
+        report_model = llm_models[0] if llm_models else ""
+
         report = ExamGradingReport(
             paper_id=paper.paper_id,
             title=paper.title,
@@ -1293,6 +1437,8 @@ class K12PaperGrader:
             auto_recorded_mistakes=non_full_count,
             summary_for_student=summary_student,
             summary_for_parent=summary_parent,
+            grading_provider=report_provider,
+            grading_model=report_model,
         )
 
         if auto_save and self.store is not None:

@@ -1,13 +1,26 @@
-import { Clapperboard, Download, Eye, EyeOff, Theater, ZoomIn } from "lucide-react";
+import { useState } from "react";
+import { Clapperboard, Download, Eye, EyeOff, SlidersHorizontal, Theater, ZoomIn } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import type { MathLessonPack, TextbookPageRef } from "@/shared/api/types";
 import { DiagramRenderer } from "@/shared/components/diagrams/DiagramRenderer";
 import { InteractiveLabCard } from "@/shared/components/InteractiveLabCard";
 import { MarkdownView } from "@/shared/components/MarkdownView";
 import { useOverlayStore } from "@/shared/stores/useOverlayStore";
 import { MicroQuizCard } from "./MicroQuizCard";
+
+type MathSectionKey = "warmup" | "lab" | "visual" | "core" | "mistake" | "quiz";
+
+const MATH_SECTIONS: Array<{ key: MathSectionKey; label: string }> = [
+  { key: "warmup", label: "生活热身" },
+  { key: "lab", label: "3D/2D实验" },
+  { key: "visual", label: "图解与课本" },
+  { key: "core", label: "核心拆解" },
+  { key: "mistake", label: "找茬避坑" },
+  { key: "quiz", label: "过关微测" },
+];
 
 const KIND_MAP: Record<string, string> = {
   lecture: "正课精讲",
@@ -40,31 +53,51 @@ export function MathLessonView({
 }: MathLessonViewProps) {
   const openLightbox = useOverlayStore((s) => s.openLightbox);
   const openDocDrawer = useOverlayStore((s) => s.openDocDrawer);
+  const focusMode = useOverlayStore((s) => s.focusMode);
+  const [hiddenSections, setHiddenSections] = useState<
+    Partial<Record<MathSectionKey, boolean>>
+  >({});
   const L = pack.lesson;
+
+  const toggleSection = (key: MathSectionKey) =>
+    setHiddenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  const hiddenCount = Object.values(hiddenSections).filter(Boolean).length;
 
   return (
     <div className="space-y-4">
-      {/* Hero Banner */}
-      <div className="rounded-2xl bg-gradient-to-r from-blue-600 via-blue-600 to-teal-600 p-5 text-white shadow-md shadow-blue-600/15">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2">
-            <h2 className="text-lg font-extrabold tracking-tight">
+      {/* Hero Banner (auto-compact in focus mode) */}
+      <div
+        className={cn(
+          "rounded-2xl bg-gradient-to-r from-blue-600 via-blue-600 to-teal-600 text-white shadow-md shadow-blue-600/15 transition-all",
+          focusMode ? "px-4 py-3" : "p-4 lg:p-5"
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={focusMode ? "space-y-1" : "space-y-2"}>
+            <h2
+              className={cn(
+                "font-extrabold tracking-tight",
+                focusMode ? "text-base" : "text-lg"
+              )}
+            >
               📘 {L.unit_title} · {L.section_title}
             </h2>
-            <div className="flex flex-wrap gap-1.5">
-              <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-semibold">
-                {L.grade}
-                {L.semester} · {KIND_MAP[L.lesson_kind] || "互动课"}
-              </span>
-              {L.knowledge_keys.map((k) => (
-                <span
-                  key={k}
-                  className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"
-                >
-                  {k}
+            {!focusMode && (
+              <div className="flex flex-wrap gap-1.5">
+                <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-semibold">
+                  {L.grade}
+                  {L.semester} · {KIND_MAP[L.lesson_kind] || "互动课"}
                 </span>
-              ))}
-            </div>
+                {L.knowledge_keys.map((k) => (
+                  <span
+                    key={k}
+                    className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"
+                  >
+                    {k}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -109,7 +142,47 @@ export function MathLessonView({
         </div>
       </div>
 
+      {/* Classroom Section Visibility Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-1.5 text-[11.5px]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-bold text-slate-500 mr-0.5">
+            <SlidersHorizontal className="h-3 w-3" />
+            模块显隐:
+          </span>
+          {MATH_SECTIONS.map((sec) => {
+            const isHidden = Boolean(hiddenSections[sec.key]);
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => toggleSection(sec.key)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer",
+                  isHidden
+                    ? "border-dashed border-slate-300 bg-slate-50 text-slate-400 line-through"
+                    : "border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100/70"
+                )}
+                title={isHidden ? `点击显示「${sec.label}」` : `点击隐藏「${sec.label}」`}
+              >
+                {isHidden ? <EyeOff className="h-2.5 w-2.5" /> : <Eye className="h-2.5 w-2.5" />}
+                {sec.label}
+              </button>
+            );
+          })}
+        </div>
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setHiddenSections({})}
+            className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+          >
+            恢复全部显示
+          </button>
+        )}
+      </div>
+
       {/* Step 1: Life Hook */}
+      {!hiddenSections.warmup && (
       <Card className="border-amber-200/80 bg-gradient-to-r from-amber-50/80 to-orange-50/40">
         <CardContent className="flex gap-3.5 p-4">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-2xl shadow-2xs">
@@ -123,17 +196,21 @@ export function MathLessonView({
           </div>
         </CardContent>
       </Card>
+      )}
 
-      {/* Interactive HTML5+SVG Math Lab Sandbox (VisualLearning Skill) */}
-      {L.knowledge_keys[0] && (
+      {/* Interactive HTML5+SVG / Three.js 3D Math Lab Sandbox */}
+      {!hiddenSections.lab && L.knowledge_keys[0] && (
         <InteractiveLabCard
           knowledgeKey={L.knowledge_keys[0]}
+          knowledgeKeys={L.knowledge_keys}
+          unitTitle={L.unit_title}
           title={L.section_title}
           grade={`小学${grade}`}
         />
       )}
 
       {/* Visual Split: Math SVG + Textbook Original Pages */}
+      {!hiddenSections.visual && (
       <div
         className={
           textbookPages.length > 0
@@ -194,9 +271,10 @@ export function MathLessonView({
           </Card>
         )}
       </div>
+      )}
 
       {/* Step 2: Core Points */}
-      {pack.core_points.length > 0 ? (
+      {!hiddenSections.core && (pack.core_points.length > 0 ? (
         <div className="space-y-2.5">
           <div className="px-1 text-xs font-extrabold text-blue-900">
             🧩 STEP 2 · 课本核心拆解（{pack.core_points.length} 张要点卡）
@@ -235,10 +313,10 @@ export function MathLessonView({
             <MarkdownView content={pack.step2_core_breakdown} />
           </CardContent>
         </Card>
-      )}
+      ))}
 
       {/* Step 3: Spot the Mistake */}
-      {pack.mistake_case || pack.mistake_fix ? (
+      {!hiddenSections.mistake && (pack.mistake_case || pack.mistake_fix ? (
         <div className="space-y-2">
           <div className="px-1 text-xs font-extrabold text-rose-700">
             🕵️ STEP 3 · 小老师找茬（避坑大作战）
@@ -275,10 +353,10 @@ export function MathLessonView({
             <MarkdownView content={pack.step3_spot_the_mistake} />
           </CardContent>
         </Card>
-      )}
+      ))}
 
       {/* Step 4: Micro Quiz */}
-      {pack.step4_micro_quiz.length > 0 && (
+      {!hiddenSections.quiz && pack.step4_micro_quiz.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-xs font-extrabold text-blue-700">

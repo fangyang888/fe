@@ -4,75 +4,57 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {
   Box,
   Blocks,
+  Clock,
   Cylinder,
   Droplets,
   Eye,
+  Grid2x2,
   Layers,
   Pause,
   PieChart,
   Play,
   RotateCcw,
   Sparkles,
+  SquareStack,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  matchLessonTo3DLab,
+  type Math3DMode,
+  type Math3DSubPreset,
+} from "./math3dMatcher";
 
-/* ==================== Public Types & Pure Helpers ==================== */
+export type { Math3DMode, Math3DSubPreset };
 
-export type Math3DMode =
-  | "cube_net"
-  | "cube_blocks"
-  | "cylinder_cone"
-  | "fraction_3d";
+/* ==================== Public Pure Helpers (Unit-Testable) ==================== */
 
 export interface Math3DRecommendation {
   mode: Math3DMode;
   isPrimary3D: boolean;
+  subPreset?: Math3DSubPreset;
+  matchLabel: string;
 }
 
-export function recommendMath3DMode(knowledgeKey?: string): Math3DRecommendation {
-  const k = (knowledgeKey || "").toLowerCase();
-  if (
-    k.includes("22_") ||
-    k.includes("体积") ||
-    k.includes("容积") ||
-    k.includes("观察物体") ||
-    k.includes("三视图")
-  ) {
-    return { mode: "cube_blocks", isPrimary3D: true };
-  }
-  if (
-    k.includes("20_") ||
-    k.includes("23_") ||
-    k.includes("圆柱") ||
-    k.includes("圆锥") ||
-    k.includes("圆的")
-  ) {
-    return { mode: "cylinder_cone", isPrimary3D: true };
-  }
-  if (
-    k.includes("07_") ||
-    k.includes("08_") ||
-    k.includes("12_") ||
-    k.includes("分数")
-  ) {
-    return { mode: "fraction_3d", isPrimary3D: true };
-  }
-  if (
-    k.includes("21_") ||
-    k.includes("立体") ||
-    k.includes("表面积") ||
-    k.includes("正方体") ||
-    k.includes("长方体")
-  ) {
-    return { mode: "cube_net", isPrimary3D: true };
-  }
-  if (k.includes("18_") || k.includes("19_") || k.includes("图形")) {
-    return { mode: "cube_net", isPrimary3D: false };
-  }
-  return { mode: "cube_net", isPrimary3D: false };
+export function recommendMath3DMode(
+  knowledgeKey?: string,
+  extra?: { knowledgeKeys?: string[]; unitTitle?: string; sectionTitle?: string }
+): Math3DRecommendation {
+  const m = matchLessonTo3DLab({
+    knowledgeKey,
+    knowledgeKeys: extra?.knowledgeKeys,
+    unitTitle: extra?.unitTitle,
+    sectionTitle: extra?.sectionTitle,
+  });
+  return {
+    mode: m.mode || "cube_net",
+    isPrimary3D: m.matched,
+    subPreset: m.subPreset,
+    matchLabel: m.matchLabel,
+  };
 }
 
 export type BlockCoord = readonly [number, number, number];
@@ -82,9 +64,9 @@ export interface CubeBlocksMetrics {
   totalSurfaceArea: number;
   exposedSurfaceArea: number;
   gridSize: number;
-  frontView: boolean[][]; // [row top->bottom][col x 0..N-1]
-  leftView: boolean[][]; // [row top->bottom][col z 0..N-1]
-  topView: boolean[][]; // [row z 0..N-1][col x 0..N-1]
+  frontView: boolean[][];
+  leftView: boolean[][];
+  topView: boolean[][];
 }
 
 export function computeCubeBlocksMetrics(
@@ -249,7 +231,7 @@ interface NetPreset {
   label: string;
   badge: string;
   tip: string;
-  dims: [number, number, number]; // [W, H, D]
+  dims: [number, number, number];
   root: NetNodeSpec;
 }
 
@@ -545,6 +527,48 @@ function makeFaceTexture(
   return tex;
 }
 
+function makeClockDialTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 512, 512);
+
+  const cx = 256;
+  const cy = 256;
+  for (let i = 0; i < 60; i++) {
+    const ang = (i / 60) * Math.PI * 2 - Math.PI / 2;
+    const isHour = i % 5 === 0;
+    const r1 = isHour ? 210 : 226;
+    const r2 = 240;
+    ctx.strokeStyle = isHour ? "#0f172a" : "#94a3b8";
+    ctx.lineWidth = isHour ? 6 : 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+    ctx.lineTo(cx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "bold 40px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (let h = 1; h <= 12; h++) {
+    const ang = (h / 12) * Math.PI * 2 - Math.PI / 2;
+    const r = 172;
+    ctx.fillText(String(h), cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /* ==================== Three.js Viewport Shell ==================== */
 
 interface ThreeViewportProps {
@@ -557,9 +581,15 @@ interface ThreeViewportProps {
   }) => (() => void) | void;
   className?: string;
   hintText?: string;
+  heightClass?: string;
 }
 
-function ThreeViewport({ onInit, className, hintText }: ThreeViewportProps) {
+function ThreeViewport({
+  onInit,
+  className,
+  hintText,
+  heightClass = "h-[350px]",
+}: ThreeViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
@@ -602,10 +632,9 @@ function ThreeViewport({ onInit, className, hintText }: ThreeViewportProps) {
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.minDistance = 2.8;
-    controls.maxDistance = 18;
+    controls.maxDistance = 20;
     controls.maxPolarAngle = Math.PI * 0.88;
 
-    // Bright studio lighting
     const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.15);
     scene.add(hemi);
     const dirLight = new THREE.DirectionalLight(0xffffff, 0.95);
@@ -671,7 +700,7 @@ function ThreeViewport({ onInit, className, hintText }: ThreeViewportProps) {
           当前环境未启用 WebGL 硬件加速，已显示下方实时数值模型
         </div>
         <div className="mt-1 text-slate-500">
-          在 Chrome / Safari / Edge 浏览器中打开即可 360° 旋转、折叠与点击搭积木。
+          在 Chrome / Safari / Edge 浏览器中打开即可 360° 旋转、折叠与交互操作。
         </div>
       </div>
     );
@@ -684,7 +713,13 @@ function ThreeViewport({ onInit, className, hintText }: ThreeViewportProps) {
         className
       )}
     >
-      <div ref={containerRef} className="h-[340px] w-full cursor-grab active:cursor-grabbing" />
+      <div
+        ref={containerRef}
+        className={cn(
+          "w-full cursor-grab active:cursor-grabbing transition-[height] duration-200",
+          heightClass
+        )}
+      />
       {hintText && (
         <div className="pointer-events-none absolute bottom-2 left-2.5 rounded-full bg-white/85 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs backdrop-blur-xs">
           🖱️ {hintText}
@@ -696,8 +731,16 @@ function ThreeViewport({ onInit, className, hintText }: ThreeViewportProps) {
 
 /* ==================== Lab 1: 3D Cube / Cuboid Net Folder ==================== */
 
-function CubeNetLab() {
-  const [presetId, setPresetId] = useState("141_cross");
+function CubeNetLab({
+  heightClass,
+  defaultCuboid = false,
+}: {
+  heightClass: string;
+  defaultCuboid?: boolean;
+}) {
+  const [presetId, setPresetId] = useState(
+    defaultCuboid ? "cuboid_custom" : "141_cross"
+  );
   const [foldPct, setFoldPct] = useState(35);
   const [autoFold, setAutoFold] = useState(false);
   const [wireframe, setWireframe] = useState(false);
@@ -705,6 +748,10 @@ function CubeNetLab() {
   const [cuboidW, setCuboidW] = useState(2.4);
   const [cuboidD, setCuboidD] = useState(1.6);
   const [cuboidH, setCuboidH] = useState(1.2);
+
+  useEffect(() => {
+    setPresetId(defaultCuboid ? "cuboid_custom" : "141_cross");
+  }, [defaultCuboid]);
 
   const presets = useMemo(
     () => buildNetPresets(cuboidW, cuboidH, cuboidD),
@@ -715,7 +762,6 @@ function CubeNetLab() {
     [presets, presetId]
   );
 
-  // Refs for smooth imperative updates without recreating WebGL context
   const hingesRef = useRef<Array<{ pivot: THREE.Group; edge: HingeEdge }>>([]);
   const faceMeshesRef = useRef<
     Map<FaceId, { mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; subLabel: string }>
@@ -730,7 +776,6 @@ function CubeNetLab() {
   const wireframeRef = useRef(wireframe);
   wireframeRef.current = wireframe;
 
-  // Auto-fold animation loop
   useEffect(() => {
     if (!autoFold) return;
     const timer = window.setInterval(() => {
@@ -825,7 +870,6 @@ function CubeNetLab() {
     [preset]
   );
 
-  // Apply fold angle whenever foldPct or preset changes
   const applyFoldAngle = useCallback((pct: number) => {
     const theta = (pct / 100) * (Math.PI / 2);
     for (const h of hingesRef.current) {
@@ -836,7 +880,6 @@ function CubeNetLab() {
     }
   }, []);
 
-  // Apply face highlight & opacity
   const applyFaceStyle = useCallback(
     (sel: FaceId | null, wire: boolean) => {
       const opp = sel ? FACE_META[sel].opposite : null;
@@ -938,7 +981,6 @@ function CubeNetLab() {
 
   return (
     <div className="space-y-3">
-      {/* Net Preset Selector */}
       <div className="flex flex-wrap gap-1.5">
         {presets.map((p) => (
           <button
@@ -965,13 +1007,12 @@ function CubeNetLab() {
         ))}
       </div>
 
-      {/* 3D Canvas */}
       <ThreeViewport
         onInit={handleInit}
+        heightClass={heightClass}
         hintText="左键拖动 360° 旋转 · 滚轮缩放 · 点击任意面高亮它的「相对面」"
       />
 
-      {/* Fold Slider + Controls */}
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 md:grid-cols-2">
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs font-bold text-indigo-900">
@@ -1036,7 +1077,6 @@ function CubeNetLab() {
           </div>
         </div>
 
-        {/* Opposite face explorer + metrics */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="font-bold text-slate-700">🎯 找相对面：</span>
@@ -1066,17 +1106,12 @@ function CubeNetLab() {
             </div>
           )}
           <div className="flex flex-wrap gap-2 text-xs">
-            <Badge variant="default">
-              表面积 S = {sa.toFixed(1)} cm²
-            </Badge>
-            <Badge variant="teal">
-              体积 V = {vol.toFixed(1)} cm³
-            </Badge>
+            <Badge variant="default">表面积 S = {sa.toFixed(1)} cm²</Badge>
+            <Badge variant="teal">体积 V = {vol.toFixed(1)} cm³</Badge>
           </div>
         </div>
       </div>
 
-      {/* Custom Cuboid Sliders */}
       {preset.id === "cuboid_custom" && (
         <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3 text-xs">
           <label className="space-y-1">
@@ -1160,12 +1195,10 @@ function ProjectionGrid({
   );
 }
 
-function CubeBlocksLab() {
+function CubeBlocksLab({ heightClass }: { heightClass: string }) {
   const [blocks, setBlocks] = useState<BlockCoord[]>(BLOCK_PRESETS.stairs.blocks);
   const [toolMode, setToolMode] = useState<"add" | "remove">("add");
 
-  const blocksRef = useRef<BlockCoord[]>(blocks);
-  blocksRef.current = blocks;
   const toolModeRef = useRef(toolMode);
   toolModeRef.current = toolMode;
 
@@ -1221,10 +1254,7 @@ function CubeBlocksLab() {
       scene.add(grid);
 
       const floorGeom = new THREE.PlaneGeometry(4, 4);
-      const floorMat = new THREE.MeshStandardMaterial({
-        color: 0xf1f5f9,
-        roughness: 0.9,
-      });
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9 });
       const floor = new THREE.Mesh(floorGeom, floorMat);
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = -0.005;
@@ -1272,9 +1302,7 @@ function CubeBlocksLab() {
           const nz = coord[2] + Math.round(n.z);
           if (nx >= 0 && nx < 4 && ny >= 0 && ny < 4 && nz >= 0 && nz < 4) {
             setBlocks((prev) => {
-              if (prev.some(([bx, by, bz]) => bx === nx && by === ny && bz === nz)) {
-                return prev;
-              }
+              if (prev.some(([bx, by, bz]) => bx === nx && by === ny && bz === nz)) return prev;
               return [...prev, [nx, ny, nz] as const];
             });
           }
@@ -1289,9 +1317,7 @@ function CubeBlocksLab() {
             const gz = Math.floor(pt.z + 2);
             if (gx >= 0 && gx < 4 && gz >= 0 && gz < 4) {
               setBlocks((prev) => {
-                if (prev.some(([bx, by, bz]) => bx === gx && by === 0 && bz === gz)) {
-                  return prev;
-                }
+                if (prev.some(([bx, by, bz]) => bx === gx && by === 0 && bz === gz)) return prev;
                 return [...prev, [gx, 0, gz] as const];
               });
             }
@@ -1325,7 +1351,6 @@ function CubeBlocksLab() {
 
   return (
     <div className="space-y-3">
-      {/* Toolbar: Presets + Add/Remove + Viewpoints */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
           {Object.entries(BLOCK_PRESETS).map(([k, item]) => (
@@ -1369,7 +1394,6 @@ function CubeBlocksLab() {
         </div>
       </div>
 
-      {/* Camera View Presets */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <span className="font-bold text-slate-600">📷 一键切视角：</span>
         <Button size="sm" variant="outline" className="h-6 text-[11px]" onClick={() => setCameraPreset([5.4, 4.6, 6.0])}>
@@ -1386,13 +1410,12 @@ function CubeBlocksLab() {
         </Button>
       </div>
 
-      {/* 3D Canvas */}
       <ThreeViewport
         onInit={handleInit}
+        heightClass={heightClass}
         hintText="点击积木表面或底板即可叠加 1 cm³ 积木 · 按住 Shift 点击或切拆除模式可移除"
       />
 
-      {/* Live Metrics + Synchronized 2D 3-Views */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
         <div className="lg:col-span-5 rounded-xl border border-blue-100 bg-blue-50/50 p-3 flex flex-col justify-between gap-2">
           <div className="text-xs font-extrabold text-blue-900">
@@ -1404,15 +1427,11 @@ function CubeBlocksLab() {
               <div className="text-[10.5px] font-semibold text-slate-500">体积 (cm³)</div>
             </div>
             <div className="rounded-lg bg-white p-2 border border-teal-100">
-              <div className="text-lg font-black text-teal-700">
-                {metrics.totalSurfaceArea}
-              </div>
+              <div className="text-lg font-black text-teal-700">{metrics.totalSurfaceArea}</div>
               <div className="text-[10.5px] font-semibold text-slate-500">总表面积 (cm²)</div>
             </div>
             <div className="rounded-lg bg-white p-2 border border-amber-100">
-              <div className="text-lg font-black text-amber-700">
-                {metrics.exposedSurfaceArea}
-              </div>
+              <div className="text-lg font-black text-amber-700">{metrics.exposedSurfaceArea}</div>
               <div className="text-[10.5px] font-semibold text-slate-500">露在外面的面</div>
             </div>
           </div>
@@ -1433,13 +1452,23 @@ function CubeBlocksLab() {
 
 /* ==================== Lab 3: 3D Cylinder Unroll & Cone 3:1 Pour ==================== */
 
-function CylinderConeLab() {
-  const [subMode, setSubMode] = useState<"unroll" | "pour">("unroll");
+function CylinderConeLab({
+  heightClass,
+  defaultSubMode = "unroll",
+}: {
+  heightClass: string;
+  defaultSubMode?: "unroll" | "pour";
+}) {
+  const [subMode, setSubMode] = useState<"unroll" | "pour">(defaultSubMode);
   const [radius, setRadius] = useState(1.2);
   const [height, setHeight] = useState(2.6);
   const [unrollPct, setUnrollPct] = useState(30);
   const [autoUnroll, setAutoUnroll] = useState(false);
   const [pourCount, setPourCount] = useState(1);
+
+  useEffect(() => {
+    setSubMode(defaultSubMode);
+  }, [defaultSubMode]);
 
   const metrics = useMemo(
     () => computeCylinderConeMetrics(radius, height, pourCount),
@@ -1496,7 +1525,6 @@ function CylinderConeLab() {
     []
   );
 
-  // Rebuild geometry cleanly when parameters change
   useEffect(() => {
     const group = rootGroupRef.current;
     if (!group) return;
@@ -1547,10 +1575,8 @@ function CylinderConeLab() {
         transparent: true,
         opacity: 0.88,
       });
-      const sideMesh = new THREE.Mesh(sideGeom, sideMat);
-      group.add(sideMesh);
+      group.add(new THREE.Mesh(sideGeom, sideMat));
 
-      // Top & bottom lids hinged at the back edge (z = -radius)
       const capGeom = new THREE.CylinderGeometry(radius, radius, 0.05, 48);
       const capMat = new THREE.MeshStandardMaterial({
         color: 0xf59e0b,
@@ -1575,10 +1601,7 @@ function CylinderConeLab() {
       botPivot.add(botCap);
       group.add(botPivot);
     } else {
-      // Equal-base, equal-height cylinder + cone 3:1 water pouring demo
       const spacing = Math.max(radius * 2.5, 3.0);
-
-      // Glass cylinder on left
       const cylX = -spacing / 2;
       const glassMat = new THREE.MeshPhysicalMaterial({
         color: 0xe0f2fe,
@@ -1588,52 +1611,53 @@ function CylinderConeLab() {
         metalness: 0.05,
         side: THREE.DoubleSide,
       });
-      const cylGeom = new THREE.CylinderGeometry(radius, radius, height, 48, 1, false);
-      const cylMesh = new THREE.Mesh(cylGeom, glassMat);
+      const cylMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius, radius, height, 48, 1, false),
+        glassMat
+      );
       cylMesh.position.set(cylX, height / 2, 0);
       group.add(cylMesh);
 
-      // Graduation rings at 1/3, 2/3, 3/3
       for (const frac of [1 / 3, 2 / 3, 1]) {
-        const ringGeom = new THREE.TorusGeometry(radius + 0.015, 0.02, 10, 48);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: pourCount / 3 >= frac - 0.01 ? 0x0284c7 : 0x94a3b8,
-        });
-        const ring = new THREE.Mesh(ringGeom, ringMat);
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(radius + 0.015, 0.02, 10, 48),
+          new THREE.MeshBasicMaterial({
+            color: pourCount / 3 >= frac - 0.01 ? 0x0284c7 : 0x94a3b8,
+          })
+        );
         ring.rotation.x = Math.PI / 2;
         ring.position.set(cylX, height * frac, 0);
         group.add(ring);
       }
 
-      // Water column inside cylinder
       if (pourCount > 0) {
         const fillH = Math.max(0.05, height * (pourCount / 3));
-        const waterGeom = new THREE.CylinderGeometry(radius - 0.04, radius - 0.04, fillH, 48);
-        const waterMat = new THREE.MeshStandardMaterial({
-          color: 0x0ea5e9,
-          transparent: true,
-          opacity: 0.78,
-          roughness: 0.15,
-        });
-        const waterMesh = new THREE.Mesh(waterGeom, waterMat);
+        const waterMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(radius - 0.04, radius - 0.04, fillH, 48),
+          new THREE.MeshStandardMaterial({
+            color: 0x0ea5e9,
+            transparent: true,
+            opacity: 0.78,
+            roughness: 0.15,
+          })
+        );
         waterMesh.position.set(cylX, fillH / 2 + 0.02, 0);
         group.add(waterMesh);
       }
 
-      // Equal-base, equal-height cone on right
       const coneX = spacing / 2;
-      const coneGeom = new THREE.ConeGeometry(radius, height, 48);
-      const coneMat = new THREE.MeshStandardMaterial({
-        color: 0xf97316,
-        transparent: true,
-        opacity: 0.82,
-        roughness: 0.3,
-      });
-      const coneMesh = new THREE.Mesh(coneGeom, coneMat);
+      const coneMesh = new THREE.Mesh(
+        new THREE.ConeGeometry(radius, height, 48),
+        new THREE.MeshStandardMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.82,
+          roughness: 0.3,
+        })
+      );
       coneMesh.position.set(coneX, height / 2, 0);
       group.add(coneMesh);
 
-      // Base reference ring to highlight "等底等高"
       const baseRing = new THREE.Mesh(
         new THREE.TorusGeometry(radius + 0.02, 0.025, 10, 48),
         new THREE.MeshBasicMaterial({ color: 0xea580c })
@@ -1646,7 +1670,6 @@ function CylinderConeLab() {
 
   return (
     <div className="space-y-3">
-      {/* Sub-mode switcher */}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
@@ -1670,10 +1693,10 @@ function CylinderConeLab() {
 
       <ThreeViewport
         onInit={handleInit}
+        heightClass={heightClass}
         hintText="拖动鼠标 360° 观察圆柱侧面展开矩形与等底等高圆锥水位刻度"
       />
 
-      {/* Controls */}
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 md:grid-cols-2">
         <div className="space-y-2 text-xs">
           <label className="block space-y-1">
@@ -1777,7 +1800,7 @@ function CylinderConeLab() {
   );
 }
 
-/* ==================== Lab 4: 3D Fraction Pizza / Wedge Comparison ==================== */
+/* ==================== Lab 4: 3D Fraction Pizza (Compare & Add Modes) ==================== */
 
 function createWedgeGeometry(
   innerR: number,
@@ -1801,11 +1824,28 @@ function createWedgeGeometry(
   });
 }
 
-function Fraction3DLab() {
+function Fraction3DLab({
+  heightClass,
+  defaultSubMode = "add",
+}: {
+  heightClass: string;
+  defaultSubMode?: "compare" | "add";
+}) {
+  const [subMode, setSubMode] = useState<"compare" | "add">(defaultSubMode);
+  // Add mode states
   const [denom, setDenom] = useState(8);
   const [partA, setPartA] = useState(3);
   const [partB, setPartB] = useState(1);
   const [showMisconception, setShowMisconception] = useState(true);
+  // Compare mode states
+  const [leftDen, setLeftDen] = useState(4);
+  const [leftNum, setLeftNum] = useState(1);
+  const [rightDen, setRightDen] = useState(8);
+  const [rightNum, setRightNum] = useState(1);
+
+  useEffect(() => {
+    setSubMode(defaultSubMode);
+  }, [defaultSubMode]);
 
   const safeA = Math.min(partA, denom - 1);
   const safeB = Math.min(partB, denom - safeA);
@@ -1813,6 +1853,13 @@ function Fraction3DLab() {
   const g = gcd(sumNum, denom);
   const simpNum = sumNum / g;
   const simpDen = denom / g;
+
+  const safeLeftNum = Math.min(leftNum, leftDen);
+  const safeRightNum = Math.min(rightNum, rightDen);
+  const leftVal = safeLeftNum / leftDen;
+  const rightVal = safeRightNum / rightDen;
+  const cmpSymbol =
+    Math.abs(leftVal - rightVal) < 1e-6 ? "=" : leftVal > rightVal ? ">" : "<";
 
   const groupRef = useRef<THREE.Group | null>(null);
   const [sceneReadyTick, setSceneReadyTick] = useState(0);
@@ -1853,12 +1900,13 @@ function Fraction3DLab() {
       aCount: number,
       bCount: number,
       radius: number,
-      trayColor: number
+      trayColor: number,
+      colorA = 0x3b82f6,
+      colorB = 0xf59e0b
     ) => {
       const pie = new THREE.Group();
       pie.position.set(cx, 0, 0);
 
-      // Ceramic base tray
       const tray = new THREE.Mesh(
         new THREE.CylinderGeometry(radius + 0.18, radius + 0.24, 0.12, 48),
         new THREE.MeshStandardMaterial({ color: trayColor, roughness: 0.65 })
@@ -1875,7 +1923,7 @@ function Fraction3DLab() {
         const isA = i < aCount;
         const isB = i >= aCount && i < aCount + bCount;
         const mat = new THREE.MeshStandardMaterial({
-          color: isA ? 0x3b82f6 : isB ? 0xf59e0b : 0xe2e8f0,
+          color: isA ? colorA : isB ? colorB : 0xe2e8f0,
           roughness: 0.35,
           transparent: !isA && !isB,
           opacity: isA || isB ? 0.96 : 0.42,
@@ -1888,100 +1936,903 @@ function Fraction3DLab() {
       group.add(pie);
     };
 
-    if (showMisconception) {
+    if (subMode === "compare") {
+      buildPie(-2.15, leftDen, safeLeftNum, 0, 1.65, 0xeff6ff, 0x2563eb);
+      buildPie(2.15, rightDen, safeRightNum, 0, 1.65, 0xfffbeb, 0xf59e0b);
+    } else if (showMisconception) {
       buildPie(-2.15, denom, safeA, safeB, 1.65, 0xfffbeb);
       buildPie(2.15, denom * 2, safeA, safeB, 1.65, 0xfff1f2);
     } else {
       buildPie(0, denom, safeA, safeB, 2.0, 0xfffbeb);
     }
-  }, [denom, safeA, safeB, showMisconception, sceneReadyTick]);
+  }, [
+    subMode,
+    denom,
+    safeA,
+    safeB,
+    showMisconception,
+    leftDen,
+    safeLeftNum,
+    rightDen,
+    safeRightNum,
+    sceneReadyTick,
+  ]);
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="font-bold text-slate-700">🍕 平均切几份 (分母)：</span>
-          {[4, 6, 8, 10, 12].map((d) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant={subMode === "compare" ? "default" : "outline"}
+            onClick={() => setSubMode("compare")}
+            className="h-7.5 text-xs"
+          >
+            ⚖️ 认识分数 & 双盘比大小
+          </Button>
+          <Button
+            size="sm"
+            variant={subMode === "add" ? "teal" : "outline"}
+            onClick={() => setSubMode("add")}
+            className="h-7.5 text-xs"
+          >
+            ➕ 同分母分数加法 & 避坑对比
+          </Button>
+        </div>
+
+        {subMode === "add" && (
+          <Button
+            size="sm"
+            variant={showMisconception ? "destructive" : "outline"}
+            onClick={() => setShowMisconception((v) => !v)}
+            className="h-7 text-xs"
+          >
+            🕵️ {showMisconception ? "已开启：对比小迷糊错解" : "开启对比：分母相加错在哪"}
+          </Button>
+        )}
+      </div>
+
+      <ThreeViewport
+        onInit={handleInit}
+        heightClass={heightClass}
+        hintText={
+          subMode === "compare"
+            ? "左盘 vs 右盘 3D 立体比大小 · 看看为什么平均分得越多，每份反而越小！"
+            : "左盘 = 正确同分母相加 · 右盘 = 错误「分母相加」导致每块缩小一半！"
+        }
+      />
+
+      {subMode === "compare" ? (
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 md:grid-cols-3 text-xs">
+          <div className="space-y-1.5">
+            <div className="font-bold text-blue-700">
+              🔵 左盘分数：{safeLeftNum}/{leftDen}
+            </div>
+            <label className="block">
+              <span>平均切 {leftDen} 份（分母）</span>
+              <input
+                type="range"
+                min={2}
+                max={12}
+                value={leftDen}
+                onChange={(e) => {
+                  const d = Number(e.target.value);
+                  setLeftDen(d);
+                  if (leftNum > d) setLeftNum(d);
+                }}
+                className="w-full accent-blue-600"
+              />
+            </label>
+            <label className="block">
+              <span>取 {safeLeftNum} 份（分子）</span>
+              <input
+                type="range"
+                min={1}
+                max={leftDen}
+                value={safeLeftNum}
+                onChange={(e) => setLeftNum(Number(e.target.value))}
+                className="w-full accent-blue-600"
+              />
+            </label>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="font-bold text-amber-700">
+              🟠 右盘分数：{safeRightNum}/{rightDen}
+            </div>
+            <label className="block">
+              <span>平均切 {rightDen} 份（分母）</span>
+              <input
+                type="range"
+                min={2}
+                max={12}
+                value={rightDen}
+                onChange={(e) => {
+                  const d = Number(e.target.value);
+                  setRightDen(d);
+                  if (rightNum > d) setRightNum(d);
+                }}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="block">
+              <span>取 {safeRightNum} 份（分子）</span>
+              <input
+                type="range"
+                min={1}
+                max={rightDen}
+                value={safeRightNum}
+                onChange={(e) => setRightNum(Number(e.target.value))}
+                className="w-full accent-amber-500"
+              />
+            </label>
+          </div>
+
+          <div className="rounded-lg bg-white p-3 border border-slate-200 flex flex-col justify-center gap-1.5">
+            <div className="text-base font-black text-center text-slate-900">
+              <span className="text-blue-700">{safeLeftNum}/{leftDen}</span>{" "}
+              <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-amber-800">
+                {cmpSymbol}
+              </span>{" "}
+              <span className="text-amber-700">{safeRightNum}/{rightDen}</span>
+            </div>
+            <div className="text-slate-600 leading-relaxed">
+              💡 <strong>口诀：</strong>分子相同比「每份大小」，分母越大份数越多，每一块反而<strong>越小</strong>；分母相同比分子，拿的块多就更大！
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-bold text-slate-700">🍕 平均切几份 (分母)：</span>
+            {[4, 6, 8, 10, 12].map((d) => (
+              <Button
+                key={d}
+                size="sm"
+                variant={denom === d ? "default" : "outline"}
+                onClick={() => {
+                  setDenom(d);
+                  setPartA((a) => Math.min(a, d - 1));
+                  setPartB((b) => Math.min(b, Math.max(1, d - Math.min(partA, d - 1))));
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                {d} 份
+              </Button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 md:grid-cols-2 text-xs">
+            <div className="space-y-2">
+              <label className="block space-y-1">
+                <span className="font-bold text-blue-700">🔵 蓝色部分：{safeA}/{denom}</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={Math.max(1, denom - 1)}
+                  value={safeA}
+                  onChange={(e) => {
+                    const nextA = Number(e.target.value);
+                    setPartA(nextA);
+                    if (nextA + partB > denom) setPartB(Math.max(0, denom - nextA));
+                  }}
+                  className="w-full accent-blue-600"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-bold text-amber-700">🟠 橙色部分：{safeB}/{denom}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0, denom - safeA)}
+                  value={safeB}
+                  onChange={(e) => setPartB(Number(e.target.value))}
+                  className="w-full accent-amber-500"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5 rounded-lg bg-white p-2.5 border border-slate-200">
+              <div className="font-extrabold text-green-700">
+                ✅ 正确结果（左盘）：{safeA}/{denom} + {safeB}/{denom} = {sumNum}/{denom}
+                {g > 1 ? ` = ${simpNum}/${simpDen}（已约分）` : ""}
+              </div>
+              {showMisconception && (
+                <div className="text-rose-700">
+                  ❌ 小迷糊错解（右盘）：分子分母乱相加 → {sumNum}/{denom * 2}（每块缩小一半，明显比左盘少！）
+                </div>
+              )}
+              <div className="text-slate-500">
+                💡 口诀：同分母分数相加，<strong>分母不变</strong>，只把<strong>分子相加</strong>！
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ==================== Lab 5: 3D Interactive Clock (时、分、秒) ==================== */
+
+function Clock3DLab({ heightClass }: { heightClass: string }) {
+  const [startHour, setStartHour] = useState(8);
+  const [startMin, setStartMin] = useState(15);
+  const [elapsedMin, setElapsedMin] = useState(25);
+  const [seconds, setSeconds] = useState(0);
+  const [running, setRunning] = useState(false);
+
+  const totalEndMin = startHour * 60 + startMin + elapsedMin;
+  const endHour = ((Math.floor(totalEndMin / 60) - 1 + 12) % 12) + 1;
+  const endMin = totalEndMin % 60;
+
+  const groupRef = useRef<THREE.Group | null>(null);
+  const [sceneReadyTick, setSceneReadyTick] = useState(0);
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      setSeconds((s) => {
+        if (s >= 59) {
+          setElapsedMin((m) => (m < 90 ? m + 1 : 0));
+          return 0;
+        }
+        return s + 1;
+      });
+    }, 120);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  const handleInit = useCallback(
+    ({
+      scene,
+      camera,
+      controls,
+    }: {
+      scene: THREE.Scene;
+      camera: THREE.PerspectiveCamera;
+      controls: OrbitControls;
+    }) => {
+      camera.position.set(0, 1.4, 6.2);
+      controls.target.set(0, 0, 0);
+
+      const group = new THREE.Group();
+      scene.add(group);
+      groupRef.current = group;
+      setSceneReadyTick((t) => t + 1);
+
+      return () => {
+        groupRef.current = null;
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    clearAndDisposeGroup(group);
+
+    // Outer 3D clock rim
+    const rim = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.35, 2.45, 0.36, 64),
+      new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.35 })
+    );
+    rim.rotation.x = Math.PI / 2;
+    rim.position.z = -0.18;
+    group.add(rim);
+
+    // Dial face with numbers
+    const dialTex = makeClockDialTexture();
+    const dial = new THREE.Mesh(
+      new THREE.CircleGeometry(2.18, 64),
+      new THREE.MeshStandardMaterial({
+        map: dialTex || undefined,
+        color: 0xffffff,
+        roughness: 0.6,
+      })
+    );
+    dial.position.z = 0.01;
+    group.add(dial);
+
+    // Elapsed minutes glowing sector on dial
+    if (elapsedMin > 0) {
+      const startAng = Math.PI / 2 - (startMin / 60) * Math.PI * 2;
+      const sweep = Math.min(elapsedMin, 60) / 60 * Math.PI * 2;
+      const secShape = new THREE.Shape();
+      secShape.moveTo(0, 0);
+      secShape.absarc(0, 0, 1.85, startAng, startAng - sweep, true);
+      secShape.lineTo(0, 0);
+      const secMesh = new THREE.Mesh(
+        new THREE.ShapeGeometry(secShape, 48),
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.32,
+          side: THREE.DoubleSide,
+        })
+      );
+      secMesh.position.z = 0.03;
+      group.add(secMesh);
+    }
+
+    // Hour hand (continuous rotation linked to minutes)
+    const hourAngle = -(((endHour % 12) + endMin / 60) / 12) * Math.PI * 2;
+    const hourPivot = new THREE.Group();
+    hourPivot.rotation.z = hourAngle;
+    const hourHand = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 1.15, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3 })
+    );
+    hourHand.position.set(0, 0.48, 0.08);
+    hourPivot.add(hourHand);
+    group.add(hourPivot);
+
+    // Minute hand
+    const minAngle = -((endMin + seconds / 60) / 60) * Math.PI * 2;
+    const minPivot = new THREE.Group();
+    minPivot.rotation.z = minAngle;
+    const minHand = new THREE.Mesh(
+      new THREE.BoxGeometry(0.09, 1.62, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.3 })
+    );
+    minHand.position.set(0, 0.72, 0.14);
+    minPivot.add(minHand);
+    group.add(minPivot);
+
+    // Second hand
+    const secAngle = -(seconds / 60) * Math.PI * 2;
+    const secPivot = new THREE.Group();
+    secPivot.rotation.z = secAngle;
+    const secHand = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 1.85, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.3 })
+    );
+    secHand.position.set(0, 0.78, 0.2);
+    secPivot.add(secHand);
+    group.add(secPivot);
+
+    // Center cap
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.14, 0.12, 24),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.2, roughness: 0.3 })
+    );
+    cap.rotation.x = Math.PI / 2;
+    cap.position.z = 0.22;
+    group.add(cap);
+  }, [startMin, elapsedMin, endHour, endMin, seconds, sceneReadyTick]);
+
+  const fmtTime = (h: number, m: number) =>
+    `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          <Button
+            size="sm"
+            variant={running ? "destructive" : "default"}
+            onClick={() => setRunning((v) => !v)}
+            className="h-7.5 text-xs"
+          >
+            {running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {running ? "暂停走针" : "演示秒针转1圈=1分"}
+          </Button>
+          {[5, 15, 30, 60].map((step) => (
             <Button
-              key={d}
+              key={step}
               size="sm"
-              variant={denom === d ? "default" : "outline"}
-              onClick={() => {
-                setDenom(d);
-                setPartA((a) => Math.min(a, d - 1));
-                setPartB((b) => Math.min(b, Math.max(1, d - Math.min(partA, d - 1))));
-              }}
-              className="h-7 px-2.5 text-xs"
+              variant="outline"
+              onClick={() => setElapsedMin((m) => Math.min(90, m + step))}
+              className="h-7.5 text-xs"
             >
-              {d} 份
+              +{step}分
             </Button>
           ))}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setRunning(false);
+              setElapsedMin(0);
+              setSeconds(0);
+            }}
+            className="h-7.5 text-xs text-slate-500"
+          >
+            <RotateCcw className="h-3 w-3" /> 归零
+          </Button>
+        </div>
+
+        <Badge variant="default" className="text-xs font-mono">
+          ⏰ {fmtTime(endHour, endMin)}:{String(seconds).padStart(2, "0")}
+        </Badge>
+      </div>
+
+      <ThreeViewport
+        onInit={handleInit}
+        heightClass={heightClass}
+        hintText="拖动观察立体表盘 · 红色细针=秒针（走1圈=1分） · 蓝色长针=分针 · 黑色短针=时针"
+      />
+
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-blue-100 bg-blue-50/40 p-3 md:grid-cols-2 text-xs">
+        <div className="space-y-2">
+          <label className="block space-y-0.5">
+            <span className="font-bold text-slate-700">开始时刻：{fmtTime(startHour, startMin)}</span>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="range"
+                min={1}
+                max={12}
+                value={startHour}
+                onChange={(e) => setStartHour(Number(e.target.value))}
+                className="w-full accent-slate-700"
+                aria-label="开始小时"
+              />
+              <input
+                type="range"
+                min={0}
+                max={55}
+                step={5}
+                value={startMin}
+                onChange={(e) => setStartMin(Number(e.target.value))}
+                className="w-full accent-blue-600"
+                aria-label="开始分钟"
+              />
+            </div>
+          </label>
+          <label className="block space-y-0.5">
+            <span className="font-bold text-sky-700">蓝色扇形 · 经过时间：{elapsedMin} 分钟</span>
+            <input
+              type="range"
+              min={0}
+              max={90}
+              value={elapsedMin}
+              onChange={(e) => setElapsedMin(Number(e.target.value))}
+              className="w-full accent-sky-500"
+              aria-label="经过分钟数"
+            />
+          </label>
+        </div>
+
+        <div className="rounded-lg bg-white p-2.5 border border-blue-100 space-y-1">
+          <div className="font-extrabold text-blue-800">
+            🕒 {fmtTime(startHour, startMin)} ＋ {elapsedMin} 分钟 ＝ {fmtTime(endHour, endMin)}
+          </div>
+          <div className="text-slate-600">
+            1 时 = 60 分 ｜ 1 分 = 60 秒（秒针每走 1 大格 = 5 秒，走完 1 圈分针刚好前进 1 小格！）
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ==================== Lab 6: 3D Fence Perimeter & Tile Area Lab ==================== */
+
+function PerimeterArea3DLab({
+  heightClass,
+  defaultFocus = "perimeter",
+}: {
+  heightClass: string;
+  defaultFocus?: "perimeter" | "area";
+}) {
+  const [lengthA, setLengthA] = useState(5);
+  const [widthB, setWidthB] = useState(3);
+  const [focusView, setFocusView] = useState<"perimeter" | "area" | "both">(
+    defaultFocus
+  );
+
+  useEffect(() => {
+    setFocusView(defaultFocus);
+  }, [defaultFocus]);
+
+  const perimeter = 2 * (lengthA + widthB);
+  const area = lengthA * widthB;
+  const isSquare = lengthA === widthB;
+
+  const groupRef = useRef<THREE.Group | null>(null);
+  const [sceneReadyTick, setSceneReadyTick] = useState(0);
+
+  const handleInit = useCallback(
+    ({
+      scene,
+      camera,
+      controls,
+    }: {
+      scene: THREE.Scene;
+      camera: THREE.PerspectiveCamera;
+      controls: OrbitControls;
+    }) => {
+      camera.position.set(0, 7.2, 6.8);
+      controls.target.set(0, 0.2, 0);
+
+      const grid = new THREE.GridHelper(12, 12, 0xcbd5e1, 0xe2e8f0);
+      scene.add(grid);
+
+      const group = new THREE.Group();
+      scene.add(group);
+      groupRef.current = group;
+      setSceneReadyTick((t) => t + 1);
+
+      return () => {
+        groupRef.current = null;
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    clearAndDisposeGroup(group);
+
+    // 1x1 cm square floor tiles (Area)
+    const tileH = focusView === "area" ? 0.34 : 0.14;
+    const tileGeom = new THREE.BoxGeometry(0.92, tileH, 0.92);
+    const tileEdge = new THREE.EdgesGeometry(tileGeom);
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.3 });
+
+    for (let x = 0; x < lengthA; x++) {
+      for (let z = 0; z < widthB; z++) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: (x + z) % 2 === 0 ? 0x38bdf8 : 0x0ea5e9,
+          roughness: 0.35,
+          transparent: focusView === "perimeter",
+          opacity: focusView === "perimeter" ? 0.32 : 0.95,
+        });
+        const tile = new THREE.Mesh(tileGeom, mat);
+        tile.position.set(
+          x - (lengthA - 1) / 2,
+          tileH / 2,
+          z - (widthB - 1) / 2
+        );
+        tile.add(new THREE.LineSegments(tileEdge, edgeMat));
+        group.add(tile);
+      }
+    }
+
+    // 3D Outer Fence Rails (Perimeter = 2a + 2b)
+    const fenceH = focusView === "perimeter" ? 0.56 : 0.26;
+    const fenceMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      roughness: 0.35,
+      transparent: focusView === "area",
+      opacity: focusView === "area" ? 0.28 : 0.98,
+    });
+    const halfW = lengthA / 2;
+    const halfD = widthB / 2;
+
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(lengthA + 0.14, fenceH, 0.14), fenceMat);
+    topRail.position.set(0, fenceH / 2, -halfD - 0.07);
+    const botRail = topRail.clone();
+    botRail.position.set(0, fenceH / 2, halfD + 0.07);
+
+    const leftRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, fenceH, widthB + 0.14), fenceMat);
+    leftRail.position.set(-halfW - 0.07, fenceH / 2, 0);
+    const rightRail = leftRail.clone();
+    rightRail.position.set(halfW + 0.07, fenceH / 2, 0);
+
+    group.add(topRail, botRail, leftRail, rightRail);
+  }, [lengthA, widthB, focusView, sceneReadyTick]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          <Button
+            size="sm"
+            variant={focusView === "perimeter" ? "amber" : "outline"}
+            onClick={() => setFocusView("perimeter")}
+            className="h-7.5 text-xs"
+          >
+            🚧 聚焦周长（橙色围栏绕一圈）
+          </Button>
+          <Button
+            size="sm"
+            variant={focusView === "area" ? "default" : "outline"}
+            onClick={() => setFocusView("area")}
+            className="h-7.5 text-xs"
+          >
+            🧱 聚焦面积（蓝色铺满几块砖）
+          </Button>
+          <Button
+            size="sm"
+            variant={focusView === "both" ? "teal" : "outline"}
+            onClick={() => setFocusView("both")}
+            className="h-7.5 text-xs"
+          >
+            🔍 同时对比
+          </Button>
         </div>
 
         <Button
           size="sm"
-          variant={showMisconception ? "destructive" : "outline"}
-          onClick={() => setShowMisconception((v) => !v)}
-          className="h-7 text-xs"
+          variant="outline"
+          onClick={() => setWidthB(Math.min(6, lengthA))}
+          className="h-7.5 text-xs"
         >
-          🕵️ {showMisconception ? "已开启：对比小迷糊错解" : "开启对比：分母相加错在哪"}
+          变成正方形 ({Math.min(6, lengthA)}×{Math.min(6, lengthA)})
         </Button>
       </div>
 
       <ThreeViewport
         onInit={handleInit}
-        hintText="左盘 = 正确同分母相加 · 右盘 = 错误「分母相加」导致每块缩小一半！"
+        heightClass={heightClass}
+        hintText="橙色立体围栏 = 周长（绕外框一圈） · 蓝色 1cm² 方砖总数 = 面积（铺满内部）"
       />
 
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 md:grid-cols-2 text-xs">
         <div className="space-y-2">
-          <label className="block space-y-1">
-            <span className="font-bold text-blue-700">
-              🔵 蓝色部分：{safeA}/{denom}
-            </span>
+          <label className="block space-y-0.5">
+            <span className="font-bold text-slate-700">长 a = {lengthA} cm</span>
             <input
               type="range"
-              min={1}
-              max={Math.max(1, denom - 1)}
-              value={safeA}
-              onChange={(e) => {
-                const nextA = Number(e.target.value);
-                setPartA(nextA);
-                if (nextA + partB > denom) setPartB(Math.max(0, denom - nextA));
-              }}
-              className="w-full accent-blue-600"
+              min={2}
+              max={8}
+              value={lengthA}
+              onChange={(e) => setLengthA(Number(e.target.value))}
+              className="w-full accent-orange-500"
             />
           </label>
-          <label className="block space-y-1">
-            <span className="font-bold text-amber-700">
-              🟠 橙色部分：{safeB}/{denom}
-            </span>
+          <label className="block space-y-0.5">
+            <span className="font-bold text-slate-700">宽 b = {widthB} cm</span>
             <input
               type="range"
-              min={0}
-              max={Math.max(0, denom - safeA)}
-              value={safeB}
-              onChange={(e) => setPartB(Number(e.target.value))}
-              className="w-full accent-amber-500"
+              min={2}
+              max={6}
+              value={widthB}
+              onChange={(e) => setWidthB(Number(e.target.value))}
+              className="w-full accent-blue-600"
             />
           </label>
         </div>
 
-        <div className="space-y-1.5 rounded-lg bg-white p-2.5 border border-slate-200">
-          <div className="font-extrabold text-green-700">
-            ✅ 正确结果（左盘）：{safeA}/{denom} + {safeB}/{denom} = {sumNum}/{denom}
-            {g > 1 ? ` = ${simpNum}/${simpDen}（已约分）` : ""}
+        <div className="rounded-lg bg-white p-2.5 border border-slate-200 space-y-1">
+          <div className="font-extrabold text-orange-700">
+            🚧 {isSquare ? "正方形" : "长方形"}周长 C ={" "}
+            {isSquare ? `${lengthA} × 4` : `(${lengthA} + ${widthB}) × 2`} = {perimeter} cm
           </div>
-          {showMisconception && (
-            <div className="text-rose-700">
-              ❌ 小迷糊错解（右盘）：分子分母乱相加 → {sumNum}/{denom * 2}（份数翻倍每块变小一半，明显比左盘少！）
-            </div>
-          )}
+          <div className="font-extrabold text-blue-700">
+            🧱 {isSquare ? "正方形" : "长方形"}面积 S = {lengthA} × {widthB} = {area} cm²（共 {area} 块方砖）
+          </div>
           <div className="text-slate-500">
-            💡 口诀：同分母分数相加，<strong>分母不变</strong>（块的大小不变），只把<strong>分子相加</strong>，结果能约分要约到最简！
+            💡 口诀：<strong>周长是一条线（围栏长度），面积是一大片（地砖块数）</strong>，千万别混用单位！
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ==================== Lab 7: 3D Base-10 Place Value & Multiplication Array ==================== */
+
+function Base10Blocks3DLab({
+  heightClass,
+  defaultSubMode = "place",
+}: {
+  heightClass: string;
+  defaultSubMode?: "place" | "multiply";
+}) {
+  const [subMode, setSubMode] = useState<"place" | "multiply">(defaultSubMode);
+  const [value, setValue] = useState(135);
+  const [colsA, setColsA] = useState(4);
+  const [rowsB, setRowsB] = useState(3);
+
+  useEffect(() => {
+    setSubMode(defaultSubMode);
+  }, [defaultSubMode]);
+
+  const hundreds = Math.floor(value / 100);
+  const tens = Math.floor((value % 100) / 10);
+  const ones = value % 10;
+
+  const groupRef = useRef<THREE.Group | null>(null);
+  const [sceneReadyTick, setSceneReadyTick] = useState(0);
+
+  const handleInit = useCallback(
+    ({
+      scene,
+      camera,
+      controls,
+    }: {
+      scene: THREE.Scene;
+      camera: THREE.PerspectiveCamera;
+      controls: OrbitControls;
+    }) => {
+      camera.position.set(0, 6.2, 8.2);
+      controls.target.set(0, 0.5, 0);
+
+      const grid = new THREE.GridHelper(14, 14, 0xcbd5e1, 0xe2e8f0);
+      scene.add(grid);
+
+      const group = new THREE.Group();
+      scene.add(group);
+      groupRef.current = group;
+      setSceneReadyTick((t) => t + 1);
+
+      return () => {
+        groupRef.current = null;
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    clearAndDisposeGroup(group);
+
+    if (subMode === "place") {
+      // Hundreds flat plates (green, left)
+      const hGeom = new THREE.BoxGeometry(2.2, 0.24, 2.2);
+      const hMat = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.35 });
+      for (let i = 0; i < hundreds; i++) {
+        const mesh = new THREE.Mesh(hGeom, hMat);
+        mesh.position.set(-3.2, 0.14 + i * 0.28, 0);
+        group.add(mesh);
+      }
+
+      // Tens rods (blue, center)
+      const tGeom = new THREE.BoxGeometry(0.24, 0.24, 2.2);
+      const tMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.35 });
+      for (let i = 0; i < tens; i++) {
+        const mesh = new THREE.Mesh(tGeom, tMat);
+        mesh.position.set(-0.9 + i * 0.32, 0.14, 0);
+        group.add(mesh);
+      }
+
+      // Ones unit cubes (amber, right)
+      const oGeom = new THREE.BoxGeometry(0.26, 0.26, 0.26);
+      const oMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 });
+      for (let i = 0; i < ones; i++) {
+        const row = Math.floor(i / 5);
+        const col = i % 5;
+        const mesh = new THREE.Mesh(oGeom, oMat);
+        mesh.position.set(2.5 + col * 0.36, 0.15, -0.4 + row * 0.45);
+        group.add(mesh);
+      }
+    } else {
+      // 3D Multiplication Array (rowsB groups of colsA)
+      const rowPalette = [0x3b82f6, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899, 0x06b6d4, 0xf97316, 0x84cc16];
+      const cubeGeom = new THREE.BoxGeometry(0.76, 0.52, 0.76);
+      const edgeGeom = new THREE.EdgesGeometry(cubeGeom);
+      const edgeMat = new THREE.LineBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.35 });
+
+      for (let r = 0; r < rowsB; r++) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: rowPalette[r % rowPalette.length],
+          roughness: 0.35,
+        });
+        for (let c = 0; c < colsA; c++) {
+          const mesh = new THREE.Mesh(cubeGeom, mat);
+          mesh.position.set(
+            (c - (colsA - 1) / 2) * 0.9,
+            0.28,
+            (r - (rowsB - 1) / 2) * 0.96
+          );
+          mesh.add(new THREE.LineSegments(edgeGeom, edgeMat));
+          group.add(mesh);
+        }
+      }
+    }
+  }, [subMode, hundreds, tens, ones, colsA, rowsB, sceneReadyTick]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          <Button
+            size="sm"
+            variant={subMode === "place" ? "default" : "outline"}
+            onClick={() => setSubMode("place")}
+            className="h-7.5 text-xs"
+          >
+            🧱 十进制百/十/个数位积木
+          </Button>
+          <Button
+            size="sm"
+            variant={subMode === "multiply" ? "teal" : "outline"}
+            onClick={() => setSubMode("multiply")}
+            className="h-7.5 text-xs"
+          >
+            ✖️ 乘法阵列 & 倍的认识
+          </Button>
+        </div>
+
+        {subMode === "place" ? (
+          <div className="flex flex-wrap gap-1">
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setValue((v) => Math.min(499, v + 1))}>
+              +1（试满十进一）
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setValue((v) => Math.min(499, v + 10))}>
+              +10
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setValue(129)}>
+              预置 129
+            </Button>
+          </div>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={() => {
+              const nextCols = rowsB;
+              const nextRows = Math.min(8, colsA);
+              setColsA(nextCols);
+              setRowsB(nextRows);
+            }}
+          >
+            🔄 交换行列（验证交换律）
+          </Button>
+        )}
+      </div>
+
+      <ThreeViewport
+        onInit={handleInit}
+        heightClass={heightClass}
+        hintText={
+          subMode === "place"
+            ? "绿板=百位(100) · 蓝棒=十位(10) · 橙块=个位(1)，点 +1 观察满十进一！"
+            : "每种颜色代表 1 份（一行），直观理解「几个几相加 = 乘法」与倍的关系！"
+        }
+      />
+
+      {subMode === "place" ? (
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 md:grid-cols-2 text-xs">
+          <label className="space-y-1">
+            <span className="font-bold text-slate-700">当前数值：{value}</span>
+            <input
+              type="range"
+              min={1}
+              max={499}
+              value={value}
+              onChange={(e) => setValue(Number(e.target.value))}
+              className="w-full accent-blue-600"
+            />
+          </label>
+          <div className="rounded-lg bg-white p-2.5 border border-slate-200 font-bold text-slate-800">
+            {value} ＝ <span className="text-emerald-700">{hundreds} 个百</span> ＋{" "}
+            <span className="text-blue-700">{tens} 个十</span> ＋{" "}
+            <span className="text-amber-700">{ones} 个一</span>（满 10 个一自动合成 1 条十位棒！）
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 md:grid-cols-2 text-xs">
+          <div className="space-y-2">
+            <label className="block space-y-0.5">
+              <span className="font-bold text-slate-700">每份有几个：{colsA} 个</span>
+              <input
+                type="range"
+                min={1}
+                max={9}
+                value={colsA}
+                onChange={(e) => setColsA(Number(e.target.value))}
+                className="w-full accent-teal-600"
+              />
+            </label>
+            <label className="block space-y-0.5">
+              <span className="font-bold text-slate-700">共有几份（倍数）：{rowsB} 份</span>
+              <input
+                type="range"
+                min={1}
+                max={8}
+                value={rowsB}
+                onChange={(e) => setRowsB(Number(e.target.value))}
+                className="w-full accent-blue-600"
+              />
+            </label>
+          </div>
+          <div className="rounded-lg bg-white p-2.5 border border-slate-200 space-y-1">
+            <div className="font-extrabold text-teal-800">
+              ✖️ {rowsB} 个 {colsA} 相加 ＝ {colsA} × {rowsB} ＝ {colsA * rowsB}
+            </div>
+            <div className="text-slate-600">
+              💡 对应除法：{colsA * rowsB} ÷ {rowsB} = {colsA}（平均分），{colsA * rowsB} 是 {colsA} 的 {rowsB} 倍！
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1990,42 +2841,108 @@ function Fraction3DLab() {
 
 interface Math3DLabStudioProps {
   knowledgeKey?: string;
+  knowledgeKeys?: string[];
+  unitTitle?: string;
+  sectionTitle?: string;
   initialMode?: Math3DMode;
+  expanded?: boolean;
 }
 
 const LAB_TABS: Array<{
   id: Math3DMode;
   label: string;
-  shortDesc: string;
   icon: typeof Box;
 }> = [
-  { id: "cube_net", label: "3D 展开与折叠", shortDesc: "正方体/长方体相对面", icon: Box },
-  { id: "cube_blocks", label: "3D 搭积木三视图", shortDesc: "体积与露在外面的面", icon: Blocks },
-  { id: "cylinder_cone", label: "圆柱展开 & 3:1 倒水", shortDesc: "侧面积与圆锥体积", icon: Cylinder },
-  { id: "fraction_3d", label: "3D 分数切块对比", shortDesc: "秒懂分母为什么不变", icon: PieChart },
+  { id: "cube_net", label: "正方体/长方体展开", icon: Box },
+  { id: "cube_blocks", label: "搭积木三视图", icon: Blocks },
+  { id: "cylinder_cone", label: "圆柱展开 & 圆锥倒水", icon: Cylinder },
+  { id: "fraction_3d", label: "3D 分数切块", icon: PieChart },
+  { id: "perimeter_area_3d", label: "3D 周长与面积", icon: Grid2x2 },
+  { id: "clock_3d", label: "3D 联动钟表", icon: Clock },
+  { id: "base10_3d", label: "3D 数位与乘法阵列", icon: SquareStack },
 ];
 
 export default function Math3DLabStudio({
   knowledgeKey,
+  knowledgeKeys,
+  unitTitle,
+  sectionTitle,
   initialMode,
+  expanded = false,
 }: Math3DLabStudioProps) {
-  const recommended = useMemo(
-    () => recommendMath3DMode(knowledgeKey),
-    [knowledgeKey]
+  const matched = useMemo(
+    () =>
+      matchLessonTo3DLab({
+        knowledgeKey,
+        knowledgeKeys,
+        unitTitle,
+        sectionTitle,
+      }),
+    [knowledgeKey, knowledgeKeys, unitTitle, sectionTitle]
   );
-  const [mode, setMode] = useState<Math3DMode>(initialMode || recommended.mode);
+
+  const [mode, setMode] = useState<Math3DMode>(
+    initialMode || matched.mode || "cube_net"
+  );
+  const [showAllTools, setShowAllTools] = useState(!matched.matched);
 
   useEffect(() => {
-    if (!initialMode) {
-      setMode(recommended.mode);
-    }
-  }, [recommended.mode, initialMode]);
+    const nextMode = initialMode || matched.mode || "cube_net";
+    setMode(nextMode);
+    setShowAllTools(!matched.matched);
+  }, [initialMode, matched.mode, matched.matched]);
+
+  const heightClass = expanded ? "h-[520px]" : "h-[360px]";
 
   return (
     <div className="space-y-3" data-testid="math-3d-lab-studio">
-      {/* Lab Mode Selector Pills */}
+      {/* Lesson-synced banner + optional toolbox switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {matched.matched && mode === matched.mode ? (
+            <Badge variant="default" className="text-[11px] font-bold">
+              🎯 本节同步教具：{matched.matchLabel}
+            </Badge>
+          ) : (
+            <Badge variant="amber" className="text-[11px] font-bold">
+              🧰 自由探索模式（当前浏览其它 3D 教具）
+            </Badge>
+          )}
+          <Badge variant="teal" className="text-[10.5px]">
+            <Sparkles className="h-3 w-3 mr-1" />
+            Three.js 本地渲染 · ¥0
+          </Badge>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {matched.matched && mode !== matched.mode && (
+            <Button
+              size="sm"
+              variant="default"
+              onClick={() => {
+                setMode(matched.mode!);
+                setShowAllTools(false);
+              }}
+              className="h-7 text-xs"
+            >
+              回到本课专属教具
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShowAllTools((v) => !v)}
+            className="h-7 text-xs"
+          >
+            <Wrench className="h-3 w-3" />
+            {showAllTools ? "收起全部 3D 教具栏" : "切换其它 3D 教具"}
+          </Button>
+        </div>
+      </div>
+
+      {/* Full 7-tool selector (collapsed by default when lesson already has an exact match!) */}
+      {showAllTools && (
+        <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2">
           {LAB_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = mode === tab.id;
@@ -2035,7 +2952,7 @@ export default function Math3DLabStudio({
                 type="button"
                 onClick={() => setMode(tab.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-all cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-all cursor-pointer",
                   active
                     ? "border-blue-600 bg-blue-600 text-white shadow-xs"
                     : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50"
@@ -2047,22 +2964,50 @@ export default function Math3DLabStudio({
             );
           })}
         </div>
-        <Badge variant="teal" className="text-[10.5px]">
-          <Sparkles className="h-3 w-3 mr-1" />
-          Three.js 浏览器本地 3D 渲染 · ¥0 算力
-        </Badge>
-      </div>
+      )}
 
       {/* Active 3D Lab */}
-      {mode === "cube_net" && <CubeNetLab />}
-      {mode === "cube_blocks" && <CubeBlocksLab />}
-      {mode === "cylinder_cone" && <CylinderConeLab />}
-      {mode === "fraction_3d" && <Fraction3DLab />}
+      {mode === "cube_net" && (
+        <CubeNetLab
+          heightClass={heightClass}
+          defaultCuboid={matched.subPreset === "cuboid"}
+        />
+      )}
+      {mode === "cube_blocks" && <CubeBlocksLab heightClass={heightClass} />}
+      {mode === "cylinder_cone" && (
+        <CylinderConeLab
+          heightClass={heightClass}
+          defaultSubMode={matched.subPreset === "pour" ? "pour" : "unroll"}
+        />
+      )}
+      {mode === "fraction_3d" && (
+        <Fraction3DLab
+          heightClass={heightClass}
+          defaultSubMode={
+            matched.subPreset === "fraction_compare" ? "compare" : "add"
+          }
+        />
+      )}
+      {mode === "perimeter_area_3d" && (
+        <PerimeterArea3DLab
+          heightClass={heightClass}
+          defaultFocus={matched.subPreset === "area" ? "area" : "perimeter"}
+        />
+      )}
+      {mode === "clock_3d" && <Clock3DLab heightClass={heightClass} />}
+      {mode === "base10_3d" && (
+        <Base10Blocks3DLab
+          heightClass={heightClass}
+          defaultSubMode={
+            matched.subPreset === "base10_multiply" ? "multiply" : "place"
+          }
+        />
+      )}
 
       <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
         <Layers className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
         <span>
-          全本地 WebGL 实时交互，支持触屏双指缩放与鼠标 360° 拖拽；可随时切换上方 4 大 3D 教具辅助课堂讲解。
+          已按本课知识点与标题精准匹配专属 3D 教具，支持鼠标 360° 拖拽、滚轮缩放与触屏互动。
         </span>
       </div>
     </div>

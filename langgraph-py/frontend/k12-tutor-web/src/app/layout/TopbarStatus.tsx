@@ -1,4 +1,17 @@
-import { Activity, Copy, Flame, Menu, MessageCircleQuestion, Sparkles, Star, Volume2 } from "lucide-react";
+import {
+  Activity,
+  Copy,
+  Flame,
+  Maximize2,
+  Menu,
+  MessageCircleQuestion,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Sparkles,
+  Star,
+  Volume2,
+} from "lucide-react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -8,6 +21,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { ROUTE_META } from "@/shared/config/subjects";
 import { useSystemInfo } from "@/shared/hooks/useSystemInfo";
 import { useOverlayStore } from "@/shared/stores/useOverlayStore";
@@ -25,9 +39,14 @@ export function TopbarStatus({ onOpenMobileMenu }: { onOpenMobileMenu: () => voi
   const { pathname } = useLocation();
   const { data: info } = useSystemInfo();
   const openAskTutor = useOverlayStore((s) => s.openAskTutor);
+  const sidebarCollapsed = useOverlayStore((s) => s.sidebarCollapsed);
+  const focusMode = useOverlayStore((s) => s.focusMode);
+  const toggleSidebar = useOverlayStore((s) => s.toggleSidebar);
+  const toggleFocusMode = useOverlayStore((s) => s.toggleFocusMode);
   const baseRoute = "/" + (pathname.split("/")[1] || "lessons");
   const meta = ROUTE_META[baseRoute] || ROUTE_META["/lessons"];
   const gamif = info?.gamification;
+  const sidebarHidden = sidebarCollapsed || focusMode;
 
   const copyLanUrl = async () => {
     const isLocal =
@@ -51,29 +70,70 @@ export function TopbarStatus({ onOpenMobileMenu }: { onOpenMobileMenu: () => voi
   };
 
   return (
-    <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 py-3 backdrop-blur-md lg:px-6">
-      <div className="flex items-center gap-3 min-w-0">
+    <header
+      className={cn(
+        "sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-md lg:px-5 transition-all",
+        focusMode ? "py-2" : "py-2.5"
+      )}
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
         <Button
           variant="outline"
           size="icon"
-          className="lg:hidden shrink-0"
+          className="lg:hidden h-8 w-8 shrink-0"
           onClick={onOpenMobileMenu}
           aria-label="打开导航菜单"
         >
           <Menu className="h-4 w-4" />
         </Button>
+        <Button
+          variant={sidebarHidden ? "default" : "outline"}
+          size="icon"
+          className="hidden lg:inline-flex h-8 w-8 shrink-0"
+          onClick={toggleSidebar}
+          title={sidebarHidden ? "展开左侧主导航栏" : "隐藏左侧主导航栏，增大课堂区"}
+          aria-label={sidebarHidden ? "展开左侧主导航栏" : "隐藏左侧主导航栏"}
+        >
+          {sidebarHidden ? (
+            <PanelLeftOpen className="h-4 w-4" />
+          ) : (
+            <PanelLeftClose className="h-4 w-4" />
+          )}
+        </Button>
         <div className="min-w-0">
-          <h1 className="truncate text-base font-bold text-slate-900 lg:text-[17px]">
+          <h1 className="truncate text-[15px] font-bold text-slate-900 lg:text-base">
             {meta.title}
           </h1>
-          <p className="hidden truncate text-xs text-slate-500 sm:block">
-            {meta.subtitle}
-          </p>
+          {!focusMode && (
+            <p className="hidden truncate text-[11.5px] text-slate-500 sm:block">
+              {meta.subtitle}
+            </p>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        {gamif && (
+        <Button
+          variant={focusMode ? "amber" : "outline"}
+          size="sm"
+          onClick={toggleFocusMode}
+          className="hidden sm:inline-flex text-xs h-8"
+          title={focusMode ? "退出专注大屏模式 (Esc)" : "隐藏所有侧边栏，最大化课堂学习区"}
+        >
+          {focusMode ? (
+            <>
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span>退出大屏</span>
+            </>
+          ) : (
+            <>
+              <Maximize2 className="h-3.5 w-3.5 text-blue-600" />
+              <span>专注大屏</span>
+            </>
+          )}
+        </Button>
+
+        {gamif && !focusMode && (
           <div
             className="hidden sm:inline-flex items-center gap-2 rounded-full border border-amber-200/80 bg-amber-50/80 px-2.5 py-1 text-[11.5px] font-bold text-amber-800"
             title={`Lv.${gamif.level} · 累计 ${gamif.total_xp} XP · 最高连胜 ${gamif.best_streak} 天`}
@@ -93,23 +153,25 @@ export function TopbarStatus({ onOpenMobileMenu }: { onOpenMobileMenu: () => voi
           variant="teal"
           size="sm"
           onClick={() => openAskTutor({ route: pathname })}
-          className="text-xs shadow-xs"
+          className="text-xs shadow-xs h-8"
           title="打开全局伴学侧边栏：随时提问、拍题与管理 L2 学习画像"
         >
           <MessageCircleQuestion className="h-3.5 w-3.5" />
           <span>随时问老师</span>
         </Button>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={copyLanUrl}
-          className="hidden md:inline-flex text-xs"
-          title="点击复制局域网直连地址（手机/iPad 可同网段访问）"
-        >
-          <Copy className="h-3.5 w-3.5 text-teal-600" />
-          <span>局域网直连</span>
-        </Button>
+        {!focusMode && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={copyLanUrl}
+            className="hidden xl:inline-flex text-xs h-8"
+            title="点击复制局域网直连地址（手机/iPad 可同网段访问）"
+          >
+            <Copy className="h-3.5 w-3.5 text-teal-600" />
+            <span>局域网直连</span>
+          </Button>
+        )}
 
         {/* Provider & Telemetry Popover (reserved slot for /api/llm/stats) */}
         <Popover>

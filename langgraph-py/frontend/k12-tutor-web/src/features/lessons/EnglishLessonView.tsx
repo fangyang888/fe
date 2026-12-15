@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Clapperboard,
@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileDown,
   Play,
+  SlidersHorizontal,
   Square,
   Theater,
   Volume2,
@@ -49,6 +50,17 @@ interface EnglishLessonViewProps {
   ttsLive: boolean;
 }
 
+type EnglishSectionKey = "warmup" | "words" | "memory" | "dialogue" | "mistake" | "quiz";
+
+const ENGLISH_SECTIONS: Array<{ key: EnglishSectionKey; label: string }> = [
+  { key: "warmup", label: "热身与课本" },
+  { key: "words", label: "核心单词卡" },
+  { key: "memory", label: "口诀工坊" },
+  { key: "dialogue", label: "多角色对话" },
+  { key: "mistake", label: "纠错避坑" },
+  { key: "quiz", label: "过关微测" },
+];
+
 export function EnglishLessonView({
   pack,
   textbookPages,
@@ -61,6 +73,10 @@ export function EnglishLessonView({
 }: EnglishLessonViewProps) {
   const { studentId, grade, semester } = useProfileStore();
   const openLightbox = useOverlayStore((s) => s.openLightbox);
+  const focusMode = useOverlayStore((s) => s.focusMode);
+  const [hiddenSections, setHiddenSections] = useState<
+    Partial<Record<EnglishSectionKey, boolean>>
+  >({});
   const queryClient = useQueryClient();
   const { playSpeech } = useAudioEngine();
   const {
@@ -99,29 +115,45 @@ export function EnglishLessonView({
     }
   };
 
+  const toggleSection = (key: EnglishSectionKey) =>
+    setHiddenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  const hiddenCount = Object.values(hiddenSections).filter(Boolean).length;
+
   return (
     <div className="space-y-4">
-      {/* Hero */}
-      <div className="rounded-2xl bg-gradient-to-r from-teal-600 via-teal-600 to-blue-600 p-5 text-white shadow-md shadow-teal-600/15">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2">
-            <h2 className="text-lg font-extrabold tracking-tight">
+      {/* Hero (auto-compact in focus mode) */}
+      <div
+        className={cn(
+          "rounded-2xl bg-gradient-to-r from-teal-600 via-teal-600 to-blue-600 text-white shadow-md shadow-teal-600/15 transition-all",
+          focusMode ? "px-4 py-3" : "p-4 lg:p-5"
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={focusMode ? "space-y-1" : "space-y-2"}>
+            <h2
+              className={cn(
+                "font-extrabold tracking-tight",
+                focusMode ? "text-base" : "text-lg"
+              )}
+            >
               🔤 {L.unit_title} · {L.section_title}
             </h2>
-            <div className="flex flex-wrap gap-1.5">
-              <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-semibold">
-                {L.grade}
-                {L.semester} · PEP 英语
-              </span>
-              {L.knowledge_keys.map((k) => (
-                <span
-                  key={k}
-                  className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"
-                >
-                  {k}
+            {!focusMode && (
+              <div className="flex flex-wrap gap-1.5">
+                <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-semibold">
+                  {L.grade}
+                  {L.semester} · PEP 英语
                 </span>
-              ))}
-            </div>
+                {L.knowledge_keys.map((k) => (
+                  <span
+                    key={k}
+                    className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"
+                  >
+                    {k}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -166,7 +198,47 @@ export function EnglishLessonView({
         </div>
       </div>
 
+      {/* Classroom Section Visibility Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-1.5 text-[11.5px]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-bold text-slate-500 mr-0.5">
+            <SlidersHorizontal className="h-3 w-3" />
+            模块显隐:
+          </span>
+          {ENGLISH_SECTIONS.map((sec) => {
+            const isHidden = Boolean(hiddenSections[sec.key]);
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => toggleSection(sec.key)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer",
+                  isHidden
+                    ? "border-dashed border-slate-300 bg-slate-50 text-slate-400 line-through"
+                    : "border-teal-200 bg-teal-50/70 text-teal-700 hover:bg-teal-100/70"
+                )}
+                title={isHidden ? `点击显示「${sec.label}」` : `点击隐藏「${sec.label}」`}
+              >
+                {isHidden ? <EyeOff className="h-2.5 w-2.5" /> : <Eye className="h-2.5 w-2.5" />}
+                {sec.label}
+              </button>
+            );
+          })}
+        </div>
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setHiddenSections({})}
+            className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+          >
+            恢复全部显示
+          </button>
+        )}
+      </div>
+
       {/* Step 1: Warmup */}
+      {!hiddenSections.warmup && (
       <Card className="border-amber-200/80 bg-gradient-to-r from-amber-50/80 to-yellow-50/40">
         <CardContent className="flex gap-3.5 p-4">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-2xl">
@@ -180,9 +252,10 @@ export function EnglishLessonView({
           </div>
         </CardContent>
       </Card>
+      )}
 
       {/* Textbook Pages if available */}
-      {textbookPages.length > 0 && (
+      {!hiddenSections.warmup && textbookPages.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-xs font-extrabold text-teal-700">
@@ -214,6 +287,7 @@ export function EnglishLessonView({
       )}
 
       {/* Step 2: Word Cards */}
+      {!hiddenSections.words && (
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">② 核心单词点读与自然拼读拆词</CardTitle>
@@ -309,16 +383,20 @@ export function EnglishLessonView({
           ))}
         </CardContent>
       </Card>
+      )}
 
       {/* Interactive Phonics Spinner Wheel + Rhythm Chant + 3-Second Grammar Chants */}
+      {!hiddenSections.memory && (
       <EnglishMemoryStudio
         wordFamilies={pack.word_families}
         grammarChants={pack.grammar_chants}
         unitRhythmChant={pack.unit_rhythm_chant}
         ttsLive={ttsLive}
       />
+      )}
 
       {/* Step 3: Multi-Role Dialogue */}
+      {!hiddenSections.dialogue && (
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">③ 课文多角色对话跟读</CardTitle>
@@ -423,8 +501,10 @@ export function EnglishLessonView({
           })}
         </CardContent>
       </Card>
+      )}
 
       {/* Step 4: Spot the Mistake */}
+      {!hiddenSections.mistake && (
       <Card className="border-rose-200/90 bg-rose-50/60">
         <CardHeader className="pb-1">
           <CardTitle className="text-xs font-extrabold text-rose-700">
@@ -435,9 +515,10 @@ export function EnglishLessonView({
           <MarkdownView content={pack.step4_spot_the_mistake} />
         </CardContent>
       </Card>
+      )}
 
       {/* Step 5: Micro Quiz */}
-      {quizzes.length > 0 && (
+      {!hiddenSections.quiz && quizzes.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-xs font-extrabold text-blue-700">

@@ -1,7 +1,10 @@
 import { ApiError, apiFetch, getStoredAuthToken } from "./client";
 import type {
+  ExamExemplar,
   ExamPaper,
   ExamPrintOptions,
+  ExemplarImportReport,
+  ExemplarStatsResponse,
   GenerateExamResponse,
   GradeExamResponse,
   PhotoGradeResponse,
@@ -108,4 +111,93 @@ export function gradePhotoExam(body: {
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export function getExemplarStats(): Promise<ExemplarStatsResponse> {
+  return apiFetch<ExemplarStatsResponse>("/api/exemplars/stats", {
+    method: "GET",
+  });
+}
+
+export function listExemplars(params?: {
+  subject?: string;
+  grade?: string;
+  semester?: string;
+  topic?: string;
+  source_file?: string;
+  limit?: number;
+}): Promise<{ exemplars: ExamExemplar[]; count: number }> {
+  const qs = new URLSearchParams();
+  if (params?.subject) qs.set("subject", params.subject);
+  if (params?.grade) qs.set("grade", params.grade);
+  if (params?.semester) qs.set("semester", params.semester);
+  if (params?.topic) qs.set("topic", params.topic);
+  if (params?.source_file) qs.set("source_file", params.source_file);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const query = qs.toString();
+  return apiFetch<{ exemplars: ExamExemplar[]; count: number }>(
+    `/api/exemplars${query ? `?${query}` : ""}`,
+    { method: "GET" }
+  );
+}
+
+export async function importExemplarFile(params: {
+  file: File;
+  subject?: string;
+  grade?: string;
+  semester?: string;
+  unit_hint?: string;
+  parse_mode?: "auto" | "vision" | "text";
+  max_pages?: number;
+}): Promise<{ report: ExemplarImportReport; stats: ExemplarStatsResponse }> {
+  const form = new FormData();
+  form.append("file", params.file);
+  if (params.subject) form.append("subject", params.subject);
+  if (params.grade) form.append("grade", params.grade);
+  if (params.semester) form.append("semester", params.semester);
+  if (params.unit_hint) form.append("unit_hint", params.unit_hint);
+  if (params.parse_mode) form.append("parse_mode", params.parse_mode);
+  if (params.max_pages) form.append("max_pages", String(params.max_pages));
+
+  const headers = new Headers();
+  const storedToken = getStoredAuthToken();
+  if (storedToken) {
+    headers.set("Authorization", `Bearer ${storedToken}`);
+  }
+  const resp = await fetch("/api/exemplars/import", {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: form,
+  });
+  const text = await resp.text();
+  let data: unknown = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // ignore parse failure
+  }
+  if (!resp.ok) {
+    let errMsg = `真题导入失败 (${resp.status})`;
+    if (data && typeof data === "object" && "error" in data) {
+      const rawErr = (data as { error?: unknown }).error;
+      if (rawErr) errMsg = String(rawErr);
+    }
+    throw new ApiError(errMsg, resp.status);
+  }
+  return data as { report: ExemplarImportReport; stats: ExemplarStatsResponse };
+}
+
+export function deleteExemplar(exemplarId: string): Promise<{ exemplar_id: string; deleted: boolean }> {
+  return apiFetch<{ exemplar_id: string; deleted: boolean }>(
+    `/api/exemplars/${encodeURIComponent(exemplarId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function deleteExemplarsBySource(sourceFile: string): Promise<{ source_file: string; deleted_count: number }> {
+  return apiFetch<{ source_file: string; deleted_count: number }>(
+    `/api/exemplars/source?source_file=${encodeURIComponent(sourceFile)}`,
+    { method: "DELETE" }
+  );
 }

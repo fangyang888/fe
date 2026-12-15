@@ -18,21 +18,29 @@ from __future__ import annotations
 
 from enum import Enum
 import hashlib
+import os
+from pathlib import Path
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from pydantic import BaseModel, Field
 
+from .exemplar_bank import (
+    ExemplarBank,
+    KBContextBundle,
+    compute_stem_hash,
+    strip_leading_question_number,
+)
 from .knowledge_map import (
     PrimaryMathKnowledgeMap,
     get_default_knowledge_map,
     normalize_grade_semester,
 )
 from .lesson_tutor import LessonItem
-from .llm import BaseK12LLM, ModelTier
+from .llm import BaseK12LLM, MockK12LLM, ModelTier
 from .math_verifier import normalize_unit, parse_exact_math_value, safe_eval_math_expr
-from .paper_grader import build_default_word_problem_rubric
+from .paper_grader import DEFAULT_K12_KB_DIR, build_default_word_problem_rubric
 from .schemas import (
     ExamPaper,
     ExamQuestion,
@@ -40,6 +48,9 @@ from .schemas import (
     MistakeRecord,
     RubricStep,
 )
+
+if TYPE_CHECKING:
+    from .store import K12StudyStore
 
 # 高年级专属敏感关键词 -> 对应知识点（用于二次拦截 LLM 在低年级出题时夹带超纲概念）
 _OUT_OF_SYLLABUS_KEYWORD_GUARDS: tuple[tuple[str, str], ...] = (
@@ -95,6 +106,235 @@ class _LLMPaperDraft(BaseModel):
     questions: list[_DraftQuestion] = Field(default_factory=list)
 
 
+class BlueprintSlot(BaseModel):
+    """命题蓝图（双向细目表）单题规格。"""
+
+    slot_no: int = Field(ge=1)
+    question_type: K12QuestionType
+    knowledge_key: str
+    difficulty: str = "standard"
+    cognitive_level: str = "理解应用"
+    suggested_trap: str = ""
+
+
+class _CriticIssue(BaseModel):
+    seq_no: int = Field(ge=1)
+    severity: str = "warning"  # fatal | warning
+    reason: str = ""
+    replacement: _DraftQuestion | None = None
+
+
+class _CriticReviewPayload(BaseModel):
+    passed: bool = True
+    summary: str = ""
+    issues: list[_CriticIssue] = Field(default_factory=list)
+
+
+# 各知识点常见小学生设坑指南（供命题蓝图强制选择题干扰项与易错题设计）
+_TOPIC_TRAP_GUIDES: dict[str, str] = {
+    "02_加法和减法": "连续进位漏加 1、连续退位（含中间有 0）少借 1、数位未对齐",
+    "03_乘法和除法": "有余数除法余数≥除数、乘法中间或末尾 0 漏写、倍的认识多/少 1 倍混淆",
+    "04_四则运算顺序与运算律": "先算加减后算乘除、去括号忘变号、乘法分配律漏乘第二项",
+    "05_近似数与估算": "四舍五入看错数位、估算往大估与往小估场景混淆",
+    "06_因数倍数与质数": "误把 1 当质数或把 2 当合数、最大公因数与最小公倍数求反",
+    "07_分数的意义与大小": "忽略“平均分”前提、分子分母写反、同分子分数误以为分母越大分数越大",
+    "08_分数加减法": "同分母相加把分母也加起来、异分母未通分直接加减、算完忘记约分成最简分数",
+    "09_分数乘除法": "分数除法忘乘倒数、约分时分子与分子约分、单位“1”找错",
+    "10_小数的意义与运算": "小数加减末位对齐而非小数点对齐、小数乘法点错小数点位数",
+    "11_百分数与折扣": "“八折”误当减 80%、百分数错带单位、涨价再降价误以为回到原价",
+    "12_比与比例": "“化简比”与“求比值”混淆、比例尺图上/实际单位未统一",
+    "13_用字母表示数与方程": "移项忘变号、解方程漏写“解”、2a 与 a² 混淆",
+    "15_量与单位换算": "相邻进率记错（如 1 千米=1000 米 vs 1 米=100 厘米）、未先统一单位直接计算",
+    "16_时间与时刻": "把 60 进制当成 100 进制计算、“时刻”与“经过时间”混淆",
+    "18_平面图形与周长": "长方形周长忘乘 2 只算半圈、靠墙围篱笆多算一条边、漏写长度单位",
+    "19_平面图形面积": "周长与面积公式混淆、三角形/梯形面积忘除以 2、漏写“平方”单位",
+    "20_圆的周长与面积": "把直径当半径代公式、半圆周长忘加直径",
+    "21_立体图形与表面积": "无盖鱼缸/通风管多算了底面、漏乘 2",
+    "22_体积与容积": "圆锥体积忘乘 1/3、升/毫升与立方厘米换算错",
+    "24_数据统计与平均数": "总和除以错误份数、漏掉数据中为 0 的项",
+    "26_应用题常见数量关系": "两步应用题只算完第一步就作答、逆向“比谁多/少”加减做反",
+    "27_搭配与间隔问题": "植树问题两端栽/只栽一端/封闭图形棵数与间隔数混淆",
+}
+
+
+def build_math_exam_blueprint(
+    *,
+    mode: QuestionGenMode,
+    grade_num: int,
+    difficulty: str,
+    target_keys: list[str],
+    allowed_keys: list[str],
+    num_questions: int,
+    mistake: MistakeRecord | None = None,
+) -> list[BlueprintSlot]:
+    """根据出题模式、难度档与目标知识点生成确定性命题蓝图（双向细目表）。"""
+    keys_cycle = list(target_keys) or list(allowed_keys[-2:]) or ["02_加法和减法"]
+    n = max(1, int(num_questions))
+    slots: list[BlueprintSlot] = []
+
+    # 1) 规划题型序列
+    qtypes: list[K12QuestionType] = []
+    if mode == QuestionGenMode.UNIT_EXAM:
+        # 典型校内单元卷结构：选择 → 填空 → 计算 → 应用（大卷追加 1 道说理/综合拓展）
+        n_choice = max(1, round(n * 0.25))
+        n_fill = max(1, round(n * 0.25))
+        n_calc = max(1, round(n * 0.20))
+        n_think = 1 if (n >= 8 or (difficulty == "challenge" and n >= 5)) else 0
+        n_word = max(1, n - n_choice - n_fill - n_calc - n_think)
+        while n_choice + n_fill + n_calc + n_word + n_think > n:
+            if n_calc > 1:
+                n_calc -= 1
+            elif n_fill > 1:
+                n_fill -= 1
+            elif n_choice > 1:
+                n_choice -= 1
+            elif n_think > 0:
+                n_think -= 1
+            else:
+                n_word = max(1, n_word - 1)
+        qtypes = (
+            [K12QuestionType.CHOICE] * n_choice
+            + [K12QuestionType.FILL_BLANK] * n_fill
+            + [K12QuestionType.CALCULATION] * n_calc
+            + [K12QuestionType.WORD_PROBLEM] * n_word
+            + [K12QuestionType.READING_WRITING] * n_think
+        )[:n]
+    elif mode == QuestionGenMode.MICRO_QUIZ:
+        pattern = [
+            K12QuestionType.CHOICE,
+            K12QuestionType.CALCULATION,
+            K12QuestionType.WORD_PROBLEM,
+            K12QuestionType.FILL_BLANK,
+        ]
+        qtypes = [pattern[i % len(pattern)] for i in range(n)]
+    elif mode == QuestionGenMode.MISTAKE_VARIANT:
+        orig_qt = None
+        if mistake and mistake.question_snapshot:
+            try:
+                orig_qt = K12QuestionType(str(mistake.question_snapshot.get("question_type") or ""))
+            except ValueError:
+                orig_qt = None
+        first_qt = orig_qt or K12QuestionType.CALCULATION
+        pattern = [first_qt, K12QuestionType.WORD_PROBLEM, K12QuestionType.CHOICE, K12QuestionType.FILL_BLANK]
+        qtypes = [pattern[i % len(pattern)] for i in range(n)]
+    elif mode == QuestionGenMode.DEEP_THINKING:
+        pattern = [K12QuestionType.READING_WRITING, K12QuestionType.WORD_PROBLEM]
+        qtypes = [pattern[i % len(pattern)] for i in range(n)]
+    else:
+        qtypes = [K12QuestionType.CALCULATION] * n
+
+    # 2) 规划难度梯度（前易后难）与认知层次
+    cog_by_type = {
+        K12QuestionType.CHOICE: "易错概念辨析",
+        K12QuestionType.FILL_BLANK: "概念理解与换算",
+        K12QuestionType.CALCULATION: "运算规则与规范化简",
+        K12QuestionType.WORD_PROBLEM: "生活情境数量关系建模",
+        K12QuestionType.READING_WRITING: "说理判断 / 构造反例 / 一题多解",
+    }
+
+    for idx, qt in enumerate(qtypes, start=1):
+        ratio = idx / float(n)
+        if difficulty == "easy":
+            slot_diff = "easy" if ratio <= 0.75 else "standard"
+        elif difficulty == "challenge":
+            slot_diff = "standard" if ratio <= 0.45 else "challenge"
+        else:
+            # standard：前 50% 基础，中 35% 标准易错，后 15% 拔高
+            slot_diff = "easy" if ratio <= 0.5 else ("standard" if ratio <= 0.85 else "challenge")
+        if mode == QuestionGenMode.DEEP_THINKING:
+            slot_diff = "challenge"
+
+        k_key = keys_cycle[(idx - 1) % len(keys_cycle)]
+        trap = _TOPIC_TRAP_GUIDES.get(k_key, "审题漏条件、计算粗心或漏写单位")
+        slots.append(
+            BlueprintSlot(
+                slot_no=idx,
+                question_type=qt,
+                knowledge_key=k_key,
+                difficulty=slot_diff,
+                cognitive_level=cog_by_type.get(qt, "理解应用"),
+                suggested_trap=trap,
+            )
+        )
+    return slots
+
+
+def format_blueprint_summary(slots: list[BlueprintSlot]) -> str:
+    if not slots:
+        return ""
+    type_cn = {
+        K12QuestionType.CHOICE: "选择",
+        K12QuestionType.FILL_BLANK: "填空",
+        K12QuestionType.CALCULATION: "计算",
+        K12QuestionType.WORD_PROBLEM: "应用",
+        K12QuestionType.READING_WRITING: "说理拓展",
+    }
+    counts: dict[str, int] = {}
+    diff_counts: dict[str, int] = {"easy": 0, "standard": 0, "challenge": 0}
+    for s in slots:
+        lbl = type_cn.get(s.question_type, s.question_type.value)
+        counts[lbl] = counts.get(lbl, 0) + 1
+        diff_counts[s.difficulty] = diff_counts.get(s.difficulty, 0) + 1
+    t_str = " + ".join(f"{k}{v}题" for k, v in counts.items())
+    d_str = f"基础{diff_counts['easy']}/标准{diff_counts['standard']}/拔高{diff_counts['challenge']}"
+    return f"{t_str}（梯度：{d_str}）"
+
+
+def _parse_choice_options(prompt: str) -> dict[str, str]:
+    """从选择题题干中提取 `A. ... B. ... C. ... (D. ...)` 选项映射。"""
+    text = prompt or ""
+    matches = list(re.finditer(r"(?:^|[\s\n（(])([A-F])\s*[.、:：)）]\s*", text))
+    if len(matches) < 2:
+        return {}
+    opts: dict[str, str] = {}
+    for i, m in enumerate(matches):
+        letter = m.group(1).upper()
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        val = text[start:end].strip().rstrip("。；;,，")
+        if val and letter not in opts:
+            opts[letter] = val
+    return opts
+
+
+def _eval_choice_option_fraction(opt_text: str) -> Any:
+    """尝试把选择题选项文本解析为精确 Fraction（先走 parse_exact_math_value，再走 sympy 算式）。"""
+    parsed = parse_exact_math_value(opt_text)
+    if parsed is not None:
+        return parsed.value
+    cleaned = re.sub(r"[（(][^）)]*[）)]$", "", (opt_text or "").strip()).strip()
+    ev = safe_eval_math_expr(cleaned)
+    if ev.ok and ev.value_fraction is not None:
+        return ev.value_fraction
+    return None
+
+
+def _sync_reference_solution_on_correction(
+    reference_solution: str,
+    *,
+    original_answer: str,
+    verified_answer: str,
+    verify_expr: str,
+) -> str:
+    """当 SymPy 自动修正标准答案时，同步更新/注释参考解析，避免答案与解析自相矛盾。"""
+    sol = (reference_solution or "").strip()
+    if not verified_answer:
+        return sol
+    if not sol:
+        return f"按算式 {verify_expr} 计算，精确结果应为 {verified_answer}。"
+
+    orig_clean = (original_answer or "").strip()
+    updated = sol
+    if orig_clean and orig_clean != verified_answer and orig_clean in updated:
+        # 仅当原错误答案不是短单字符（避免误替换题干里的普通数字“1”、“2”）时直接替换
+        if len(orig_clean) >= 2:
+            updated = updated.replace(orig_clean, verified_answer)
+
+    if verified_answer not in updated:
+        updated = f"{updated}\n【Python 确定性验算校正】`{verify_expr}` = `{verified_answer}`（以此精确结果为准）。"
+    return updated
+
+
 class VerificationAuditEntry(BaseModel):
     """单道生成题目的防超纲与 Python 确定性验算审计记录。"""
 
@@ -102,7 +342,7 @@ class VerificationAuditEntry(BaseModel):
     verify_expr: str = ""
     original_answer: str = ""
     verified_answer: str = ""
-    status: str  # verified_ok | auto_corrected | skipped | rejected_out_of_syllabus
+    status: str  # verified_ok | auto_corrected | skipped | rejected_out_of_syllabus | rejected_invalid_choice | rejected_commonsense
     note: str = ""
 
 
@@ -120,6 +360,10 @@ class GeneratedPaperBundle(BaseModel):
     generation_provider: str = Field(default="", description="实际出卷引擎提供商，如 gemini / qwen / openai / offline")
     generation_model: str = Field(default="", description="实际出卷模型名称")
     fallback_reason: str = Field(default="", description="若降级为离线出卷，记录降级原因")
+    exemplars_used: list[dict[str, Any]] = Field(default_factory=list, description="本次出题检索参考的真题母题摘要")
+    kb_references_used: list[str] = Field(default_factory=list, description="本次出题参考的教材/概念卡/真题出处")
+    blueprint_summary: str = Field(default="", description="本次命题蓝图（双向细目表）摘要")
+    critic_notes: list[str] = Field(default_factory=list, description="审题闭环与缺口补题质检日志")
 
 
 def render_student_paper_md(paper: ExamPaper) -> str:
@@ -309,11 +553,26 @@ def build_question_visual(question: ExamQuestion) -> dict[str, Any]:
             "b": int(m_div.group(2)),
         }
 
-    # 9) 思维说理/兜底趣味小图标提示图
+    # 9) 思维说理/应用题/通用数学无剧透提示图
     if question.question_type == K12QuestionType.READING_WRITING:
         return {
             "kind": "q_thinking_badge",
             "label": "动脑想一想 · 举例说理由",
+        }
+    if question.question_type == K12QuestionType.WORD_PROBLEM:
+        return {
+            "kind": "q_thinking_badge",
+            "label": "审题画条件 · 规范列式写单位",
+        }
+    if "15_量与单位换算" in keys:
+        return {
+            "kind": "q_thinking_badge",
+            "label": "单位换算 · 记清相邻进率",
+        }
+    if question.question_type in (K12QuestionType.FILL_BLANK, K12QuestionType.CHOICE, K12QuestionType.CALCULATION):
+        return {
+            "kind": "q_thinking_badge",
+            "label": "细心审题 · 算完记得验算",
         }
 
     return {}
@@ -371,16 +630,65 @@ def _allocate_clean_100_scores(questions: list[ExamQuestion]) -> list[float]:
 
 
 class QuestionGenerator:
-    """中小学防超纲 + Python 确定性验算自动出题引擎。"""
+    """中小学三路 RAG（课本例题+概念易错卡+真题母题）+ 命题蓝图 + 防超纲 + SymPy 确定性验算与审题闭环出题引擎。"""
 
     def __init__(
         self,
         *,
         llm: BaseK12LLM | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
+        kb_dir: str | Path | None = DEFAULT_K12_KB_DIR,
+        exemplar_bank: ExemplarBank | None = None,
+        store: "K12StudyStore | None" = None,
     ) -> None:
         self.llm = llm
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
+        self.kb_dir = Path(kb_dir) if kb_dir is not None else None
+        self.exemplar_bank = exemplar_bank
+        self.store = store
+
+    def _retrieve_rag_context(
+        self,
+        *,
+        grade_num: int,
+        semester: str,
+        target_keys: list[str],
+        allowed_keys: list[str],
+        difficulty: str,
+        lesson: LessonItem | None,
+        recent_prompts: list[str],
+    ) -> KBContextBundle:
+        """检索三路参考：课本例题/做一做 + 概念卡易错点 + 真题母题（零重型依赖，缺失库时静默返回空）。"""
+        lesson_doc_ids = list(lesson.doc_ids[:8]) if lesson and lesson.doc_ids else None
+        unit_title = lesson.unit_title if lesson else ""
+
+        if self.exemplar_bank is not None:
+            return self.exemplar_bank.retrieve_math_kb_context(
+                grade_num=grade_num,
+                semester=semester,
+                target_keys=target_keys,
+                allowed_keys=allowed_keys,
+                difficulty=difficulty,
+                lesson_doc_ids=lesson_doc_ids,
+                unit_title=unit_title,
+                exclude_prompts=recent_prompts,
+            )
+
+        if self.kb_dir is not None and (
+            (self.kb_dir / "kb_meta.db").is_file() or (self.kb_dir / "k12_exemplars.db").is_file()
+        ):
+            with ExemplarBank(kb_dir=self.kb_dir, math_knowledge_map=self.knowledge_map) as tmp_bank:
+                return tmp_bank.retrieve_math_kb_context(
+                    grade_num=grade_num,
+                    semester=semester,
+                    target_keys=target_keys,
+                    allowed_keys=allowed_keys,
+                    difficulty=difficulty,
+                    lesson_doc_ids=lesson_doc_ids,
+                    unit_title=unit_title,
+                    exclude_prompts=recent_prompts,
+                )
+        return KBContextBundle()
 
     def generate(
         self,
@@ -398,8 +706,10 @@ class QuestionGenerator:
         num_questions: int | None = None,
         title: str | None = None,
         seed: int | None = None,
+        fill_rejected_gaps: bool | None = None,
+        enable_critic: bool | None = None,
     ) -> GeneratedPaperBundle:
-        """按模式与教材/知识点范围生成双份试卷（自动防超纲 + sympy 确定性验算）。"""
+        """按模式与教材/真题母题 RAG + 命题蓝图生成双份试卷（自动防超纲 + 选择/算术 SymPy 验算 + 审题闭环）。"""
         gen_mode = QuestionGenMode(mode)
         if lesson is not None:
             grade = lesson.grade
@@ -423,7 +733,6 @@ class QuestionGenerator:
             raw_targets.append(mistake.knowledge_key)
         target_keys = [k for k in dict.fromkeys(raw_targets) if k in allowed_set]
         if not target_keys:
-            # 默认取本学段最新引入的 2 个核心知识点
             target_keys = allowed_keys[-2:] if len(allowed_keys) >= 2 else list(allowed_keys)
 
         default_counts = {
@@ -444,12 +753,52 @@ class QuestionGenerator:
         if norm_diff not in ("easy", "standard", "challenge"):
             norm_diff = "standard"
 
+        # 1) 读取历史已做题（用于去重）+ 生成命题蓝图 + 三路 RAG（课本例题 + 概念卡 + 真题母题）
+        recent_prompts: list[str] = []
+        if self.store is not None and student_id:
+            try:
+                recent_prompts = self.store.list_recent_question_prompts(student_id, subject=subject, limit=18)
+            except Exception:
+                recent_prompts = []
+
+        blueprint = (
+            []
+            if gen_mode == QuestionGenMode.CALCULATION_SHEET
+            else build_math_exam_blueprint(
+                mode=gen_mode,
+                grade_num=g_num,
+                difficulty=norm_diff,
+                target_keys=target_keys,
+                allowed_keys=allowed_keys,
+                num_questions=desired_count,
+                mistake=mistake,
+            )
+        )
+        blueprint_summary = format_blueprint_summary(blueprint)
+
+        rag_ctx = (
+            KBContextBundle()
+            if gen_mode == QuestionGenMode.CALCULATION_SHEET
+            else self._retrieve_rag_context(
+                grade_num=g_num,
+                semester=sem,
+                target_keys=target_keys,
+                allowed_keys=allowed_keys,
+                difficulty=norm_diff,
+                lesson=lesson,
+                recent_prompts=recent_prompts,
+            )
+        )
+        if not source_doc_ids and rag_ctx.textbook_snippets:
+            source_doc_ids = [s["doc_id"] for s in rag_ctx.textbook_snippets[:3] if s.get("doc_id")]
+
         draft_title: str = title or self._default_title(gen_mode, grade_label, lesson, target_keys)
         drafts: list[_DraftQuestion] = []
         gen_source = "offline"
         gen_provider = "offline"
         gen_model = "deterministic"
         fallback_reason = ""
+        critic_notes: list[str] = []
 
         # 口算/计算打印卡永远走 0 API 费用纯确定性出题 + SymPy 验算
         if gen_mode == QuestionGenMode.CALCULATION_SHEET:
@@ -472,6 +821,9 @@ class QuestionGenerator:
                 lesson=lesson,
                 mistake=mistake,
                 num_questions=desired_count,
+                blueprint=blueprint,
+                rag_ctx=rag_ctx,
+                recent_prompts=recent_prompts,
             )
             if llm_draft is not None and llm_draft.questions:
                 draft_title = title or llm_draft.title or draft_title
@@ -494,44 +846,109 @@ class QuestionGenerator:
                 seed=seed,
             )
 
-        # 双层防错后置校验：1) 严查防超纲；2) sympy 复算校验并自动修正 exact_answer
+        # 2) 三层确定性质检：防超纲 + 选择题选项唯一性 & SymPy 验算 + 离散常识检验 + 历史去重
         verified_items: list[tuple[ExamQuestion, VerificationAuditEntry, str]] = []
         rejected_audits: list[VerificationAuditEntry] = []
-        rejected_count = 0
+        rejected_reasons: list[str] = []
+        rejected_oos_count = 0
+        seen_hashes: set[str] = set()
 
-        for idx, dq in enumerate(drafts, start=1):
-            qid = f"q{len(verified_items) + 1}"
-            violation = self._check_out_of_syllabus(dq, allowed_set)
-            if violation is not None:
-                rejected_count += 1
-                rejected_audits.append(
-                    VerificationAuditEntry(
-                        question_id=f"rejected_{idx}",
-                        verify_expr=dq.verify_expr or "",
-                        original_answer=dq.exact_answer or "",
-                        verified_answer="",
-                        status="rejected_out_of_syllabus",
-                        note=violation,
+        def _ingest_drafts(candidate_drafts: list[_DraftQuestion], *, check_dup: bool = True) -> None:
+            nonlocal rejected_oos_count
+            for idx, dq in enumerate(candidate_drafts, start=1):
+                dq_clean = dq.model_copy(update={"prompt": strip_leading_question_number(dq.prompt)})
+                h = compute_stem_hash(subject, dq_clean.prompt)
+                if check_dup and h in seen_hashes:
+                    continue
+                violation = self._check_out_of_syllabus(dq_clean, allowed_set)
+                if violation is not None:
+                    rejected_oos_count += 1
+                    rejected_reasons.append(violation)
+                    rejected_audits.append(
+                        VerificationAuditEntry(
+                            question_id=f"rejected_{len(rejected_audits) + 1}",
+                            verify_expr=dq_clean.verify_expr or "",
+                            original_answer=dq_clean.exact_answer or "",
+                            verified_answer="",
+                            status="rejected_out_of_syllabus",
+                            note=violation,
+                        )
                     )
-                )
-                continue
+                    continue
 
-            q_obj, audit = self._verify_and_build_question(
-                draft=dq,
-                question_id=qid,
-                seq_no=len(verified_items) + 1,
-                fallback_keys=target_keys,
+                qid = f"q{len(verified_items) + 1}"
+                q_obj, audit = self._verify_and_build_question(
+                    draft=dq_clean,
+                    question_id=qid,
+                    seq_no=len(verified_items) + 1,
+                    fallback_keys=target_keys,
+                    source_doc_ids=source_doc_ids,
+                )
+                if q_obj is None:
+                    rejected_reasons.append(audit.note)
+                    rejected_audits.append(audit)
+                    continue
+
+                seen_hashes.add(h)
+                verified_items.append((q_obj, audit, dq_clean.common_pitfall))
+
+        _ingest_drafts(drafts, check_dup=True)
+
+        # 3) 缺口定向补题（真实 LLM 默认开启；MockK12LLM 默认关闭以免影响旧单测，可通过 fill_rejected_gaps=True 显式开启）
+        is_real_llm = self.llm is not None and not isinstance(self.llm, MockK12LLM)
+        do_fill_gaps = fill_rejected_gaps if fill_rejected_gaps is not None else is_real_llm
+        if (
+            do_fill_gaps
+            and self.llm is not None
+            and gen_source == "llm"
+            and gen_mode != QuestionGenMode.CALCULATION_SHEET
+            and 0 < len(verified_items) < desired_count
+        ):
+            gap = desired_count - len(verified_items)
+            existing_prompts = [it[0].prompt for it in verified_items]
+            gap_drafts = self._fill_gap_questions_with_llm(
+                mode=gen_mode,
+                grade_label=grade_label,
+                subject=subject,
+                allowed_keys=allowed_keys,
+                target_keys=target_keys,
+                difficulty=norm_diff,
+                gap_count=gap,
+                existing_prompts=existing_prompts,
+                rejected_reasons=rejected_reasons,
+                blueprint=blueprint[len(verified_items) : len(verified_items) + gap],
+            )
+            if gap_drafts:
+                before_n = len(verified_items)
+                _ingest_drafts(gap_drafts, check_dup=True)
+                added_n = len(verified_items) - before_n
+                if added_n > 0:
+                    critic_notes.append(f"质检拦截导致缺口 {gap} 题，已定向补全 {added_n} 道合规题")
+
+        # 4) 轻量 Critic 独立审题与定向替换（仅对整卷/思维拓展真实 LLM 默认开启，或显式 enable_critic=True）
+        do_critic = (
+            enable_critic
+            if enable_critic is not None
+            else (is_real_llm and gen_mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING))
+        )
+        if do_critic and self.llm is not None and gen_source == "llm" and len(verified_items) >= 2:
+            critic_log = self._critic_review_and_repair(
+                verified_items=verified_items,
+                grade_label=grade_label,
+                allowed_keys=allowed_keys,
+                allowed_set=allowed_set,
+                target_keys=target_keys,
                 source_doc_ids=source_doc_ids,
             )
-            verified_items.append((q_obj, audit, dq.common_pitfall))
+            critic_notes.extend(critic_log)
 
-        # 若 LLM 生成题目被超纲过滤太多导致为空，自动用离线合规题补齐
+        # 若 LLM 生成题目被超纲/质检过滤太多导致为空，自动用离线合规题补齐
         if not verified_items:
             gen_source = "offline"
             gen_provider = "offline"
             gen_model = "deterministic"
             if not fallback_reason:
-                fallback_reason = "LLM 出题全部触发超纲护栏，已降级离线合规题库"
+                fallback_reason = "LLM 出题全部触发超纲或质检护栏，已降级离线合规题库"
             fallback_drafts = self._generate_offline_drafts(
                 mode=gen_mode,
                 grade_num=g_num,
@@ -542,16 +959,7 @@ class QuestionGenerator:
                 difficulty=norm_diff,
                 seed=seed,
             )
-            for dq in fallback_drafts:
-                qid = f"q{len(verified_items) + 1}"
-                q_obj, audit = self._verify_and_build_question(
-                    draft=dq,
-                    question_id=qid,
-                    seq_no=len(verified_items) + 1,
-                    fallback_keys=target_keys,
-                    source_doc_ids=source_doc_ids,
-                )
-                verified_items.append((q_obj, audit, dq.common_pitfall))
+            _ingest_drafts(fallback_drafts, check_dup=False)
 
         # 单元整卷优化：按中国学校考卷习惯按大题题型分组排序，并重算为干净的整数 100 分
         if gen_mode == QuestionGenMode.UNIT_EXAM and len(verified_items) >= 2:
@@ -587,6 +995,19 @@ class QuestionGenerator:
             questions=verified_questions,
         )
 
+        exemplars_summary = [
+            {
+                "exemplar_id": ex.exemplar_id,
+                "source_file": ex.source_file,
+                "source_page": ex.source_page,
+                "question_type": ex.question_type.value,
+                "knowledge_keys": ex.knowledge_keys,
+                "trap_type": ex.trap_type,
+                "prompt_preview": ex.prompt[:68],
+            }
+            for ex in rag_ctx.exemplars
+        ]
+
         return GeneratedPaperBundle(
             mode=gen_mode,
             paper=paper,
@@ -598,28 +1019,46 @@ class QuestionGenerator:
             ),
             common_pitfalls=pitfalls,
             verification_audit=audit_entries,
-            rejected_out_of_syllabus=rejected_count,
+            rejected_out_of_syllabus=rejected_oos_count,
             generation_source=gen_source,
             generation_provider=gen_provider,
             generation_model=gen_model,
             fallback_reason=fallback_reason,
+            exemplars_used=exemplars_summary,
+            kb_references_used=list(rag_ctx.references_used),
+            blueprint_summary=blueprint_summary,
+            critic_notes=critic_notes,
         )
 
     # ------------------------------------------------------------------
-    # 双层防错校验：防超纲 + sympy 确定性验算
+    # 三层确定性防错校验：防超纲 + 选择题唯一性核验 + sympy 复算 + 解析同步 + 常识检验
     # ------------------------------------------------------------------
     @staticmethod
     def _check_out_of_syllabus(draft: _DraftQuestion, allowed_set: set[str]) -> str | None:
-        # 1) 显式 knowledge_keys 必须在当前年级大纲范围内
         for k in draft.knowledge_keys:
             if k not in allowed_set:
                 return f"知识点 `{k}` 超出当前学段大纲范围"
 
-        # 2) 题干/解析关键词防超纲扫描
         combined = f"{draft.prompt}\n{draft.reference_solution}"
         for kw, req_key in _OUT_OF_SYLLABUS_KEYWORD_GUARDS:
             if req_key not in allowed_set and kw in combined:
                 return f"题干包含超纲概念「{kw}」（所属知识点 `{req_key}` 不在当前学段内）"
+        return None
+
+    @staticmethod
+    def _check_discrete_commonsense(draft: _DraftQuestion, verified_frac: Any) -> str | None:
+        """检查离散整数计数应用题是否得出荒谬的负数或非整数答案（如 3.5 个人、-2 辆车）。"""
+        if draft.question_type != K12QuestionType.WORD_PROBLEM or verified_frac is None:
+            return None
+        prompt = draft.prompt or ""
+        if verified_frac < 0 and "负数" not in prompt and "零下" not in prompt and "温度" not in prompt:
+            return f"生活应用题算得负数结果 `{verified_frac}`，不符合小学应用题常识"
+        # 若明确询问“几分之几 / 占比 / 百分数 / 平均数”，允许分数或小数
+        if any(w in prompt for w in ("几分之几", "占", "百分", "平均", "倍", "米", "厘米", "分米", "千米", "千克", "克", "小时", "分钟", "升", "元")):
+            return None
+        discrete_ask = re.search(r"(?:多少|几)\s*(?:辆|人|名|只|棵|张|把|间|排|组|位)", prompt)
+        if discrete_ask and getattr(verified_frac, "denominator", 1) != 1:
+            return f"离散人数/物件计数题算得非整数 `{verified_frac}`，疑似题干数字不匹配"
         return None
 
     @staticmethod
@@ -630,8 +1069,9 @@ class QuestionGenerator:
         seq_no: int,
         fallback_keys: list[str],
         source_doc_ids: list[str],
-    ) -> tuple[ExamQuestion, VerificationAuditEntry]:
+    ) -> tuple[ExamQuestion | None, VerificationAuditEntry]:
         final_answer = draft.exact_answer
+        final_solution = draft.reference_solution
         audit = VerificationAuditEntry(
             question_id=question_id,
             verify_expr=draft.verify_expr or "",
@@ -640,10 +1080,78 @@ class QuestionGenerator:
             status="skipped",
         )
 
-        # 对带有 verify_expr 的计算/填空/应用题执行 sympy 确定性复算校验
-        if draft.verify_expr and draft.question_type != K12QuestionType.CHOICE:
+        # A) 选择题确定性校验：检查选项不重复 + 若提供 verify_expr 则用 SymPy 核对唯一匹配选项
+        if draft.question_type == K12QuestionType.CHOICE:
+            opts = _parse_choice_options(draft.prompt)
+            if opts:
+                norm_vals = [re.sub(r"\s+", "", v).lower() for v in opts.values()]
+                if len(set(norm_vals)) < len(norm_vals):
+                    audit.status = "rejected_invalid_choice"
+                    audit.note = "选择题存在完全重复的选项，已自动拦截"
+                    return None, audit
+
+                if draft.verify_expr:
+                    ev = safe_eval_math_expr(draft.verify_expr)
+                    if ev.ok and ev.value_fraction is not None:
+                        matched_letters: list[str] = []
+                        parseable_count = 0
+                        for letter, opt_txt in opts.items():
+                            opt_frac = _eval_choice_option_fraction(opt_txt)
+                            if opt_frac is not None:
+                                parseable_count += 1
+                                if opt_frac == ev.value_fraction:
+                                    matched_letters.append(letter)
+                        if len(matched_letters) > 1:
+                            audit.status = "rejected_invalid_choice"
+                            audit.note = f"选择题选项 {matched_letters} 均等价于 `{ev.exact_str}`，存在多解废题，已拦截"
+                            return None, audit
+                        if len(matched_letters) == 1:
+                            correct_letter = matched_letters[0]
+                            orig_letter = re.search(r"[A-F]", (final_answer or "").upper())
+                            orig_l = orig_letter.group(0) if orig_letter else ""
+                            if orig_l == correct_letter:
+                                audit.status = "verified_ok"
+                                audit.verified_answer = correct_letter
+                                audit.note = f"选择题经 sympy 核验唯一命中选项 {correct_letter}（={ev.exact_str}）"
+                            else:
+                                final_answer = correct_letter
+                                audit.status = "auto_corrected"
+                                audit.verified_answer = correct_letter
+                                audit.note = (
+                                    f"选择题原标答 `{draft.exact_answer}` 有误，sympy 复算 `{ev.exact_str}` "
+                                    f"唯一命中选项 {correct_letter}，已自动修正"
+                                )
+                                final_solution = _sync_reference_solution_on_correction(
+                                    final_solution,
+                                    original_answer=draft.exact_answer or "",
+                                    verified_answer=f"{correct_letter}（{ev.exact_str}）",
+                                    verify_expr=draft.verify_expr,
+                                )
+                        elif parseable_count >= 2:
+                            audit.status = "rejected_invalid_choice"
+                            audit.note = f"选择题所有选项均不含 sympy 正确解 `{ev.exact_str}`，已自动拦截"
+                            return None, audit
+
+                if final_answer:
+                    m_l = re.search(r"[A-F]", final_answer.upper())
+                    if m_l and m_l.group(0) in opts:
+                        final_answer = m_l.group(0)
+                    elif m_l and m_l.group(0) not in opts:
+                        audit.status = "rejected_invalid_choice"
+                        audit.note = f"选择题标答 `{final_answer}` 不在选项集合 {sorted(opts.keys())} 中，已拦截"
+                        return None, audit
+
+        # B) 非选择题（计算/填空/应用题）：SymPy 确定性复算 + 离散常识检查 + 解析同步修正
+        elif draft.verify_expr:
             ev = safe_eval_math_expr(draft.verify_expr)
             if ev.ok:
+                cs_err = QuestionGenerator._check_discrete_commonsense(draft, ev.value_fraction)
+                if cs_err is not None:
+                    audit.status = "rejected_commonsense"
+                    audit.verified_answer = ev.exact_str
+                    audit.note = cs_err
+                    return None, audit
+
                 canonical = _format_verified_answer(ev.exact_str, draft.require_unit)
                 if final_answer:
                     parsed_orig = parse_exact_math_value(final_answer)
@@ -654,12 +1162,17 @@ class QuestionGenerator:
                         and (not draft.require_simplified or parsed_orig.is_simplified)
                     )
                     if same_val:
-                        # 若要求单位但原答案漏了单位，顺手补齐
                         if draft.require_unit and not parsed_orig.unit:
                             final_answer = canonical
                             audit.status = "auto_corrected"
                             audit.verified_answer = canonical
                             audit.note = "原答案漏单位，Python 已自动补全"
+                            final_solution = _sync_reference_solution_on_correction(
+                                final_solution,
+                                original_answer=draft.exact_answer or "",
+                                verified_answer=canonical,
+                                verify_expr=draft.verify_expr,
+                            )
                         else:
                             audit.status = "verified_ok"
                             audit.verified_answer = final_answer
@@ -669,11 +1182,23 @@ class QuestionGenerator:
                         audit.status = "auto_corrected"
                         audit.verified_answer = canonical
                         audit.note = f"LLM 答案 `{draft.exact_answer}` 与 sympy 复算 `{canonical}` 不符，已自动修正"
+                        final_solution = _sync_reference_solution_on_correction(
+                            final_solution,
+                            original_answer=draft.exact_answer or "",
+                            verified_answer=canonical,
+                            verify_expr=draft.verify_expr,
+                        )
                 else:
                     final_answer = canonical
                     audit.status = "auto_corrected"
                     audit.verified_answer = canonical
                     audit.note = "由 sympy 复算自动补全标准答案"
+                    final_solution = _sync_reference_solution_on_correction(
+                        final_solution,
+                        original_answer="",
+                        verified_answer=canonical,
+                        verify_expr=draft.verify_expr,
+                    )
             else:
                 audit.status = "skipped"
                 audit.note = f"verify_expr 无法求值：{ev.error}"
@@ -690,19 +1215,17 @@ class QuestionGenerator:
             require_simplified=draft.require_simplified,
             require_unit=draft.require_unit,
             rubric_steps=list(draft.rubric_steps),
-            reference_solution=draft.reference_solution,
+            reference_solution=final_solution,
         )
-        # 应用题自动补齐 4 步采分标准，保证可直接传给 M1 K12PaperGrader
         if q.question_type == K12QuestionType.WORD_PROBLEM and not q.rubric_steps:
             q.rubric_steps = build_default_word_problem_rubric(q)
-        # 自动挂载无剧透题目配图规格（严禁泄露答案）
         if not q.visual_diagram:
             q.visual_diagram = build_question_visual(q)
 
         return q, audit
 
     # ------------------------------------------------------------------
-    # LLM 出题通道（ModelTier.STRONG，默认 Google Gemini 优先 -> 百炼/OpenAI 兜底）
+    # LLM 出题通道（三路 RAG + 命题蓝图 + 缺口定向补题 + Critic 审题闭环）
     # ------------------------------------------------------------------
     def _generate_with_llm(
         self,
@@ -716,6 +1239,9 @@ class QuestionGenerator:
         lesson: LessonItem | None,
         mistake: MistakeRecord | None,
         num_questions: int,
+        blueprint: list[BlueprintSlot] | None = None,
+        rag_ctx: KBContextBundle | None = None,
+        recent_prompts: list[str] | None = None,
     ) -> tuple[_LLMPaperDraft | None, str, str, str]:
         assert self.llm is not None
         mode_desc = {
@@ -746,18 +1272,61 @@ class QuestionGenerator:
                 f"原题=「{orig_prompt}」，学生原错答=「{mistake.student_answer}」"
             )
 
+        # 注入命题蓝图（双向细目表）
+        if blueprint:
+            context_lines.append("\n【命题蓝图（请严格按以下双向细目表逐题命制）】：")
+            for sl in blueprint:
+                context_lines.append(
+                    f"  第 {sl.slot_no} 题 | 题型={sl.question_type.value} | 知识点={sl.knowledge_key} "
+                    f"| 难度={sl.difficulty} | 认知层次={sl.cognitive_level} | 建议设坑点={sl.suggested_trap}"
+                )
+
+        # 注入三路 RAG：教材例题 + 概念卡易错点 + 真题母题 Few-shot
+        if rag_ctx is not None:
+            if rag_ctx.textbook_snippets:
+                context_lines.append("\n【人教版课本例题与练习参考（贴合教材术语与难度边界）】：")
+                for tb in rag_ctx.textbook_snippets[:3]:
+                    context_lines.append(f"  - [{tb['path']}] {tb['content'][:240]}")
+            if rag_ctx.concept_snippets:
+                context_lines.append("\n【本考点核心规则与小学生常见易错坑（优先融入设坑与干扰项）】：")
+                for cs in rag_ctx.concept_snippets[:3]:
+                    context_lines.append(f"  - [{cs['path']}] {cs['content'][:220]}")
+            if rag_ctx.exemplars:
+                context_lines.append(
+                    "\n【历年真题母题 Few-shot 仿写参考（请学习题风、生活场景、难度与设坑思路做原创变式，严禁照抄原题与原数字）】：",
+                )
+                for idx_ex, ex in enumerate(rag_ctx.exemplars[:5], start=1):
+                    trap_part = f" | 设坑点：{ex.trap_type}" if ex.trap_type else ""
+                    ans_part = f" | 参考答案：{ex.exact_answer}" if ex.exact_answer else ""
+                    context_lines.append(
+                        f"  样题{idx_ex}（{ex.question_type.value} · {ex.difficulty}{trap_part}）：{ex.prompt[:220]}{ans_part}"
+                    )
+
+        # 注入近期已做历史题清单防撞题
+        if recent_prompts:
+            context_lines.append("\n【该生近期已做过的题目（严禁雷同或仅改名字照搬）】：")
+            for rp in recent_prompts[:8]:
+                context_lines.append(f"  - {rp[:90]}")
+
         sys_prompt = (
-            "你是一位严谨的中国小学数学教研员，负责命制适合直接打印作答的高质量、零错题、严守年级大纲的纸质考卷。\n"
+            "你是一位经验丰富的中国小学数学命题教研员，负责命制适合直接打印作答、贴合校内真实考情、零错题且严守年级大纲的高质量考卷。\n"
             "强制要求：\n"
             "1. 严禁超纲：所有题目知识点与解法必须落在给定学段允许列表中；\n"
-            "2. 所有计算题、数值填空题与数值应用题**必须**提供 `verify_expr`（如 `'1/7 + 3/7'` 或 `'(12 + 8) * 2'`），供 Python SymPy 确定性验算；\n"
-            "3. 排版规范（适配 A4 考卷打印）：题干开头**不要**自带“1.”、“第1题”等序号；选择题选项请用清晰格式 `A. ...  B. ...  C. ...` 写在题干后半段；填空题留出 `（    ）`；涉及长度/时间/面积/重量等单位的题目必须填写 `require_unit`；\n"
-            "4. 分值请使用干净整数（单元整卷尽量合计 100 分，应用题分值高于选择填空）；\n"
-            "5. 只返回纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题含 `question_type` "
+            "2. 所有计算题、数值填空题、数值应用题**以及数值型选择题**都必须提供 `verify_expr`（如 `'1/7 + 3/7'` 或 `'(12 + 8) * 2'`），供 Python SymPy 确定性验算；\n"
+            "3. 选择题干扰项规范：选项格式为 `A. ...  B. ...  C. ...`（或 4 项），确保有且仅有 1 个正确答案，且每个错误选项都对应一种真实小学生易错思路（如分母相加、漏乘 2、单位未换算），严禁凑无意义假数；\n"
+            "4. 排版规范（适配 A4 考卷打印）：题干开头**不要**自带“1.”、“第1题”等序号；填空题留出 `（    ）`；涉及长度/时间/面积/重量等单位的题目必须填写 `require_unit`；\n"
+            "5. 生活应用题数字必须符合生活常识（如人数、车辆数必须能整除得正整数，不出现 3.5 个人）；分值用干净整数（单元整卷尽量合计 100 分，应用题分值高于选择填空）；\n"
+            "6. 只返回纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题含 `question_type` "
             "(choice|fill_blank|calculation|word_problem|reading_writing)、`prompt`、`max_score`、`knowledge_keys`、"
             "`exact_answer`、`verify_expr`、`require_simplified`、`require_unit`、`reference_solution`、`common_pitfall`。"
         )
-        max_toks = min(8192, max(3072, num_questions * 600))
+        max_toks = min(8192, max(3072, num_questions * 650))
+        # 单元整卷与思维拓展适度提高 Gemini 推理深度，兼顾题质与响应速度
+        effort = (
+            (os.getenv("K12_EXAM_REASONING_EFFORT") or "medium").strip()
+            if mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING)
+            else None
+        )
         res = self.llm.complete_structured(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n".join(context_lines)}],
             _LLMPaperDraft,
@@ -765,10 +1334,128 @@ class QuestionGenerator:
             max_retries=2,
             temperature=0.35,
             max_tokens=max_toks,
+            reasoning_effort=effort,
         )
         if res.ok and res.parsed is not None:
             return res.parsed, res.provider, res.model, ""
         return None, res.provider, res.model, res.error
+
+    def _fill_gap_questions_with_llm(
+        self,
+        *,
+        mode: QuestionGenMode,
+        grade_label: str,
+        subject: str,
+        allowed_keys: list[str],
+        target_keys: list[str],
+        difficulty: str,
+        gap_count: int,
+        existing_prompts: list[str],
+        rejected_reasons: list[str],
+        blueprint: list[BlueprintSlot],
+    ) -> list[_DraftQuestion]:
+        """当部分题目因超纲或校验被拦截时，仅针对缺失题量做 1 轮定向补题。"""
+        assert self.llm is not None
+        bp_lines = [
+            f"  补题 {idx}：题型={s.question_type.value}，知识点={s.knowledge_key}，难度={s.difficulty}，建议设坑={s.suggested_trap}"
+            for idx, s in enumerate(blueprint, start=1)
+        ]
+        user_msg = (
+            f"学段：{grade_label} · {subject} | 模式：{mode.value} | 难度：{difficulty}\n"
+            f"请补充命制 **{gap_count}** 道高质量合规新题。\n"
+            f"核心知识点：{', '.join(target_keys)}\n"
+            f"大纲上限（严禁超纲）：{', '.join(allowed_keys)}\n"
+            f"此前题目被质检拦截的原因（请务必规避）：{'; '.join(rejected_reasons[:4])}\n"
+            f"本卷已有题干（严禁重复）：\n"
+            + "\n".join(f"- {p[:100]}" for p in existing_prompts[:10])
+            + ("\n建议补题规格：\n" + "\n".join(bp_lines) if bp_lines else "")
+        )
+        sys_prompt = (
+            "你是小学数学命题教研员，请只返回纯 JSON：`{\"title\": \"补题\", \"questions\": [...]}`，"
+            "确保不超纲、数值题附带可由 SymPy 求值的 `verify_expr`、选择题有且仅有 1 个正确选项。"
+        )
+        res = self.llm.complete_structured(
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
+            _LLMPaperDraft,
+            tier=ModelTier.STRONG,
+            max_retries=1,
+            temperature=0.3,
+            max_tokens=min(4096, max(1600, gap_count * 700)),
+        )
+        if res.ok and res.parsed is not None and res.parsed.questions:
+            return list(res.parsed.questions[: gap_count + 1])
+        return []
+
+    def _critic_review_and_repair(
+        self,
+        *,
+        verified_items: list[tuple[ExamQuestion, VerificationAuditEntry, str]],
+        grade_label: str,
+        allowed_keys: list[str],
+        allowed_set: set[str],
+        target_keys: list[str],
+        source_doc_ids: list[str],
+    ) -> list[str]:
+        """独立审题员（Critic）审查整卷：检查题意歧义、条件缺失、弱干扰项或隐性超纲，仅替换致命缺陷题。"""
+        assert self.llm is not None
+        notes: list[str] = []
+        paper_lines = []
+        for idx, (q, _, _) in enumerate(verified_items, start=1):
+            paper_lines.append(
+                f"第 {idx} 题 [{q.question_type.value} | {','.join(q.knowledge_keys)}]："
+                f"{q.prompt} | 标答={q.exact_answer} | 解析={q.reference_solution[:120]}"
+            )
+        sys_prompt = (
+            f"你是严格的{grade_label}数学试卷审题专家。请快速独立核对以下试卷的每一道题，重点排查：\n"
+            "1. 题干条件是否缺失、歧义或自相矛盾；\n"
+            "2. 答案与解析是否存在逻辑错误、隐性超纲或违背生活常识；\n"
+            "3. 选择题是否存在多个正确选项或干扰项过于敷衍。\n"
+            "只有发现**确实影响作答的致命问题（severity='fatal'）**时，才在该题给出可直接替换的合格新题 `replacement`（附 `verify_expr`）；\n"
+            "如果全卷没有致命问题，返回 `{\"passed\": true, \"summary\": \"全卷通过审题核查\", \"issues\": []}`。只返回纯 JSON。"
+        )
+        user_msg = (
+            f"允许大纲：{', '.join(allowed_keys)}\n待审试卷：\n" + "\n".join(paper_lines)
+        )
+        res = self.llm.complete_structured(
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
+            _CriticReviewPayload,
+            tier=ModelTier.STRONG,
+            max_retries=0,
+            temperature=0.1,
+            max_tokens=2800,
+        )
+        if not res.ok or res.parsed is None:
+            return notes
+
+        review = res.parsed
+        if review.summary:
+            notes.append(f"审题总结：{review.summary}")
+        for issue in review.issues:
+            pos = issue.seq_no - 1
+            if not (0 <= pos < len(verified_items)):
+                continue
+            if issue.severity.strip().lower() == "fatal" and issue.replacement is not None:
+                rep = issue.replacement.model_copy(
+                    update={"prompt": strip_leading_question_number(issue.replacement.prompt)}
+                )
+                if self._check_out_of_syllabus(rep, allowed_set) is not None:
+                    notes.append(f"第 {issue.seq_no} 题审题替换题超纲，保留原题")
+                    continue
+                old_q = verified_items[pos][0]
+                new_q, new_audit = self._verify_and_build_question(
+                    draft=rep,
+                    question_id=old_q.question_id,
+                    seq_no=old_q.seq_no,
+                    fallback_keys=target_keys,
+                    source_doc_ids=source_doc_ids,
+                )
+                if new_q is not None:
+                    new_audit.note = f"[审题替换] {issue.reason} -> {new_audit.note}"
+                    verified_items[pos] = (new_q, new_audit, rep.common_pitfall)
+                    notes.append(f"第 {issue.seq_no} 题发现问题（{issue.reason}），已由审题闭环替换为新题")
+            elif issue.reason:
+                notes.append(f"第 {issue.seq_no} 题审题提醒：{issue.reason}")
+        return notes
 
     # ------------------------------------------------------------------
     # 离线 0 API 费用参数化题库模板 + 每日口算打印卡生成器（均经 SymPy 验算）
@@ -1134,6 +1821,210 @@ class QuestionGenerator:
                     require_unit="分钟",
                     reference_solution=f"40 + {mins} = {40 + mins}（分钟）。",
                     common_pitfall="漏写时间单位“分钟”。",
+                )
+            ]
+
+        if knowledge_key == "03_乘法和除法":
+            a, b = [(24, 6), (36, 4), (48, 8)][v]
+            m1, m2 = [(14, 6), (23, 4), (18, 5)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.CALCULATION,
+                    prompt=f"列竖式计算：{m1} × {m2} =",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=str(m1 * m2),
+                    verify_expr=f"{m1} * {m2}",
+                    reference_solution=f"{m1} × {m2} = {m1 * m2}。",
+                    common_pitfall="个位相乘满十忘向前一位进位。",
+                ),
+                _DraftQuestion(
+                    question_type=K12QuestionType.WORD_PROBLEM,
+                    prompt=f"美术社团有 {a} 支彩笔，平均分给 {b} 名同学，每名同学能分到多少支彩笔？",
+                    max_score=20,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{a // b}支",
+                    verify_expr=f"{a} / {b}",
+                    require_unit="支",
+                    reference_solution=f"{a} ÷ {b} = {a // b}（支）\n答：每名同学能分到 {a // b} 支彩笔。",
+                    common_pitfall="平均分误用乘法，或漏写单位与答句。",
+                ),
+            ]
+
+        if knowledge_key == "04_四则运算顺序与运算律":
+            a, b, c = [(25, 4, 18), (12, 5, 36), (15, 6, 20)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.CHOICE,
+                    prompt=f"计算 {c} + {a} × {b} 时，正确的计算结果是（ ）。 A. {(c + a) * b}  B. {c + a * b}  C. {a * b - c}",
+                    max_score=10,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer="B",
+                    verify_expr=f"{c} + {a} * {b}",
+                    reference_solution=f"混合运算先算乘法再算加法：{a} × {b} = {a * b}，{c} + {a * b} = {c + a * b}，选 B。",
+                    common_pitfall="忘记“先乘除、后加减”，从左到右直接算成了加法。",
+                ),
+                _DraftQuestion(
+                    question_type=K12QuestionType.CALCULATION,
+                    prompt=f"脱式计算：({c} + {a}) × {b} =",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=str((c + a) * b),
+                    verify_expr=f"({c} + {a}) * {b}",
+                    reference_solution=f"先算括号里 {c} + {a} = {c + a}，再算 {c + a} × {b} = {(c + a) * b}。",
+                    common_pitfall="漏算括号，先乘后加导致结果错误。",
+                ),
+            ]
+
+        if knowledge_key == "10_小数的意义与运算":
+            a10, b10 = [(36, 25), (48, 17), (54, 28)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.CALCULATION,
+                    prompt=f"计算：{a10 / 10:.1f} + {b10 / 10:.1f} =",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{(a10 + b10) / 10:g}",
+                    verify_expr=f"{a10}/10 + {b10}/10",
+                    reference_solution=f"小数点对齐相加得 {(a10 + b10) / 10:g}。",
+                    common_pitfall="小数点未对齐或满十忘向整数部分进位。",
+                ),
+                _DraftQuestion(
+                    question_type=K12QuestionType.WORD_PROBLEM,
+                    prompt=f"一本笔记本 {a10 / 10:.1f} 元，一支钢笔比笔记本贵 {b10 / 10:.1f} 元，买这支钢笔需要多少元？",
+                    max_score=20,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{(a10 + b10) / 10:g}元",
+                    verify_expr=f"{a10}/10 + {b10}/10",
+                    require_unit="元",
+                    reference_solution=f"{a10 / 10:.1f} + {b10 / 10:.1f} = {(a10 + b10) / 10:g}（元）\n答：买这支钢笔需要 {(a10 + b10) / 10:g} 元。",
+                    common_pitfall="审题看成求两件总价，或漏写单位“元”。",
+                ),
+            ]
+
+        if knowledge_key == "15_量与单位换算":
+            m_val, cm_val = [(2, 35), (3, 40), (4, 15)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.FILL_BLANK,
+                    prompt=f"{m_val} 米 {cm_val} 厘米 = （    ）厘米。",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{m_val * 100 + cm_val}厘米",
+                    verify_expr=f"{m_val} * 100 + {cm_val}",
+                    require_unit="厘米",
+                    reference_solution=f"1 米 = 100 厘米，{m_val} 米 = {m_val * 100} 厘米，加上 {cm_val} 厘米共 {m_val * 100 + cm_val} 厘米。",
+                    common_pitfall="把 1 米 = 100 厘米误记成 1 米 = 10 厘米。",
+                )
+            ]
+
+        if knowledge_key == "19_平面图形面积":
+            l_val, w_val = [(12, 8), (15, 6), (14, 9)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.CHOICE,
+                    prompt=f"一块长方形菜地长 {l_val} 米、宽 {w_val} 米，这块菜地的面积是（ ）。 A. {(l_val + w_val) * 2}平方米  B. {l_val * w_val}平方米  C. {l_val + w_val}平方米",
+                    max_score=10,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer="B",
+                    verify_expr=f"{l_val} * {w_val}",
+                    reference_solution=f"长方形面积 = 长 × 宽 = {l_val} × {w_val} = {l_val * w_val}（平方米），选 B。",
+                    common_pitfall="把面积公式错算成周长公式 (长+宽)×2。",
+                ),
+                _DraftQuestion(
+                    question_type=K12QuestionType.WORD_PROBLEM,
+                    prompt=f"教室前面有一块长方形黑板，长 {l_val} 分米、宽 {w_val} 分米，这块黑板的面积是多少平方分米？",
+                    max_score=20,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{l_val * w_val}平方分米",
+                    verify_expr=f"{l_val} * {w_val}",
+                    require_unit="平方分米",
+                    reference_solution=f"{l_val} × {w_val} = {l_val * w_val}（平方分米）\n答：黑板面积是 {l_val * w_val} 平方分米。",
+                    common_pitfall="漏写“平方”二字写成长度单位分米。",
+                ),
+            ]
+
+        if knowledge_key == "11_百分数与折扣":
+            price, disc = [(200, 8), (150, 8), (300, 7)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.WORD_PROBLEM,
+                    prompt=f"一件运动服原价 {price} 元，商场周年庆打 {disc} 折出售，现价是多少元？",
+                    max_score=20,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{price * disc // 10}元",
+                    verify_expr=f"{price} * {disc} / 10",
+                    require_unit="元",
+                    reference_solution=f"{disc} 折即原价的 {disc * 10}%：{price} × {disc * 10}% = {price * disc // 10}（元）。",
+                    common_pitfall="把打八折误算成减去 80%。",
+                )
+            ]
+
+        if knowledge_key == "13_用字母表示数与方程":
+            k_val, b_val, x_ans = [(3, 5, 4), (4, 6, 5), (2, 9, 7)][v]
+            rhs = k_val * x_ans + b_val
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.FILL_BLANK,
+                    prompt=f"方程 {k_val}x + {b_val} = {rhs} 的解是 x = （    ）。",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=str(x_ans),
+                    verify_expr=f"({rhs} - {b_val}) / {k_val}",
+                    reference_solution=f"两边同时减 {b_val} 得 {k_val}x = {rhs - b_val}，再除以 {k_val} 得 x = {x_ans}。",
+                    common_pitfall="移项时忘记变号（把减写成加）。",
+                )
+            ]
+
+        if knowledge_key == "20_圆的周长与面积":
+            r_val = [3, 4, 5][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.FILL_BLANK,
+                    prompt=f"一个圆形花坛的半径是 {r_val} 米，它的面积是（    ）平方米。（结果保留 π）",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{r_val * r_val}π平方米",
+                    verify_expr=f"{r_val} * {r_val} * pi",
+                    require_unit="平方米",
+                    reference_solution=f"S = πr² = π × {r_val}² = {r_val * r_val}π（平方米）。",
+                    common_pitfall="把 r² 错算成 2r。",
+                )
+            ]
+
+        if knowledge_key == "24_数据统计与平均数":
+            nums = [(86, 92, 95), (78, 84, 90), (88, 90, 95)][v]
+            avg = sum(nums) // 3
+            if sum(nums) % 3 != 0:
+                nums = (85, 91, 94)
+                avg = 90
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.FILL_BLANK,
+                    prompt=f"小宇三次数学小测成绩分别是 {nums[0]} 分、{nums[1]} 分和 {nums[2]} 分，他这三次测验的平均分是（    ）分。",
+                    max_score=15,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{avg}分",
+                    verify_expr=f"({nums[0]} + {nums[1]} + {nums[2]}) / 3",
+                    require_unit="分",
+                    reference_solution=f"({nums[0]} + {nums[1]} + {nums[2]}) ÷ 3 = {avg}（分）。",
+                    common_pitfall="算出总分后忘记除以次数 3。",
+                )
+            ]
+
+        if knowledge_key == "26_应用题常见数量关系":
+            speed, hours = [(60, 3), (75, 4), (55, 4)][v]
+            return [
+                _DraftQuestion(
+                    question_type=K12QuestionType.WORD_PROBLEM,
+                    prompt=f"一辆大巴车每小时行驶 {speed} 千米，照这样的速度行驶 {hours} 小时，一共行驶了多少千米？",
+                    max_score=20,
+                    knowledge_keys=[knowledge_key],
+                    exact_answer=f"{speed * hours}千米",
+                    verify_expr=f"{speed} * {hours}",
+                    require_unit="千米",
+                    reference_solution=f"路程 = 速度 × 时间 = {speed} × {hours} = {speed * hours}（千米）\n答：一共行驶了 {speed * hours} 千米。",
+                    common_pitfall="路程、速度、时间关系式用反。",
                 )
             ]
 

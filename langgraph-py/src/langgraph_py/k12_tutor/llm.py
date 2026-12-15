@@ -117,6 +117,7 @@ class BaseK12LLM(ABC):
         temperature: float = 0.2,
         max_tokens: int = 2048,
         json_mode: bool = False,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         """同步发起一次对话补全（兼容纯文本与 OpenAI 多模态 content blocks）。"""
 
@@ -128,6 +129,7 @@ class BaseK12LLM(ABC):
         temperature: float = 0.1,
         max_tokens: int = 2048,
         json_mode: bool = False,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         """多模态对话补全入口（支持 image_url / input_audio 内容块）。"""
         return self.complete(
@@ -136,6 +138,7 @@ class BaseK12LLM(ABC):
             temperature=temperature,
             max_tokens=max_tokens,
             json_mode=json_mode,
+            reasoning_effort=reasoning_effort,
         )
 
     def complete_structured(
@@ -147,6 +150,7 @@ class BaseK12LLM(ABC):
         max_retries: int = 2,
         temperature: float = 0.1,
         max_tokens: int = 2048,
+        reasoning_effort: str | None = None,
     ) -> StructuredCallResult[T]:
         """调用 LLM 并严格校验为指定 Pydantic v2 模型；失败自动重试，耗尽后降级标记人工复核。"""
         working_messages = [dict(m) for m in messages]
@@ -164,6 +168,7 @@ class BaseK12LLM(ABC):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     json_mode=True,
+                    reasoning_effort=reasoning_effort,
                 )
                 last_raw = resp.content
                 last_model = resp.model
@@ -287,6 +292,7 @@ class OpenAIK12LLM(BaseK12LLM):
         temperature: float = 0.2,
         max_tokens: int = 2048,
         json_mode: bool = False,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         has_image = _messages_have_image(messages)
         model_name = self.resolve_model(tier, has_image=has_image)
@@ -300,8 +306,9 @@ class OpenAIK12LLM(BaseK12LLM):
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         if self.provider_name == "gemini":
-            # 防止 Gemini 思考模型在长结构化 JSON 上耗时 60s+，将 reasoning_effort 设为 low 提速 10~15 倍
-            kwargs["reasoning_effort"] = os.getenv("GEMINI_REASONING_EFFORT", "low").strip() or "low"
+            # 日常快对话默认 low 提速；出整卷/思维拓展等复杂任务可通过 reasoning_effort="medium" 适度提升推理深度
+            eff_effort = (reasoning_effort or os.getenv("GEMINI_REASONING_EFFORT", "low")).strip() or "low"
+            kwargs["reasoning_effort"] = eff_effort
 
         try:
             resp = self._client.chat.completions.create(**kwargs)
@@ -447,6 +454,7 @@ class FallbackK12LLM(BaseK12LLM):
         temperature: float = 0.2,
         max_tokens: int = 2048,
         json_mode: bool = False,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         now = time.monotonic()
         with self._lock:
@@ -474,6 +482,7 @@ class FallbackK12LLM(BaseK12LLM):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     json_mode=json_mode,
+                    reasoning_effort=reasoning_effort,
                 )
                 with self._lock:
                     self.last_used_provider = name
@@ -504,6 +513,7 @@ class MockCallRecord:
     tier: ModelTier
     temperature: float
     json_mode: bool
+    reasoning_effort: str | None = None
 
 
 class MockK12LLM(BaseK12LLM):
@@ -535,6 +545,7 @@ class MockK12LLM(BaseK12LLM):
         temperature: float = 0.2,
         max_tokens: int = 2048,
         json_mode: bool = False,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         self.calls.append(
             MockCallRecord(
@@ -542,6 +553,7 @@ class MockK12LLM(BaseK12LLM):
                 tier=tier,
                 temperature=temperature,
                 json_mode=json_mode,
+                reasoning_effort=reasoning_effort,
             )
         )
         if self._responder is not None:

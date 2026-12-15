@@ -82,6 +82,80 @@ export interface AuthSubmitResponse {
   auth_provider?: "fe_server" | "local";
 }
 
+export interface ExemplarUsedSummary {
+  exemplar_id: string;
+  source_file: string;
+  source_page: number;
+  question_type: string;
+  knowledge_keys: string[];
+  trap_type: string;
+  prompt_preview: string;
+}
+
+export interface ExamExemplar {
+  exemplar_id: string;
+  subject: string;
+  grade_num: number;
+  semester: string;
+  unit_hint: string;
+  question_type: string;
+  prompt: string;
+  exact_answer?: string | null;
+  verify_expr?: string | null;
+  require_unit?: string | null;
+  reference_solution: string;
+  knowledge_keys: string[];
+  difficulty: string;
+  trap_type: string;
+  audio_script?: string | null;
+  source_file: string;
+  source_page: number;
+  source_kind: string;
+  verified_status: string;
+  quality_score: number;
+  usage_count: number;
+  created_at: string;
+}
+
+export interface ExemplarSourceStat {
+  source_file: string;
+  subject: string;
+  grade_num: number;
+  semester: string;
+  count: number;
+  latest_at: string;
+}
+
+export interface ExemplarStatsResponse {
+  db_path?: string;
+  total_exemplars: number;
+  verified_exemplars: number;
+  by_subject: Record<string, number>;
+  by_grade: Array<{ subject: string; grade_num: number; semester: string; count: number }>;
+  sources: ExemplarSourceStat[];
+  recent_imports?: Array<Record<string, unknown>>;
+}
+
+export interface ExemplarImportReport {
+  import_id: string;
+  source_file: string;
+  subject: string;
+  grade_num: number;
+  semester: string;
+  parse_mode: string;
+  pages_processed: number;
+  answer_pages_merged: number;
+  extracted_count: number;
+  added_count: number;
+  skipped_duplicate_count: number;
+  verified_count: number;
+  auto_corrected_count: number;
+  provider: string;
+  model: string;
+  warnings: string[];
+  exemplars: ExamExemplar[];
+}
+
 export interface SystemInfoResponse {
   lan_url: string;
   llm_mode: string;
@@ -90,6 +164,7 @@ export interface SystemInfoResponse {
   tts_live: boolean;
   audio_stats: AudioCacheStats;
   kb_stats: KBStats;
+  exemplar_stats?: ExemplarStatsResponse;
   student_id: string;
   due_mistake_count: number;
   favorite_mistake_count?: number;
@@ -395,6 +470,10 @@ export interface GenerateExamResponse {
   generation_model?: string;
   fallback_reason?: string;
   source_mistake_count?: number;
+  exemplars_used?: ExemplarUsedSummary[];
+  kb_references_used?: string[];
+  blueprint_summary?: string;
+  critic_notes?: string[];
 }
 
 export interface StepEvaluation {

@@ -294,10 +294,21 @@ def build_graph(
         return EnglishLessonTutor(kb_dir=resolved_kb_dir, llm=resolved_llm, store=_get_store(), knowledge_map=ekm)
 
     def _make_qgen() -> QuestionGenerator:
-        return QuestionGenerator(llm=resolved_exam_llm, knowledge_map=km)
+        return QuestionGenerator(
+            llm=resolved_exam_llm,
+            knowledge_map=km,
+            kb_dir=resolved_kb_dir,
+            store=_get_store(),
+        )
 
     def _make_en_qgen() -> EnglishQuestionGenerator:
-        return EnglishQuestionGenerator(llm=resolved_exam_llm, lesson_tutor=_make_en_tutor(), knowledge_map=ekm)
+        return EnglishQuestionGenerator(
+            llm=resolved_exam_llm,
+            lesson_tutor=_make_en_tutor(),
+            knowledge_map=ekm,
+            kb_dir=resolved_kb_dir,
+            store=_get_store(),
+        )
 
     def _make_grader() -> K12PaperGrader:
         return K12PaperGrader(

@@ -17,8 +17,10 @@ from __future__ import annotations
 
 from enum import Enum
 import hashlib
+import os
+from pathlib import Path
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from pydantic import BaseModel, Field
@@ -30,13 +32,22 @@ from .english_knowledge_map import (
 )
 from .english_lesson_tutor import EnglishLessonTutor, WordCard
 from .english_verifier import strip_sentence_punctuation, validate_sentence_order_tokens
+from .exemplar_bank import (
+    ExemplarBank,
+    KBContextBundle,
+    compute_stem_hash,
+    strip_leading_question_number,
+)
 from .knowledge_map import normalize_grade_semester
 from .lesson_tutor import LessonItem
-from .llm import BaseK12LLM, ModelTier
-from .paper_grader import build_default_english_writing_rubric
-from .question_gen import VerificationAuditEntry
+from .llm import BaseK12LLM, MockK12LLM, ModelTier
+from .paper_grader import DEFAULT_K12_KB_DIR, build_default_english_writing_rubric
+from .question_gen import VerificationAuditEntry, _parse_choice_options
 from .schemas import ExamPaper, ExamQuestion, K12QuestionType, MistakeRecord
 from .tts import AudioAsset, K12TTSService
+
+if TYPE_CHECKING:
+    from .store import K12StudyStore
 
 # 高年级专属英语超纲敏感关键词守卫（低年级严禁夹带）
 _EN_OUT_OF_SYLLABUS_GUARDS: tuple[tuple[str, str], ...] = (
@@ -61,6 +72,144 @@ class EnglishQuestionGenMode(str, Enum):
     MISTAKE_VARIANT = "mistake_variant"  # 英语错题同考点变式
 
 
+class EnglishBlueprintSlot(BaseModel):
+    """英语命题蓝图（双向细目表）单题规格。"""
+
+    slot_no: int = Field(ge=1)
+    question_type: K12QuestionType
+    knowledge_key: str
+    difficulty: str = "standard"
+    score_hint: int = 15
+    focus_point: str = ""
+
+
+def build_english_exam_blueprint(
+    *,
+    mode: EnglishQuestionGenMode,
+    difficulty: str,
+    target_keys: list[str],
+    count: int | None = None,
+) -> list[EnglishBlueprintSlot]:
+    """按 PEP 小学英语考试题型权重生成确定性命题蓝图。"""
+    keys_cycle = list(target_keys) or ["en_01_greetings_intro"]
+    slots: list[EnglishBlueprintSlot] = []
+
+    if mode == EnglishQuestionGenMode.VOCAB_DICTATION:
+        n = max(3, min(10, count or 5))
+        sc = max(10, 100 // n)
+        for i in range(1, n + 1):
+            k = keys_cycle[(i - 1) % len(keys_cycle)]
+            slots.append(
+                EnglishBlueprintSlot(
+                    slot_no=i,
+                    question_type=K12QuestionType.DICTATION,
+                    knowledge_key=k,
+                    difficulty=difficulty,
+                    score_hint=sc,
+                    focus_point="自然拼读听音拼写（覆盖核心词汇）",
+                )
+            )
+        return slots
+
+    if mode == EnglishQuestionGenMode.LISTENING_QUIZ:
+        n = max(3, min(8, count or 4))
+        pattern = [
+            (K12QuestionType.LISTENING_CHOICE, "听音辨词（近音/同类词干扰）"),
+            (K12QuestionType.LISTENING_CHOICE, "听问句选答语（交际功能匹配）"),
+            (K12QuestionType.LISTENING_CHOICE, "听短对话抓关键信息"),
+            (K12QuestionType.DICTATION, "听录音拼写核心词"),
+        ]
+        sc = max(10, 100 // n)
+        for i in range(1, n + 1):
+            qt, fp = pattern[(i - 1) % len(pattern)]
+            slots.append(
+                EnglishBlueprintSlot(
+                    slot_no=i,
+                    question_type=qt,
+                    knowledge_key=keys_cycle[(i - 1) % len(keys_cycle)],
+                    difficulty=difficulty,
+                    score_hint=sc,
+                    focus_point=fp,
+                )
+            )
+        return slots
+
+    if mode == EnglishQuestionGenMode.MISTAKE_VARIANT:
+        n = max(2, min(6, count or 2))
+        pattern = [
+            (K12QuestionType.CHOICE, "同考点易错语法辨析（干扰项对应常见中式错因）"),
+            (K12QuestionType.SENTENCE_ORDER, "同考点核心句型语序与标点巩固"),
+            (K12QuestionType.DICTATION, "同单元易错词拼写听写"),
+        ]
+        for i in range(1, n + 1):
+            qt, fp = pattern[(i - 1) % len(pattern)]
+            slots.append(
+                EnglishBlueprintSlot(
+                    slot_no=i,
+                    question_type=qt,
+                    knowledge_key=keys_cycle[(i - 1) % len(keys_cycle)],
+                    difficulty=difficulty,
+                    score_hint=max(15, 100 // n),
+                    focus_point=fp,
+                )
+            )
+        return slots
+
+    # UNIT_EXAM：听力选择 + 单词听写 + 情景单选 + 连词成句 + 情景读写
+    n = max(4, min(12, count or 6))
+    base_plan: list[tuple[K12QuestionType, int, str]] = [
+        (K12QuestionType.LISTENING_CHOICE, 20, "听录音辨认核心单词/词组（干扰项取同单元同类词）"),
+        (K12QuestionType.LISTENING_CHOICE, 20, "听问句或短对话选恰当应答"),
+        (K12QuestionType.DICTATION, 20, "听音拼写单元核心词（含自然拼读规律）"),
+        (K12QuestionType.CHOICE, 10, "情景交际/语法单项选择（干扰项对应真实易错语法陷阱）"),
+        (K12QuestionType.SENTENCE_ORDER, 15, "核心句型连词成句（严格词袋一致 + 大小写标点）"),
+        (K12QuestionType.READING_WRITING, 15, "结合本单元情境短文阅读判断或 1~2 句仿写"),
+    ]
+    extra_cycle: list[tuple[K12QuestionType, int, str]] = [
+        (K12QuestionType.CHOICE, 10, "词汇归类/语法辨析单选"),
+        (K12QuestionType.FILL_BLANK, 10, "语境选词或语法填空"),
+        (K12QuestionType.SENTENCE_ORDER, 10, "核心问答句连词成句"),
+    ]
+    plan = base_plan[:n] if n <= len(base_plan) else base_plan + [extra_cycle[i % len(extra_cycle)] for i in range(n - len(base_plan))]
+    for i, (qt, sc, fp) in enumerate(plan, start=1):
+        k = keys_cycle[(i - 1) % len(keys_cycle)]
+        card = ENGLISH_CONCEPT_CARD_MAP.get(k)
+        trap_txt = ""
+        if card and card.common_mistakes:
+            wrong_ex, fix_ex = card.common_mistakes[0]
+            trap_txt = f"{wrong_ex} -> {fix_ex}"[:55]
+        trap_suffix = f"；设坑提示：{trap_txt}" if trap_txt else ""
+        slots.append(
+            EnglishBlueprintSlot(
+                slot_no=i,
+                question_type=qt,
+                knowledge_key=k,
+                difficulty="easy" if i <= 2 else ("challenge" if i == len(plan) else difficulty),
+                score_hint=sc,
+                focus_point=f"{fp}{trap_suffix}",
+            )
+        )
+    return slots
+
+
+def format_english_blueprint_summary(slots: list[EnglishBlueprintSlot]) -> str:
+    if not slots:
+        return ""
+    lbls = {
+        K12QuestionType.LISTENING_CHOICE: "听力选择",
+        K12QuestionType.DICTATION: "听音拼写",
+        K12QuestionType.CHOICE: "情景单选",
+        K12QuestionType.FILL_BLANK: "词汇填空",
+        K12QuestionType.SENTENCE_ORDER: "连词成句",
+        K12QuestionType.READING_WRITING: "阅读写话",
+    }
+    counts: dict[str, int] = {}
+    for s in slots:
+        name = lbls.get(s.question_type, s.question_type.value)
+        counts[name] = counts.get(name, 0) + 1
+    return " + ".join(f"{k}{v}题" for k, v in counts.items())
+
+
 class GeneratedEnglishPaperBundle(BaseModel):
     """英语自动出卷完整交付包（含学生防剧透卷、教师解析卷、质检审计与可选音频绑定）。"""
 
@@ -76,6 +225,10 @@ class GeneratedEnglishPaperBundle(BaseModel):
     generation_provider: str = Field(default="", description="实际出卷引擎提供商，如 gemini / qwen / openai / offline")
     generation_model: str = Field(default="", description="实际出卷模型名称")
     fallback_reason: str = Field(default="", description="若降级为离线出卷，记录降级原因")
+    exemplars_used: list[dict[str, Any]] = Field(default_factory=list, description="本次出题检索参考的英语真题母题摘要")
+    kb_references_used: list[str] = Field(default_factory=list, description="本次出题参考的 PEP 教材/概念卡/真题出处")
+    blueprint_summary: str = Field(default="", description="本次英语命题蓝图摘要")
+    critic_notes: list[str] = Field(default_factory=list, description="质检与缺口补题记录")
 
 
 class _DraftEnglishQuestion(BaseModel):
@@ -159,7 +312,7 @@ def render_english_teacher_key_md(paper: ExamPaper) -> str:
 
 
 class EnglishQuestionGenerator:
-    """人教版 PEP 小学英语自动出卷、词袋校验与防超纲引擎。"""
+    """人教版 PEP 小学英语三路 RAG（PEP 全 8 册教材 + 英语概念卡 + 真题母题）+ 命题蓝图 + 确定性质检引擎。"""
 
     def __init__(
         self,
@@ -168,11 +321,60 @@ class EnglishQuestionGenerator:
         tts: K12TTSService | None = None,
         lesson_tutor: EnglishLessonTutor | None = None,
         knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
+        kb_dir: str | Path | None = DEFAULT_K12_KB_DIR,
+        exemplar_bank: ExemplarBank | None = None,
+        store: "K12StudyStore | None" = None,
     ) -> None:
         self.llm = llm
         self.tts = tts
         self.knowledge_map = knowledge_map or get_default_english_knowledge_map()
-        self.lesson_tutor = lesson_tutor or EnglishLessonTutor(knowledge_map=self.knowledge_map, tts=tts)
+        self.kb_dir = Path(kb_dir) if kb_dir is not None else None
+        self.exemplar_bank = exemplar_bank
+        self.store = store
+        self.lesson_tutor = lesson_tutor or EnglishLessonTutor(
+            kb_dir=self.kb_dir or DEFAULT_K12_KB_DIR,
+            knowledge_map=self.knowledge_map,
+            tts=tts,
+        )
+
+    def _retrieve_rag_context(
+        self,
+        *,
+        grade_num: int,
+        semester: str,
+        unit_title: str,
+        target_keys: list[str],
+        allowed_keys: list[str],
+        difficulty: str,
+        lesson_doc_ids: list[str] | None,
+        recent_prompts: list[str],
+    ) -> KBContextBundle:
+        if self.exemplar_bank is not None:
+            return self.exemplar_bank.retrieve_english_kb_context(
+                grade_num=grade_num,
+                semester=semester,
+                unit_title=unit_title,
+                target_keys=target_keys,
+                allowed_keys=allowed_keys,
+                difficulty=difficulty,
+                lesson_doc_ids=lesson_doc_ids,
+                exclude_prompts=recent_prompts,
+            )
+        if self.kb_dir is not None and (
+            (self.kb_dir / "kb_meta.db").is_file() or (self.kb_dir / "k12_exemplars.db").is_file()
+        ):
+            with ExemplarBank(kb_dir=self.kb_dir, english_knowledge_map=self.knowledge_map) as tmp_bank:
+                return tmp_bank.retrieve_english_kb_context(
+                    grade_num=grade_num,
+                    semester=semester,
+                    unit_title=unit_title,
+                    target_keys=target_keys,
+                    allowed_keys=allowed_keys,
+                    difficulty=difficulty,
+                    lesson_doc_ids=lesson_doc_ids,
+                    exclude_prompts=recent_prompts,
+                )
+        return KBContextBundle()
 
     def _is_draft_out_of_syllabus(
         self,
@@ -205,11 +407,33 @@ class EnglishQuestionGenerator:
             )
 
         k_keys = [k for k in draft.knowledge_keys if k in allowed_set] or list(fallback_keys)
-        prompt = draft.prompt.strip()
+        prompt = strip_leading_question_number(draft.prompt.strip())
         audio_script = (draft.audio_script or "").strip() or None
         exact = (draft.exact_answer or "").strip() or None
         status = "passed"
         note = "通过英语大纲与确定性质检"
+
+        # 0) 选择题/听力选择题选项完整性与去重核验
+        if draft.question_type in (K12QuestionType.CHOICE, K12QuestionType.LISTENING_CHOICE):
+            opts = _parse_choice_options(prompt)
+            if opts:
+                norm_vals = [re.sub(r"\s+", " ", v).strip().lower() for v in opts.values()]
+                if len(set(norm_vals)) < len(norm_vals):
+                    return None, VerificationAuditEntry(
+                        question_id=qid,
+                        status="rejected_invalid_choice",
+                        note="英语选择题存在重复选项，已自动拦截",
+                    )
+                if exact:
+                    m_l = re.search(r"[A-F]", exact.upper())
+                    if m_l:
+                        if m_l.group(0) not in opts:
+                            return None, VerificationAuditEntry(
+                                question_id=qid,
+                                status="rejected_invalid_choice",
+                                note=f"英语选择题标答 `{exact}` 不在选项 {sorted(opts.keys())} 内，已拦截",
+                            )
+                        exact = m_l.group(0)
 
         # 1) 听力/听写题防空脚本兜底
         if draft.question_type in (K12QuestionType.LISTENING_CHOICE, K12QuestionType.DICTATION):
@@ -483,8 +707,9 @@ class EnglishQuestionGenerator:
         difficulty: str = "standard",
         count: int | None = None,
         synthesize_audio: bool = False,
+        fill_rejected_gaps: bool | None = None,
     ) -> GeneratedEnglishPaperBundle:
-        """按指定模式自动生成英语试卷，执行防超纲与词袋质检，可选绑定 TTS 缓存音频。"""
+        """按指定模式结合 PEP 教材/概念卡/真题母题三路 RAG 与命题蓝图生成英语试卷，执行防超纲与确定性质检。"""
         en_mode = mode if isinstance(mode, EnglishQuestionGenMode) else EnglishQuestionGenMode(str(mode))
         g_num, sem = normalize_grade_semester(grade, semester)
         if g_num < 3:
@@ -509,6 +734,46 @@ class EnglishQuestionGenerator:
             synthesize_audio=False,
         )
         dialogue_lines = [(t.speaker, t.text) for t in pack.step3_dialogue_turns]
+        target_keys = [k for k in lesson.knowledge_keys if k in allowed_set]
+        if target_mistake and target_mistake.knowledge_key in allowed_set and target_mistake.knowledge_key not in target_keys:
+            target_keys.insert(0, target_mistake.knowledge_key)
+        if not target_keys:
+            target_keys = allowed_keys[:2]
+
+        recent_prompts: list[str] = []
+        if self.store is not None and student_id:
+            try:
+                recent_prompts = self.store.list_recent_question_prompts(student_id, subject="英语", limit=18)
+            except Exception:
+                recent_prompts = []
+
+        norm_diff = (difficulty or "standard").strip().lower()
+        if norm_diff not in ("easy", "standard", "challenge"):
+            norm_diff = "standard"
+
+        desired_n = count or (
+            5
+            if en_mode == EnglishQuestionGenMode.VOCAB_DICTATION
+            else (4 if en_mode == EnglishQuestionGenMode.LISTENING_QUIZ else (2 if en_mode == EnglishQuestionGenMode.MISTAKE_VARIANT else 6))
+        )
+        blueprint = build_english_exam_blueprint(
+            mode=en_mode,
+            difficulty=norm_diff,
+            target_keys=target_keys,
+            count=desired_n,
+        )
+        blueprint_summary = format_english_blueprint_summary(blueprint)
+
+        rag_ctx = self._retrieve_rag_context(
+            grade_num=g_num,
+            semester=sem,
+            unit_title=lesson.unit_title,
+            target_keys=target_keys,
+            allowed_keys=allowed_keys,
+            difficulty=norm_diff,
+            lesson_doc_ids=list(lesson.doc_ids[:6]) if lesson.doc_ids else None,
+            recent_prompts=recent_prompts,
+        )
 
         title = ""
         drafts: list[_DraftEnglishQuestion] = []
@@ -516,47 +781,88 @@ class EnglishQuestionGenerator:
         gen_provider = "offline"
         gen_model = "deterministic"
         fallback_reason = ""
-        norm_diff = (difficulty or "standard").strip().lower()
+        critic_notes: list[str] = []
         diff_hint = {
             "easy": "基础巩固（核心词汇与简单问候/问答句型）",
             "standard": "标准单元测试（贴合人教版 PEP 单元测验难度）",
             "challenge": "综合拔高（增加情境对话理解与看图/情景写话，仍严守年级大纲）",
         }.get(norm_diff, "标准单元测试")
 
-        # 若注入了 LLM（默认 Google Gemini 优先 -> 百炼/OpenAI 兜底），优先基于本单元素材与大纲上限生成草稿，失败无缝回退离线确定性出卷
+        # 注入完整本单元词卡 + 课文对话 + 三路 RAG（PEP 教材原文 / 概念卡语法陷阱 / 英语真题母题）+ 命题蓝图
         if self.llm is not None:
             allowed_str = ", ".join(allowed_keys)
-            word_summary = ", ".join(f"{w.word}({w.meaning_cn})" for w in pack.step2_word_cards[:8])
-            desired_n = count or (5 if en_mode == EnglishQuestionGenMode.VOCAB_DICTATION else 6)
+            word_summary = ", ".join(
+                f"{w.word}({w.meaning_cn}, 例句:{w.example_sentence})" for w in pack.step2_word_cards[:16]
+            )
+            dialogue_summary = "\n".join(f"  {spk}: {txt}" for spk, txt in dialogue_lines[:8])
+            user_parts = [
+                f"目标单元：{lesson.unit_title}（小学{g_num}年级{sem}）",
+                f"本单元完整核心词汇：{word_summary}",
+                f"难度要求：{diff_hint}",
+                f"模式：{en_mode.value}，目标题量：{desired_n}",
+            ]
+            if dialogue_summary:
+                user_parts.append(f"\n【本单元核心课文对话】：\n{dialogue_summary}")
+            if target_mistake is not None:
+                orig_p = target_mistake.question_snapshot.get("prompt", "")
+                user_parts.append(
+                    f"\n【目标错题（必须出同考点新情景变式，严禁照抄）】：考点={target_mistake.knowledge_key}，"
+                    f"原题=「{orig_p}」，学生错答=「{target_mistake.student_answer}」"
+                )
+            if blueprint:
+                user_parts.append("\n【英语命题蓝图（请按以下题型与考点逐题命制）】：")
+                for sl in blueprint:
+                    user_parts.append(
+                        f"  第 {sl.slot_no} 题 | 题型={sl.question_type.value} | 考点={sl.knowledge_key} "
+                        f"| 建议分值={sl.score_hint} | 命题要点={sl.focus_point}"
+                    )
+            if rag_ctx.textbook_snippets:
+                user_parts.append("\n【PEP 课本真实课文与练习切片（请严格贴合课本原句与词汇表）】：")
+                for tb in rag_ctx.textbook_snippets[:3]:
+                    user_parts.append(f"  - [{tb['path']}] {tb['content'][:260]}")
+            if rag_ctx.concept_snippets:
+                user_parts.append("\n【核心语法规则与高频易错陷阱（优先转化为选择题干扰项）】：")
+                for cs in rag_ctx.concept_snippets[:3]:
+                    user_parts.append(f"  - [{cs['path']}] {cs['content'][:220]}")
+            if rag_ctx.exemplars:
+                user_parts.append(
+                    "\n【英语真题母题 Few-shot 参考（请学习题风、情境对话与设坑方式做原创变式，严禁照抄）】：",
+                )
+                for idx_ex, ex in enumerate(rag_ctx.exemplars[:5], start=1):
+                    trap_p = f" | 设坑：{ex.trap_type}" if ex.trap_type else ""
+                    user_parts.append(f"  样题{idx_ex}（{ex.question_type.value}{trap_p}）：{ex.prompt[:220]}")
+            if recent_prompts:
+                user_parts.append("\n【近期已做题干（严禁重复）】：\n" + "\n".join(f"  - {p[:90]}" for p in recent_prompts[:6]))
+
             messages = [
                 {
                     "role": "system",
                     "content": (
-                        f"你是人教版 PEP 小学{g_num}年级{sem}英语教研员，负责命制适合打印作答的 {en_mode.value} 试卷。\n"
-                        f"严格红线：1) 所有题目的 knowledge_keys 只能从 [{allowed_str}] 中选择，严禁超纲；\n"
-                        "2) LISTENING_CHOICE 和 DICTATION 必须提供非空 `audio_script`；\n"
-                        "3) SENTENCE_ORDER 题干格式必须为 `连词成句：word1 / word2 / ... (?)`，词袋必须与 `exact_answer` 完全一致；\n"
-                        "4) 题干开头不要自带“1.”序号，分值使用整数（单元卷合计 100 分）；\n"
-                        "5) 仅输出纯 JSON 对象，含 `title` 和 `questions` 数组。"
+                        f"你是资深人教版 PEP 小学{g_num}年级{sem}英语教研员，负责命制地道、零错误、贴合校内真实考情且适合打印作答的 {en_mode.value} 试卷。\n"
+                        f"严格红线：\n"
+                        f"1) 所有题目的 knowledge_keys 只能从 [{allowed_str}] 中选择，严禁出现超出本年级的时态与语法；\n"
+                        "2) LISTENING_CHOICE 和 DICTATION 必须提供地道、自然的非空 `audio_script`；\n"
+                        "3) 选择题干扰项必须取自同单元/同类词或真实中式英语易错陷阱（如 a/an、am/is/are、单复数、does/did 后动词原形），绝不用敷衍选项；\n"
+                        "4) SENTENCE_ORDER 题干格式必须为 `连词成句：word1 / word2 / ... (?)`，词袋必须与 `exact_answer` 完全一致；\n"
+                        "5) 题干开头不要自带“1.”序号，分值使用干净整数（单元卷合计 100 分）；\n"
+                        "6) 仅输出纯 JSON 对象，含 `title` 和 `questions` 数组。"
                     ),
                 },
-                {
-                    "role": "user",
-                    "content": (
-                        f"目标单元：{lesson.unit_title}\n"
-                        f"核心词汇：{word_summary}\n"
-                        f"难度要求：{diff_hint}\n"
-                        f"模式：{en_mode.value}，题量参考：{desired_n}"
-                    ),
-                },
+                {"role": "user", "content": "\n".join(user_parts)},
             ]
-            max_toks = min(8192, max(3072, desired_n * 600))
+            max_toks = min(8192, max(3072, desired_n * 650))
+            effort = (
+                (os.getenv("K12_EXAM_REASONING_EFFORT") or "medium").strip()
+                if en_mode == EnglishQuestionGenMode.UNIT_EXAM
+                else None
+            )
             res = self.llm.complete_structured(
                 messages,
                 _LLMEnglishPaperDraft,
                 tier=ModelTier.STRONG,
                 max_retries=1,
                 max_tokens=max_toks,
+                reasoning_effort=effort,
             )
             if res.ok and res.parsed is not None and res.parsed.questions:
                 title = res.parsed.title.strip()
@@ -579,24 +885,72 @@ class EnglishQuestionGenerator:
                 count=count,
             )
 
-        # 逐题执行防超纲、防空脚本、连词成句词袋质检
+        # 逐题执行防超纲、选项核验、防空脚本、连词成句词袋质检与去重
         questions: list[ExamQuestion] = []
         audits: list[VerificationAuditEntry] = []
         rejected = 0
+        rejected_reasons: list[str] = []
+        seen_hashes: set[str] = set()
         fallback_keys = [k for k in lesson.knowledge_keys if k in allowed_set] or allowed_keys[:1]
 
-        for draft in drafts:
-            q, audit = self._audit_and_build_question(
-                draft=draft,
-                seq_no=len(questions) + 1,
-                allowed_set=allowed_set,
-                fallback_keys=fallback_keys,
+        def _ingest_en_drafts(cand_drafts: list[_DraftEnglishQuestion]) -> None:
+            nonlocal rejected
+            for draft in cand_drafts:
+                h = compute_stem_hash("英语", draft.prompt)
+                if h in seen_hashes:
+                    continue
+                q, audit = self._audit_and_build_question(
+                    draft=draft,
+                    seq_no=len(questions) + 1,
+                    allowed_set=allowed_set,
+                    fallback_keys=fallback_keys,
+                )
+                audits.append(audit)
+                if q is None:
+                    rejected += 1
+                    rejected_reasons.append(audit.note)
+                else:
+                    seen_hashes.add(h)
+                    if not q.source_doc_ids and lesson.doc_ids:
+                        q.source_doc_ids = list(lesson.doc_ids[:2])
+                    questions.append(q)
+
+        _ingest_en_drafts(drafts)
+
+        # 若因超纲或选项质检被拦导致缺题，真实 LLM 默认做 1 轮缺口定向补题
+        is_real_llm = self.llm is not None and not isinstance(self.llm, MockK12LLM)
+        do_fill_gaps = fill_rejected_gaps if fill_rejected_gaps is not None else is_real_llm
+        if do_fill_gaps and self.llm is not None and gen_source == "llm" and 0 < len(questions) < desired_n:
+            gap = desired_n - len(questions)
+            gap_res = self.llm.complete_structured(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"你是 PEP 小学{g_num}年级{sem}英语教研员，请补齐 {gap} 道合规英语题，只输出纯 JSON："
+                            "`{\"title\": \"补题\", \"questions\": [...]}`。"
+                            f"严禁超纲，仅使用 [{', '.join(allowed_keys)}]。"
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"目标单元：{lesson.unit_title}\n"
+                            f"拦截原因（请规避）：{'; '.join(rejected_reasons[:4])}\n"
+                            "已有题干（禁止重复）：\n" + "\n".join(f"- {q.prompt[:80]}" for q in questions)
+                        ),
+                    },
+                ],
+                _LLMEnglishPaperDraft,
+                tier=ModelTier.STRONG,
+                max_retries=0,
+                max_tokens=min(3072, max(1200, gap * 600)),
             )
-            audits.append(audit)
-            if q is None:
-                rejected += 1
-            else:
-                questions.append(q)
+            if gap_res.ok and gap_res.parsed is not None and gap_res.parsed.questions:
+                before_n = len(questions)
+                _ingest_en_drafts(list(gap_res.parsed.questions[: gap + 1]))
+                if len(questions) > before_n:
+                    critic_notes.append(f"英语质检拦截缺口 {gap} 题，已定向补齐 {len(questions) - before_n} 道合规题")
 
         # 如果 LLM 产出全部被超纲拦截，兜底补回离线合规卷
         if not questions:
@@ -615,16 +969,7 @@ class EnglishQuestionGenerator:
                 target_mistake=target_mistake,
                 count=count,
             )
-            for draft in fallback_drafts:
-                q, audit = self._audit_and_build_question(
-                    draft=draft,
-                    seq_no=len(questions) + 1,
-                    allowed_set=allowed_set,
-                    fallback_keys=fallback_keys,
-                )
-                audits.append(audit)
-                if q is not None:
-                    questions.append(q)
+            _ingest_en_drafts(fallback_drafts)
 
         paper = ExamPaper(
             paper_id=f"en_{en_mode.value}_{uuid.uuid4().hex[:8]}",
@@ -647,6 +992,19 @@ class EnglishQuestionGenerator:
                         repeat=q.audio_repeat,
                     )
 
+        exemplars_summary = [
+            {
+                "exemplar_id": ex.exemplar_id,
+                "source_file": ex.source_file,
+                "source_page": ex.source_page,
+                "question_type": ex.question_type.value,
+                "knowledge_keys": ex.knowledge_keys,
+                "trap_type": ex.trap_type,
+                "prompt_preview": ex.prompt[:68],
+            }
+            for ex in rag_ctx.exemplars
+        ]
+
         return GeneratedEnglishPaperBundle(
             mode=en_mode,
             paper=paper,
@@ -660,4 +1018,8 @@ class EnglishQuestionGenerator:
             generation_provider=gen_provider,
             generation_model=gen_model,
             fallback_reason=fallback_reason,
+            exemplars_used=exemplars_summary,
+            kb_references_used=list(rag_ctx.references_used),
+            blueprint_summary=blueprint_summary,
+            critic_notes=critic_notes,
         )

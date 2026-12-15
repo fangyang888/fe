@@ -614,6 +614,51 @@ class K12StudyStore:
             return None
         return ExamPaper.model_validate_json(row["paper_json"])
 
+    def list_recent_question_prompts(
+        self,
+        student_id: str,
+        *,
+        subject: str | None = None,
+        limit: int = 20,
+    ) -> list[str]:
+        """读取该学生近期已做过试卷中的题干列表（供自动出卷做历史去重，避免反复出雷同题）。"""
+        with self._lock:
+            if subject:
+                rows = self._conn.execute(
+                    """
+                    SELECT paper_json FROM exam_papers
+                    WHERE student_id = ? AND subject = ?
+                    ORDER BY created_at DESC
+                    LIMIT 8
+                    """,
+                    (student_id, subject),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT paper_json FROM exam_papers
+                    WHERE student_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT 8
+                    """,
+                    (student_id,),
+                ).fetchall()
+        prompts: list[str] = []
+        seen: set[str] = set()
+        for r in rows:
+            try:
+                data = json.loads(r["paper_json"])
+            except Exception:
+                continue
+            for q in data.get("questions") or []:
+                p = str(q.get("prompt") or "").strip()
+                if p and p not in seen:
+                    seen.add(p)
+                    prompts.append(p)
+                    if len(prompts) >= limit:
+                        return prompts
+        return prompts
+
     # ------------------------------------------------------------------
     # 3. 错题本查询与遗忘曲线状态推进（mistake_book）
     # ------------------------------------------------------------------

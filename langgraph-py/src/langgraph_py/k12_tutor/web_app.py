@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
@@ -61,9 +62,15 @@ from .english_question_gen import EnglishQuestionGenMode, EnglishQuestionGenerat
 from .english_speaking import EnglishSpeakingCoach
 from .english_verifier import verify_english_sentence, verify_english_spelling
 from .exam_printer import ExamPrintOptions, export_exam_printable_html
+from .exemplar_bank import ExemplarBank, PastPaperIngestor
 from .expander import KnowledgeExpander
 from .interactive_lab import DEFAULT_LAB_CACHE_DIR, InteractiveLabService
-from .knowledge_map import PRIMARY_MATH_TOPICS, PrimaryMathKnowledgeMap, get_default_knowledge_map
+from .knowledge_map import (
+    PRIMARY_MATH_TOPICS,
+    PrimaryMathKnowledgeMap,
+    get_default_knowledge_map,
+    normalize_grade_semester,
+)
 from .learner_memory import LearnerMemoryManager
 from .lesson_tutor import LessonTutor
 from .llm import BaseK12LLM, FallbackK12LLM, OpenAIK12LLM, build_default_llm, build_exam_and_grading_llm
@@ -544,6 +551,7 @@ def create_k12_web_app(
     kb_dir: str | Path = DEFAULT_K12_KB_DIR,
     study_db_path: str | Path = DEFAULT_STUDY_DB_PATH,
     store: K12StudyStore | None = None,
+    exemplar_bank: ExemplarBank | None = None,
     llm: BaseK12LLM | None = None,
     exam_llm: BaseK12LLM | None = None,
     use_env_llm: bool = False,
@@ -621,12 +629,28 @@ def create_k12_web_app(
         tts=active_tts,
         knowledge_map=ekm,
     )
-    qgen = QuestionGenerator(llm=resolved_exam_llm, knowledge_map=km)
+    owns_exemplar_bank = exemplar_bank is None
+    active_exemplar_bank = (
+        exemplar_bank
+        if exemplar_bank is not None
+        else ExemplarBank(kb_dir=resolved_kb_dir, math_knowledge_map=km, english_knowledge_map=ekm)
+    )
+    paper_ingestor = PastPaperIngestor(active_exemplar_bank, llm=resolved_exam_llm)
+    qgen = QuestionGenerator(
+        llm=resolved_exam_llm,
+        knowledge_map=km,
+        kb_dir=resolved_kb_dir,
+        exemplar_bank=active_exemplar_bank,
+        store=active_store,
+    )
     en_qgen = EnglishQuestionGenerator(
         llm=resolved_exam_llm,
         tts=active_tts,
         lesson_tutor=en_tutor,
         knowledge_map=ekm,
+        kb_dir=resolved_kb_dir,
+        exemplar_bank=active_exemplar_bank,
+        store=active_store,
     )
     vocab_trainer = VocabTrainer(store=active_store, lesson_tutor=en_tutor, tts=active_tts)
     grader = K12PaperGrader(
@@ -748,6 +772,8 @@ def create_k12_web_app(
         try:
             yield
         finally:
+            if owns_exemplar_bank:
+                active_exemplar_bank.close()
             if owns_ext_auth and active_ext_auth is not None:
                 active_ext_auth.close()
             if owns_tts:
@@ -789,11 +815,12 @@ def create_k12_web_app(
             due_vocab = active_store.get_due_vocab(student_id)
             audio_stats = active_tts.get_stats()
             kb_stats = _read_kb_stats(resolved_kb_dir)
+            exemplar_stats = active_exemplar_bank.get_stats()
             gamif = active_store.get_gamification_profile(student_id)
             facts_list = active_store.list_learner_facts(student_id, limit=20)
-            return due, fav_mistakes, mastery, due_vocab, audio_stats, kb_stats, gamif, facts_list
+            return due, fav_mistakes, mastery, due_vocab, audio_stats, kb_stats, exemplar_stats, gamif, facts_list
 
-        due, fav_mistakes, mastery, due_vocab, audio_stats, kb_stats, gamif, facts_list = await _run_sync(_load_info)
+        due, fav_mistakes, mastery, due_vocab, audio_stats, kb_stats, exemplar_stats, gamif, facts_list = await _run_sync(_load_info)
         topics = [
             {
                 "key": m.key,
@@ -823,6 +850,7 @@ def create_k12_web_app(
                 "tts_live": is_live_tts_provider(active_tts.provider),
                 "audio_stats": audio_stats.model_dump(mode="json"),
                 "kb_stats": kb_stats,
+                "exemplar_stats": exemplar_stats,
                 "student_id": student_id,
                 "due_mistake_count": len(due),
                 "favorite_mistake_count": len(fav_mistakes),
@@ -1117,6 +1145,10 @@ def create_k12_web_app(
                     "generation_provider": en_bundle.generation_provider,
                     "generation_model": en_bundle.generation_model,
                     "fallback_reason": en_bundle.fallback_reason,
+                    "exemplars_used": en_bundle.exemplars_used,
+                    "kb_references_used": en_bundle.kb_references_used,
+                    "blueprint_summary": en_bundle.blueprint_summary,
+                    "critic_notes": en_bundle.critic_notes,
                 }
             )
 
@@ -1160,8 +1192,160 @@ def create_k12_web_app(
                 "generation_provider": bundle.generation_provider,
                 "generation_model": bundle.generation_model,
                 "fallback_reason": bundle.fallback_reason,
+                "exemplars_used": bundle.exemplars_used,
+                "kb_references_used": bundle.kb_references_used,
+                "blueprint_summary": bundle.blueprint_summary,
+                "critic_notes": bundle.critic_notes,
             }
         )
+
+    async def api_exemplars_stats(_request: Request) -> JSONResponse:
+        def _load() -> dict[str, Any]:
+            stats = active_exemplar_bank.get_stats()
+            stats["recent_imports"] = active_exemplar_bank.list_imports(limit=20)
+            return stats
+
+        return JSONResponse(await _run_sync(_load))
+
+    async def api_exemplars_list(request: Request) -> JSONResponse:
+        qp = request.query_params
+        subject_q = (qp.get("subject") or "").strip() or None
+        raw_grade = (qp.get("grade") or "").strip()
+        grade_num_q: int | None = None
+        if raw_grade:
+            try:
+                grade_num_q, _ = normalize_grade_semester(raw_grade, None)
+            except Exception:
+                grade_num_q = None
+        semester_q = (qp.get("semester") or "").strip() or None
+        topic_q = (qp.get("topic") or "").strip() or None
+        source_q = (qp.get("source_file") or "").strip() or None
+        limit_q = int(qp.get("limit") or 50)
+        offset_q = int(qp.get("offset") or 0)
+        items = await _run_sync(
+            active_exemplar_bank.list_exemplars,
+            subject=subject_q,
+            grade_num=grade_num_q,
+            semester=semester_q,
+            knowledge_key=topic_q,
+            source_file=source_q,
+            limit=limit_q,
+            offset=offset_q,
+        )
+        return JSONResponse({"exemplars": [x.model_dump(mode="json") for x in items], "count": len(items)})
+
+    async def api_exemplars_import(request: Request) -> JSONResponse:
+        ctype = (request.headers.get("content-type") or "").lower()
+        raw_bytes = b""
+        filename = ""
+        subject_in: str | None = None
+        grade_in: str | int | None = None
+        semester_in: str | None = None
+        unit_hint = ""
+        parse_mode = "auto"
+        max_pages = 25
+
+        if "multipart/form-data" in ctype:
+            form = await request.form()
+            up = form.get("file")
+            if up is None or not hasattr(up, "read"):
+                return JSONResponse({"error": "请上传真题文件（字段名 file，支持 PDF/图片/Markdown/JSONL）"}, status_code=400)
+            raw_bytes = await up.read()
+            if hasattr(up, "close"):
+                await up.close()
+            filename = str(getattr(up, "filename", "") or "uploaded_paper.pdf").strip()
+            subject_in = str(form.get("subject") or "").strip() or None
+            grade_in = str(form.get("grade") or "").strip() or None
+            semester_in = str(form.get("semester") or "").strip() or None
+            unit_hint = str(form.get("unit_hint") or "").strip()
+            parse_mode = str(form.get("parse_mode") or "auto").strip().lower()
+            if form.get("max_pages"):
+                max_pages = max(1, min(40, int(str(form.get("max_pages")))))
+        else:
+            body = await request.json()
+            filename = str(body.get("filename") or "pasted_paper.md").strip()
+            if body.get("content_base64"):
+                b64_raw = str(body["content_base64"]).strip()
+                if "," in b64_raw and b64_raw.startswith("data:"):
+                    b64_raw = b64_raw.split(",", 1)[1]
+                try:
+                    raw_bytes = base64.b64decode(b64_raw)
+                except Exception as exc:
+                    return JSONResponse({"error": f"content_base64 解码失败：{exc}"}, status_code=400)
+            elif body.get("content_text") is not None:
+                raw_bytes = str(body.get("content_text") or "").encode("utf-8")
+            else:
+                return JSONResponse({"error": "请提供 file 或 content_base64 / content_text"}, status_code=400)
+            subject_in = str(body.get("subject") or "").strip() or None
+            grade_in = body.get("grade") or None
+            semester_in = str(body.get("semester") or "").strip() or None
+            unit_hint = str(body.get("unit_hint") or "").strip()
+            parse_mode = str(body.get("parse_mode") or "auto").strip().lower()
+            if body.get("max_pages"):
+                max_pages = max(1, min(40, int(body.get("max_pages"))))
+
+        if not raw_bytes:
+            return JSONResponse({"error": "上传文件内容为空"}, status_code=400)
+
+        try:
+            report = await _run_sync(
+                paper_ingestor.ingest_bytes,
+                raw_bytes,
+                filename=filename,
+                subject=subject_in,
+                grade=grade_in,
+                semester=semester_in,
+                unit_hint=unit_hint,
+                parse_mode=parse_mode,
+                max_pages=max_pages,
+            )
+        except Exception as exc:
+            return JSONResponse({"error": f"真题导入失败：{exc}"}, status_code=400)
+
+        stats = await _run_sync(active_exemplar_bank.get_stats)
+        return JSONResponse({"report": report.model_dump(mode="json"), "stats": stats})
+
+    async def api_exemplars_promote(request: Request) -> JSONResponse:
+        body = await request.json()
+        raw_q = body.get("question")
+        if not isinstance(raw_q, dict):
+            return JSONResponse({"error": "请传入有效的 question 对象"}, status_code=400)
+        q_obj = ExamQuestion.model_validate(raw_q)
+        subject_in = str(body.get("subject") or "数学")
+        g_num, sem = normalize_grade_semester(body.get("grade") or "三年级", body.get("semester") or "上册")
+        ex, is_new = await _run_sync(
+            active_exemplar_bank.promote_question,
+            q_obj,
+            subject=subject_in,
+            grade_num=g_num,
+            semester=sem,
+            difficulty=str(body.get("difficulty") or "standard"),
+            trap_type=str(body.get("trap_type") or ""),
+            source_file=str(body.get("source_file") or "优质出题沉淀"),
+            unit_hint=str(body.get("unit_hint") or ""),
+            verify_expr=body.get("verify_expr"),
+        )
+        return JSONResponse({"exemplar": ex.model_dump(mode="json"), "created": is_new})
+
+    async def api_exemplars_delete_source(request: Request) -> JSONResponse:
+        source_file = (request.query_params.get("source_file") or "").strip()
+        if not source_file:
+            try:
+                body = await request.json()
+                source_file = str(body.get("source_file") or "").strip()
+            except Exception:
+                source_file = ""
+        if not source_file:
+            return JSONResponse({"error": "source_file 不能为空"}, status_code=400)
+        deleted = await _run_sync(active_exemplar_bank.delete_by_source, source_file)
+        return JSONResponse({"source_file": source_file, "deleted_count": deleted})
+
+    async def api_exemplars_delete(request: Request) -> JSONResponse:
+        ex_id = request.path_params["exemplar_id"].strip()
+        ok = await _run_sync(active_exemplar_bank.delete_exemplar, ex_id)
+        if not ok:
+            return JSONResponse({"error": f"未找到母题: {ex_id}"}, status_code=404)
+        return JSONResponse({"exemplar_id": ex_id, "deleted": True})
 
     async def api_exam_export_html(request: Request) -> Response:
         body = await request.json()
@@ -2424,6 +2608,12 @@ def create_k12_web_app(
         Route("/api/exam/generate", api_exam_generate, methods=["POST"]),
         Route("/api/exam/export_html", api_exam_export_html, methods=["POST"]),
         Route("/api/exam/grade", api_exam_grade, methods=["POST"]),
+        Route("/api/exemplars/stats", api_exemplars_stats, methods=["GET"]),
+        Route("/api/exemplars", api_exemplars_list, methods=["GET"]),
+        Route("/api/exemplars/import", api_exemplars_import, methods=["POST"]),
+        Route("/api/exemplars/promote", api_exemplars_promote, methods=["POST"]),
+        Route("/api/exemplars/source", api_exemplars_delete_source, methods=["DELETE"]),
+        Route("/api/exemplars/{exemplar_id}", api_exemplars_delete, methods=["DELETE"]),
         Route("/api/mistakes", api_mistakes_list, methods=["GET"]),
         Route("/api/mistakes/favorite", api_mistake_favorite, methods=["POST"]),
         Route("/api/mistakes/build_paper", api_mistakes_build_paper, methods=["POST"]),

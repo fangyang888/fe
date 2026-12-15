@@ -28,6 +28,7 @@ import {
 import { useSystemInfo } from "@/shared/hooks/useSystemInfo";
 import { useProfileStore } from "@/shared/stores/useProfileStore";
 import { ExamPrintDialog } from "./ExamPrintDialog";
+import { ExemplarBankPanel } from "./ExemplarBankPanel";
 import { GradingReportView } from "./GradingReportView";
 import { PhotoGradePanel } from "./PhotoGradePanel";
 import { QuestionCard } from "./QuestionCard";
@@ -60,8 +61,9 @@ export function ExamPage() {
   const [reportPaper, setReportPaper] = useState<ExamPaper | null>(null);
   const [generating, setGenerating] = useState(false);
   const [grading, setGrading] = useState(false);
-  const [entryMode, setEntryMode] = useState<"online" | "photo">("online");
+  const [entryMode, setEntryMode] = useState<"online" | "photo" | "exemplars">("online");
   const [printOpen, setPrintOpen] = useState(false);
+  const exemplarCount = info?.exemplar_stats?.total_exemplars ?? 0;
 
   // 自定义出卷选项
   const [showCustom, setShowCustom] = useState(false);
@@ -214,6 +216,13 @@ export function ExamPage() {
           >
             📸 拍照批改纸质考卷 / 作业
           </Button>
+          <Button
+            size="sm"
+            variant={entryMode === "exemplars" ? "teal" : "outline"}
+            onClick={() => setEntryMode("exemplars")}
+          >
+            📚 真题母题库{exemplarCount > 0 ? ` (${exemplarCount})` : ""}
+          </Button>
         </div>
 
         {info?.exam_llm_mode && (
@@ -224,7 +233,13 @@ export function ExamPage() {
         )}
       </div>
 
-      {entryMode === "photo" ? (
+      {entryMode === "exemplars" ? (
+        <ExemplarBankPanel
+          defaultSubject={subject}
+          defaultGrade={grade}
+          defaultSemester={semester}
+        />
+      ) : entryMode === "photo" ? (
         <PhotoGradePanel
           studentId={studentId}
           subject={subject}
@@ -417,6 +432,33 @@ export function ExamPage() {
                 </span>
               </div>
             )}
+
+            {examData &&
+              (examData.blueprint_summary ||
+                (examData.exemplars_used && examData.exemplars_used.length > 0) ||
+                (examData.kb_references_used && examData.kb_references_used.length > 0)) && (
+                <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-950 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <strong>🎯 命题蓝图与参考依据：</strong>
+                    {examData.blueprint_summary && <span>{examData.blueprint_summary}</span>}
+                    {examData.exemplars_used && examData.exemplars_used.length > 0 && (
+                      <Badge variant="default">
+                        参考真题母题 {examData.exemplars_used.length} 道
+                      </Badge>
+                    )}
+                    {examData.kb_references_used && examData.kb_references_used.length > 0 && (
+                      <Badge variant="secondary">
+                        教材/概念卡出处 {examData.kb_references_used.length} 条
+                      </Badge>
+                    )}
+                  </div>
+                  {examData.critic_notes && examData.critic_notes.length > 0 && (
+                    <div className="text-[11px] text-indigo-800">
+                      审题质检：{examData.critic_notes.join("；")}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {generating ? (
               <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-sm text-slate-500">

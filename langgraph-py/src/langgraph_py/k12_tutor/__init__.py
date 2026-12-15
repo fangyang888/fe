@@ -12,6 +12,7 @@ from .english_knowledge_map import (
     PrimaryEnglishKnowledgeMap,
     get_default_english_knowledge_map,
     seed_english_concepts_kb,
+    sync_pep_english_textbooks_to_kb,
 )
 from .english_lesson_tutor import (
     EnglishLessonTeachingPack,
@@ -57,6 +58,15 @@ from .exam_printer import (
     ExamPrintOptions,
     export_exam_printable_html,
     render_question_diagram_svg,
+)
+from .exemplar_bank import (
+    DEFAULT_EXEMPLAR_DB_NAME,
+    ExamExemplar,
+    ExemplarBank,
+    ExemplarImportReport,
+    KBContextBundle,
+    PastPaperIngestor,
+    infer_paper_metadata_from_name,
 )
 from .expander import (
     DeepDiveReport,
@@ -520,4 +530,13 @@ __all__ = [
     "download_kb_from_url",
     "ensure_kb_meta_db",
     "validate_kb_meta_db",
+    # Past-exam exemplar bank & PEP textbook sync
+    "DEFAULT_EXEMPLAR_DB_NAME",
+    "ExamExemplar",
+    "ExemplarBank",
+    "ExemplarImportReport",
+    "KBContextBundle",
+    "PastPaperIngestor",
+    "infer_paper_metadata_from_name",
+    "sync_pep_english_textbooks_to_kb",
 ]

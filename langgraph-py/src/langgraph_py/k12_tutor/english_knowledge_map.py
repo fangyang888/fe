@@ -983,3 +983,242 @@ def seed_english_concepts_kb(
             if report is not None:
                 added += 1
     return {"total": len(ENGLISH_CONCEPT_CARDS), "added": added, "skipped": skipped}
+
+
+def sync_pep_english_textbooks_to_kb(
+    *,
+    textbook_dir: str = "data/china_textbook/小学/英语/人教版（PEP）（三年级起点）（主编：吴欣）",
+    kb_dir: str = "data/k12_kb_data",
+    kb_id: str = ENGLISH_TEXTBOOK_KB_ID,
+    force: bool = False,
+) -> dict[str, object]:
+    """将本地人教版 PEP 小学英语 3~6 年级 8 册 PDF 快速按单元结构化写入 `kb_meta.db`（跳过已入库分册）。
+
+    采用 `pypdfium2` 提取原生 PDF 文字层并按 `Unit 1~6 / Recycle 1~2 / Appendix` 自动切片，
+    严格对齐 `doc_chunking` 的 `kb_files / kb_documents / kb_chunks` 表结构，
+    同时写入精确 `page_no`，使英语讲课、教材原页预览与自动出题 RAG 立即覆盖全 8 册。
+    """
+    from datetime import datetime, timezone
+    import hashlib
+    import json
+    from pathlib import Path
+    import sqlite3
+
+    import pypdfium2 as pdfium
+
+    src_root = Path(textbook_dir)
+    meta_db = Path(kb_dir) / "kb_meta.db"
+    if not src_root.is_dir():
+        return {"error": f"教材目录不存在: {src_root}", "added": 0, "skipped": 0, "books": []}
+    if not meta_db.is_file():
+        return {"error": f"教材索引库不存在: {meta_db}", "added": 0, "skipped": 0, "books": []}
+
+    grade_map = {"三年级": 3, "四年级": 4, "五年级": 5, "六年级": 6}
+    word_to_unit = {
+        "one": "Unit 1",
+        "two": "Unit 2",
+        "three": "Unit 3",
+        "four": "Unit 4",
+        "five": "Unit 5",
+        "six": "Unit 6",
+        "1": "Unit 1",
+        "2": "Unit 2",
+        "3": "Unit 3",
+        "4": "Unit 4",
+        "5": "Unit 5",
+        "6": "Unit 6",
+    }
+    km = get_default_english_knowledge_map()
+
+    pdfs = sorted(src_root.glob("*.pdf"))
+    added_books: list[str] = []
+    skipped_books: list[str] = []
+    total_docs = 0
+
+    conn = sqlite3.connect(str(meta_db), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=30000;")
+
+        existing_ready = {
+            str(r["file_name"])
+            for r in conn.execute(
+                "SELECT file_name FROM kb_files WHERE kb_id = ? AND status = 'ready' AND doc_count > 0",
+                (kb_id,),
+            ).fetchall()
+        }
+
+        for pdf_path in pdfs:
+            fname = pdf_path.name
+            clean_fn = re.sub(r"[（(][^）)]*起点[）)]", "", fname)
+            g_cn = next((k for k in grade_map if k in clean_fn), "")
+            sem = "上册" if "上册" in clean_fn else ("下册" if "下册" in clean_fn else "")
+            if not g_cn or not sem:
+                continue
+
+            # 若同学期教材已处于 ready 状态且未强制刷新，直接跳过（保留已有 Docling 精细索引）
+            if not force and any((g_cn in ex and sem in ex) for ex in existing_ready):
+                skipped_books.append(fname)
+                continue
+
+            g_num = grade_map[g_cn]
+            term_units = {
+                str(u["unit_code"]).lower(): str(u["unit_title"])
+                for u in km.list_units_for_term(g_num, sem)
+            }
+            book_label = f"英语·{g_cn}{sem}"
+            raw_bytes = pdf_path.read_bytes()
+            sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            file_id = f"f_{hashlib.md5(f'{kb_id}:{pdf_path.resolve()}'.encode('utf-8')).hexdigest()[:12]}"
+
+            pdf_doc = pdfium.PdfDocument(str(pdf_path))
+            try:
+                page_entries: list[tuple[int, str, str]] = []
+                current_unit = "Front Matter"
+                for idx in range(len(pdf_doc)):
+                    page_no = idx + 1
+                    txt = (pdf_doc[idx].get_textpage().get_text_range() or "").replace("\r\n", "\n").strip()
+                    if not txt:
+                        continue
+
+                    # 跳过目录页的单元名误切，正文从第 6 页开始跟踪单元切换
+                    if page_no >= 6:
+                        m_u = re.search(r"\bUnit\s+(One|Two|Three|Four|Five|Six|[1-6])\b", txt, re.IGNORECASE)
+                        m_r = re.search(r"\bRecycle\s+([12])\b", txt, re.IGNORECASE)
+                        m_a = re.search(r"\bAppendix\s*\d*\b|Words\s+in\s+each\s+unit", txt, re.IGNORECASE)
+                        if m_a:
+                            current_unit = "Appendix & Vocabulary"
+                        elif m_r:
+                            current_unit = f"Recycle {m_r.group(1)}"
+                        elif m_u:
+                            u_code = word_to_unit.get(m_u.group(1).lower(), f"Unit {m_u.group(1)}")
+                            u_title = term_units.get(u_code.lower(), "")
+                            current_unit = f"{u_code} {u_title}".strip() if u_title and u_title != u_code else u_code
+
+                    # 识别本页子栏目（Let's talk / Let's learn / Read and write / Story time 等）
+                    sec_m = re.search(
+                        r"(Let['’]s\s+(?:talk|learn|spell|check|do|play|sing|chant)|Read\s+and\s+write|Story\s+time|Main\s+scene)",
+                        txt,
+                        re.IGNORECASE,
+                    )
+                    sec_label = sec_m.group(1).replace("’", "'") if sec_m else f"Page {page_no}"
+                    if page_no < 6:
+                        continue
+                    page_entries.append((page_no, current_unit, f"{sec_label}\n{txt}"))
+            finally:
+                pdf_doc.close()
+
+            # 按单元聚合，保持每条卡片 1~2 页、内容充实且带准确页码
+            grouped_docs: list[dict[str, object]] = []
+            buf_unit = ""
+            buf_pages: list[int] = []
+            buf_texts: list[str] = []
+
+            def _flush_buf() -> None:
+                if not buf_texts:
+                    return
+                p_start = buf_pages[0]
+                p_end = buf_pages[-1]
+                sec_tag = f"P{p_start}" if p_start == p_end else f"P{p_start}-P{p_end}"
+                grouped_docs.append(
+                    {
+                        "breadcrumbs": [book_label, buf_unit, sec_tag],
+                        "content": "\n\n".join(buf_texts).strip(),
+                        "page_no": p_start,
+                        "page_end": p_end,
+                    }
+                )
+
+            for pno, u_name, p_txt in page_entries:
+                if u_name != buf_unit or len(buf_texts) >= 2 or sum(len(x) for x in buf_texts) > 1200:
+                    _flush_buf()
+                    buf_unit = u_name
+                    buf_pages = [pno]
+                    buf_texts = [p_txt]
+                else:
+                    buf_pages.append(pno)
+                    buf_texts.append(p_txt)
+            _flush_buf()
+
+            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            with conn:
+                conn.execute("DELETE FROM kb_chunks WHERE file_id = ?", (file_id,))
+                conn.execute("DELETE FROM kb_documents WHERE file_id = ?", (file_id,))
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO kb_files (
+                        file_id, kb_id, file_name, file_path, content_hash,
+                        status, doc_count, chunk_count, error_msg, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, '', ?)
+                    """,
+                    (
+                        file_id,
+                        kb_id,
+                        fname,
+                        str(pdf_path.resolve()),
+                        sha256,
+                        len(grouped_docs),
+                        len(grouped_docs),
+                        now_str,
+                    ),
+                )
+                for idx_d, gdoc in enumerate(grouped_docs, start=1):
+                    doc_id = f"{file_id}_doc_{idx_d:04d}"
+                    bcs = list(gdoc["breadcrumbs"])  # type: ignore[arg-type]
+                    content = str(gdoc["content"])
+                    p_no = int(gdoc["page_no"])  # type: ignore[arg-type]
+                    doc_payload = {
+                        "doc_id": doc_id,
+                        "kb_id": kb_id,
+                        "file_id": file_id,
+                        "source_id": str(pdf_path.resolve()),
+                        "node_type": "section",
+                        "parent_id": "",
+                        "breadcrumbs": bcs,
+                        "content": content,
+                        "surrounding_context": "",
+                        "child_refs": [],
+                        "indexable": True,
+                        "meta": {"page_no": p_no, "page_end": int(gdoc["page_end"])},  # type: ignore[arg-type]
+                        "metadata": {"page_no": p_no, "page_end": int(gdoc["page_end"])},  # type: ignore[arg-type]
+                    }
+                    conn.execute(
+                        """
+                        INSERT INTO kb_documents (doc_id, file_id, kb_id, parent_id, node_type, doc_json)
+                        VALUES (?, ?, ?, '', 'section', ?)
+                        """,
+                        (doc_id, file_id, kb_id, json.dumps(doc_payload, ensure_ascii=False)),
+                    )
+                    chunk_id = f"{doc_id}_chunk_000"
+                    path_str = " / ".join(str(x) for x in bcs)
+                    conn.execute(
+                        """
+                        INSERT INTO kb_chunks (
+                            chunk_id, kb_id, file_id, doc_id, parent_doc_id, node_type,
+                            chunk_index, breadcrumbs_json, index_text, content, referenced_doc_ids_json
+                        ) VALUES (?, ?, ?, ?, '', 'section', 0, ?, ?, ?, '[]')
+                        """,
+                        (
+                            chunk_id,
+                            kb_id,
+                            file_id,
+                            doc_id,
+                            json.dumps(bcs, ensure_ascii=False),
+                            f"[路径] {path_str}\n[类型] 章节\n---\n{content}",
+                            content,
+                        ),
+                    )
+            added_books.append(fname)
+            total_docs += len(grouped_docs)
+    finally:
+        conn.close()
+
+    return {
+        "kb_id": kb_id,
+        "added": len(added_books),
+        "skipped": len(skipped_books),
+        "total_docs_added": total_docs,
+        "added_books": added_books,
+        "skipped_books": skipped_books,
+    }

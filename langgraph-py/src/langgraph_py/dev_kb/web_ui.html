@@ -589,6 +589,7 @@
           <button class="mode-btn" id="modeRag" onclick="setMode('rag')">⚡ 极速问答（流式 RAG）</button>
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
+          <span id="threadBadge" title="服务端 SQLite 持久化会话 ID（保存在 localStorage）" style="font-size:11.5px;color:var(--text-muted);background:var(--surface-2);padding:5px 10px;border-radius:999px;border:1px solid var(--border);"></span>
           <button class="btn" onclick="clearChat()">清空对话</button>
         </div>
       </header>
@@ -643,10 +644,46 @@
   <div class="toast" id="toast"></div>
 
   <script>
+    const THREAD_ID_STORAGE_KEY = 'dev_kb_thread_id';
     let currentMode = 'agent';
     let selectedKbId = '';
     let isBusy = false;
-    let chatHistory = [];
+    let currentThreadId = '';
+
+    function generateThreadId() {
+      try {
+        if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+          const bytes = new Uint8Array(6);
+          window.crypto.getRandomValues(bytes);
+          return 'thr_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch (e) {}
+      return 'thr_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    }
+
+    function saveThreadId(id) {
+      currentThreadId = id;
+      try {
+        localStorage.setItem(THREAD_ID_STORAGE_KEY, id);
+      } catch (e) {}
+      const badge = document.getElementById('threadBadge');
+      if (badge) {
+        badge.textContent = `💾 会话 ${id.slice(0, 12)}`;
+        badge.title = `服务端持久化会话 ID：${id}（刷新页面自动恢复，存储在 localStorage）`;
+      }
+    }
+
+    function getOrCreateThreadId() {
+      let existing = '';
+      try {
+        existing = (localStorage.getItem(THREAD_ID_STORAGE_KEY) || '').trim();
+      } catch (e) {}
+      const id = existing || generateThreadId();
+      saveThreadId(id);
+      return id;
+    }
+
+    currentThreadId = getOrCreateThreadId();
 
     function showToast(msg, duration = 3500) {
       const el = document.getElementById('toast');
@@ -819,12 +856,90 @@
       sendMessage();
     }
 
-    function clearChat() {
+    function renderSourceChips(srcChips, sources) {
+      srcChips.innerHTML = sources.map(s =>
+        `<button class="source-chip" onclick="openDoc('${escapeHtml(s.doc_id)}')">[${s.rank}] ${escapeHtml(s.path)} <span style="opacity:.7">(${escapeHtml(s.channel)})</span></button>`
+      ).join('');
+    }
+
+    function appendUserRow(question) {
+      const box = document.getElementById('messages');
+      const userRow = document.createElement('div');
+      userRow.className = 'msg-row user';
+      userRow.innerHTML = `<div class="bubble">${escapeHtml(question)}</div>`;
+      box.appendChild(userRow);
+      return userRow;
+    }
+
+    function appendAiRow(placeholderText) {
+      const box = document.getElementById('messages');
+      const aiRow = document.createElement('div');
+      aiRow.className = 'msg-row ai';
+      aiRow.innerHTML = `
+        <div class="avatar ai">AI</div>
+        <div class="bubble">
+          <div class="tool-trace" style="display:none;"></div>
+          <div class="md">${placeholderText ? `<span style="color:var(--text-muted);">${escapeHtml(placeholderText)}</span>` : ''}</div>
+          <div class="sources-box" style="display:none;">
+            <div class="sources-title">📚 知识库出处（点击可预览完整原文卡片）</div>
+            <div class="source-chips"></div>
+          </div>
+        </div>
+      `;
+      box.appendChild(aiRow);
+      return aiRow;
+    }
+
+    async function loadThreadHistory() {
+      try {
+        const res = await fetch('/api/threads/' + encodeURIComponent(currentThreadId));
+        if (!res.ok) return;
+        const data = await res.json();
+        const msgs = Array.isArray(data.messages) ? data.messages : [];
+        if (!msgs.length) return;
+
+        document.getElementById('emptyState').style.display = 'none';
+        const box = document.getElementById('messages');
+        box.querySelectorAll('.msg-row').forEach(el => el.remove());
+
+        for (const msg of msgs) {
+          if (msg.role === 'user') {
+            appendUserRow(msg.content || '');
+          } else if (msg.role === 'assistant') {
+            const aiRow = appendAiRow('');
+            const traceEl = aiRow.querySelector('.tool-trace');
+            const mdEl = aiRow.querySelector('.md');
+            const srcBox = aiRow.querySelector('.sources-box');
+            const srcChips = aiRow.querySelector('.source-chips');
+            if (msg.tool_summary) {
+              traceEl.style.display = 'flex';
+              const pill = document.createElement('span');
+              pill.className = 'tool-pill done';
+              pill.textContent = msg.tool_summary;
+              traceEl.appendChild(pill);
+            }
+            mdEl.innerHTML = renderMarkdown(msg.content || '');
+            if (Array.isArray(msg.sources) && msg.sources.length) {
+              srcBox.style.display = 'block';
+              renderSourceChips(srcChips, msg.sources);
+            }
+          }
+        }
+        scrollBottom();
+      } catch (e) {}
+    }
+
+    async function clearChat() {
       if (isBusy) return;
-      chatHistory = [];
+      const oldThreadId = currentThreadId;
+      saveThreadId(generateThreadId());
       const box = document.getElementById('messages');
       box.querySelectorAll('.msg-row').forEach(el => el.remove());
       document.getElementById('emptyState').style.display = 'block';
+      try {
+        await fetch('/api/threads/' + encodeURIComponent(oldThreadId), { method: 'DELETE' });
+      } catch (e) {}
+      showToast('🧹 已清空服务端记忆并开启新会话');
     }
 
     async function loadInfo() {
@@ -930,26 +1045,8 @@
       isBusy = true;
       document.getElementById('sendBtn').disabled = true;
 
-      const box = document.getElementById('messages');
-      const userRow = document.createElement('div');
-      userRow.className = 'msg-row user';
-      userRow.innerHTML = `<div class="bubble">${escapeHtml(question)}</div>`;
-      box.appendChild(userRow);
-
-      const aiRow = document.createElement('div');
-      aiRow.className = 'msg-row ai';
-      aiRow.innerHTML = `
-        <div class="avatar ai">AI</div>
-        <div class="bubble">
-          <div class="tool-trace" style="display:none;"></div>
-          <div class="md"><span style="color:var(--text-muted);">正在检索公司知识库...</span></div>
-          <div class="sources-box" style="display:none;">
-            <div class="sources-title">📚 知识库出处（点击可预览完整原文卡片）</div>
-            <div class="source-chips"></div>
-          </div>
-        </div>
-      `;
-      box.appendChild(aiRow);
+      appendUserRow(question);
+      const aiRow = appendAiRow('正在检索公司知识库...');
       scrollBottom();
 
       const traceEl = aiRow.querySelector('.tool-trace');
@@ -966,7 +1063,7 @@
             question,
             mode: currentMode,
             kb_id: selectedKbId || null,
-            history: chatHistory.slice(-6),
+            thread_id: currentThreadId,
           }),
         });
         if (!resp.ok) {
@@ -990,7 +1087,9 @@
             if (!dataLine) continue;
             const evt = JSON.parse(dataLine.slice(5).trim());
 
-            if (evt.type === 'tool') {
+            if (evt.type === 'thread' && evt.thread_id && evt.thread_id !== currentThreadId) {
+              saveThreadId(evt.thread_id);
+            } else if (evt.type === 'tool') {
               traceEl.style.display = 'flex';
               let pill = evt.id ? traceEl.querySelector(`[data-pill-id="${evt.id}"]`) : null;
               if (!pill) {
@@ -1003,9 +1102,7 @@
               scrollBottom();
             } else if (evt.type === 'sources' && evt.sources && evt.sources.length) {
               srcBox.style.display = 'block';
-              srcChips.innerHTML = evt.sources.map(s =>
-                `<button class="source-chip" onclick="openDoc('${escapeHtml(s.doc_id)}')">[${s.rank}] ${escapeHtml(s.path)} <span style="opacity:.7">(${escapeHtml(s.channel)})</span></button>`
-              ).join('');
+              renderSourceChips(srcChips, evt.sources);
               scrollBottom();
             } else if (evt.type === 'delta') {
               answerAcc += evt.text;
@@ -1019,8 +1116,6 @@
 
         if (!answerAcc) {
           mdEl.innerHTML = '<p style="color:var(--text-muted);">未生成回复内容。</p>';
-        } else {
-          chatHistory.push({ role: 'user', content: question }, { role: 'assistant', content: answerAcc });
         }
       } catch (e) {
         mdEl.innerHTML = `<p style="color:#dc2626;">❌ 请求失败：${escapeHtml(e.message)}</p>`;
@@ -1032,6 +1127,7 @@
     }
 
     loadInfo();
+    loadThreadHistory();
   </script>
 </body>
 </html>

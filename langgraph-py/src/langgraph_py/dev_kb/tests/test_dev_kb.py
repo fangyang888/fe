@@ -14,6 +14,7 @@ from langgraph_py.dev_kb import (
     KBSourceConfig,
     SourceType,
     create_dev_kb_mcp_server,
+    create_dev_kb_web_app,
     load_dev_kb_config,
     save_dev_kb_config,
 )
@@ -259,7 +260,187 @@ def test_feishu_sync_local_sync_isolation_and_oss_hook() -> None:
             mcp._dev_kb_manager.close()  # type: ignore[attr-defined]
 
 
+class _FakeAgentLLM:
+    """离线模拟带 bind_tools 的 ChatModel，用于验证 SqliteSaver 服务端多轮记忆与窗口裁剪。"""
+
+    def __init__(self) -> None:
+        self.seen_calls: list[list[tuple[str, str]]] = []
+
+    def bind_tools(self, _tools: Any) -> "_FakeAgentLLM":
+        return self
+
+    def invoke(self, messages: list[Any]) -> Any:
+        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+        recorded: list[tuple[str, str]] = []
+        human_texts: list[str] = []
+        for m in messages:
+            if isinstance(m, SystemMessage):
+                recorded.append(("system", str(m.content)))
+            elif isinstance(m, HumanMessage):
+                recorded.append(("user", str(m.content)))
+                human_texts.append(str(m.content))
+            elif isinstance(m, AIMessage):
+                recorded.append(("assistant", str(m.content)))
+        self.seen_calls.append(recorded)
+        return AIMessage(content=f"已记住 {len(human_texts)} 条用户提问：{' | '.join(human_texts)}")
+
+
+class _FakeRAGAnswerer:
+    """离线模拟 RAGAnswerer，记录收到的带历史上下文问题并流式输出。"""
+
+    def __init__(self) -> None:
+        self.received_questions: list[str] = []
+
+    def stream_answer(self, question: str, retrieval: Any) -> Any:
+        self.received_questions.append(question)
+        yield f"RAG回答({len(retrieval.hits)}条命中)："
+        yield question.splitlines()[-1]
+
+
+def test_web_app_server_side_memory_and_threads() -> None:
+    """验证 Web 后端 SqliteSaver 服务端记忆：多轮续接、跨用户隔离、重启持久化、RAG 共享与删除清理。"""
+    import json
+
+    from starlette.testclient import TestClient
+
+    from langgraph_py.dev_kb.agent_graph import _trim_messages_by_turns
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    # 1) 验证滑动窗口按 HumanMessage 边界裁剪，不拆散 tool_calls + ToolMessage
+    raw_msgs = [
+        HumanMessage(content="turn-1"),
+        AIMessage(content="", tool_calls=[{"id": "c1", "name": "search_dev_kb", "args": {"query": "a"}}]),
+        ToolMessage(content="res-1", tool_call_id="c1"),
+        AIMessage(content="ans-1"),
+        HumanMessage(content="turn-2"),
+        AIMessage(content="ans-2"),
+        HumanMessage(content="turn-3"),
+        AIMessage(content="ans-3"),
+    ]
+    trimmed = _trim_messages_by_turns(raw_msgs, max_turns=2)
+    assert isinstance(trimmed[0], HumanMessage) and trimmed[0].content == "turn-2"
+    assert len(trimmed) == 4
+
+    def _parse_sse(text: str) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        for frame in text.split("\n\n"):
+            for line in frame.splitlines():
+                if line.startswith("data:"):
+                    events.append(json.loads(line[5:].strip()))
+        return events
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base = Path(tmpdir)
+        kb_dir = base / "dev_kb_data"
+        notes_dir = base / "notes"
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        (notes_dir / "uri.md").write_text(
+            "# 宝宝月龄协议\n\n调用路径 `tools/babyFeed/getBabyMonth`，参数为 `birthday` 和 `date`。\n",
+            encoding="utf-8",
+        )
+
+        # 先灌入一份本地测试文档
+        with DevKnowledgeBase(
+            storage_dir=kb_dir,
+            kb_kwargs={"parser": MarkdownParser(), "embedder": _FakeEmbedder()},
+        ) as dev_kb:
+            dev_kb.sync_local(kb_id="company_feishu", folder_path=notes_dir)
+
+        fake_llm = _FakeAgentLLM()
+        fake_answerer = _FakeRAGAnswerer()
+        app1 = create_dev_kb_web_app(
+            storage_dir=kb_dir,
+            kb_kwargs={
+                "parser": MarkdownParser(),
+                "embedder": _FakeEmbedder(),
+                "answerer": fake_answerer,
+            },
+            agent_kwargs={"llm": fake_llm, "max_history_turns": 5},
+        )
+
+        with TestClient(app1) as client:
+            # 2) 验证前端 HTML 已切换为 localStorage thread_id 持久化
+            html = client.get("/").text
+            assert "dev_kb_thread_id" in html and "localStorage" in html and "/api/threads/" in html
+
+            # 3) Agent 模式同一 thread_id 连续两轮提问（客户端不再传 history）
+            r1 = client.post(
+                "/api/chat/stream",
+                json={"question": "宝宝月龄用哪个协议？", "mode": "agent", "thread_id": "thr_alice"},
+            )
+            assert r1.status_code == 200
+            ev1 = _parse_sse(r1.text)
+            assert any(e.get("type") == "thread" and e.get("thread_id") == "thr_alice" for e in ev1)
+            ans1 = "".join(e.get("text", "") for e in ev1 if e.get("type") == "delta")
+            assert "已记住 1 条用户提问" in ans1
+
+            r2 = client.post(
+                "/api/chat/stream",
+                json={"question": "参数有哪些？", "mode": "agent", "thread_id": "thr_alice", "kb_id": "company_feishu"},
+            )
+            assert r2.status_code == 200
+            ev2 = _parse_sse(r2.text)
+            ans2 = "".join(e.get("text", "") for e in ev2 if e.get("type") == "delta")
+            assert "已记住 2 条用户提问" in ans2
+            assert "宝宝月龄用哪个协议？" in ans2 and "参数有哪些？" in ans2
+            # kb_id 通过 configurable 注入 SystemMessage，不污染 HumanMessage 文本
+            assert any("company_feishu" in content for role, content in fake_llm.seen_calls[-1] if role == "system")
+
+            # 4) 不同 thread_id 严格隔离
+            r_bob = client.post(
+                "/api/chat/stream",
+                json={"question": "你好", "mode": "agent", "thread_id": "thr_bob"},
+            )
+            ans_bob = "".join(e.get("text", "") for e in _parse_sse(r_bob.text) if e.get("type") == "delta")
+            assert "已记住 1 条用户提问：你好" in ans_bob
+
+            # 5) 同一 thread_id 切到 RAG 模式，既能吃到前序历史也能写回 SqliteSaver（含 sources）
+            r_rag = client.post(
+                "/api/chat/stream",
+                json={"question": "给个调用示例", "mode": "rag", "thread_id": "thr_alice"},
+            )
+            assert r_rag.status_code == 200
+            ev_rag = _parse_sse(r_rag.text)
+            assert any(e.get("type") == "sources" and e.get("sources") for e in ev_rag)
+            assert fake_answerer.received_questions and "宝宝月龄用哪个协议？" in fake_answerer.received_questions[-1]
+
+            # 6) 查询线程历史：应包含 2 轮 Agent + 1 轮 RAG 共 6 条消息，且 RAG 回复带 sources
+            hist = client.get("/api/threads/thr_alice").json()
+            assert hist["thread_id"] == "thr_alice"
+            assert len(hist["messages"]) == 6
+            assert hist["messages"][0] == {"role": "user", "content": "宝宝月龄用哪个协议？"}
+            assert hist["messages"][-1]["role"] == "assistant"
+            assert hist["messages"][-1].get("sources")
+
+        # 7) 模拟服务重启：重建全新 Web App 实例（指向同一 storage_dir/chat_memory.db），验证记忆不丢
+        fake_llm_2 = _FakeAgentLLM()
+        app2 = create_dev_kb_web_app(
+            storage_dir=kb_dir,
+            kb_kwargs={"parser": MarkdownParser(), "embedder": _FakeEmbedder()},
+            agent_kwargs={"llm": fake_llm_2},
+        )
+        with TestClient(app2) as client2:
+            restored = client2.get("/api/threads/thr_alice").json()
+            assert len(restored["messages"]) == 6
+
+            # 重启后继续追问，Agent 应看到包含之前 Agent + RAG 在内的全部 4 条用户提问
+            r4 = client2.post(
+                "/api/chat/stream",
+                json={"question": "总结一下", "mode": "agent", "thread_id": "thr_alice"},
+            )
+            ans4 = "".join(e.get("text", "") for e in _parse_sse(r4.text) if e.get("type") == "delta")
+            assert "已记住 4 条用户提问" in ans4 and "给个调用示例" in ans4
+
+            # 8) DELETE /api/threads/{thread_id} 彻底清空，不影响其他同事 thread
+            del_res = client2.delete("/api/threads/thr_alice")
+            assert del_res.status_code == 200 and del_res.json()["deleted"] is True
+            assert client2.get("/api/threads/thr_alice").json()["messages"] == []
+            assert len(client2.get("/api/threads/thr_bob").json()["messages"]) == 2
+
+
 if __name__ == "__main__":
     test_registry_config_and_source_uris()
     test_feishu_sync_local_sync_isolation_and_oss_hook()
+    test_web_app_server_side_memory_and_threads()
     print("✅ test_dev_kb 全部断言通过！")

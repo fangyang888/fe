@@ -2,11 +2,12 @@
 
 特点：
 1. 局域网零登录直连（纯 HTTP 同源，彻底绕开 LangSmith 账号与浏览器 HTTPS->HTTP 混合内容拦截）；
-2. 支持双模式切换：
+2. 服务端 SQLite 持久化记忆（`SqliteSaver` -> `chat_memory.db`）：按浏览器 `localStorage` 中的 `thread_id` 隔离并持久保存多轮对话，刷新页面自动恢复；
+3. 支持双模式切换（共用同一 `thread_id` 记忆）：
    - 极速问答（流式 RAG）：秒出引用出处 + 打字机流式回答；
    - 深度 Agent（LangGraph）：实时展示每一步工具检索与展开轨迹；
-3. 点击任意出处标签可弹出完整原文卡片抽屉（协议参数表 / 代码示例）；
-4. 侧边栏支持一键增量同步飞书最新文档，进程内单例 + 线程锁防 Milvus Lite 并发冲突。
+4. 点击任意出处标签可弹出完整原文卡片抽屉（协议参数表 / 代码示例）；
+5. 侧边栏支持一键增量同步飞书最新文档，进程内单例 + 线程锁防 Milvus Lite 并发冲突。
 
 启动方式：
     uv run python -m langgraph_py.dev_kb.web_app --port 8080
@@ -22,11 +23,16 @@ from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import queue
+import re
 import socket
+import sqlite3
 import threading
 from typing import Any
+import uuid
 
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, MessagesState, StateGraph
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -40,6 +46,10 @@ from .mcp_server import _ManagedDevKB, detect_lan_ip
 from .registry import DEFAULT_COMPANY_KB_ID, DEFAULT_DEV_KB_DIR, load_dev_kb_config
 
 _UI_HTML_PATH = Path(__file__).with_name("web_ui.html")
+_THREAD_ID_RE = re.compile(r"[^a-zA-Z0-9_.:-]")
+_RAG_FOLLOWUP_RE = re.compile(
+    r"(它|这个|那个|上面|刚才|继续|详细|参数|示例|返回|字段|怎么用|代码|举例|展开|具体|报错|区别|还有|呢$)"
+)
 
 
 def _sse_event(payload: dict[str, Any]) -> str:
@@ -77,22 +87,203 @@ def _format_agent_progress(search_count: int, read_count: int, other_count: int,
     return f"🧠 深度检索中{suffix}..."
 
 
+def _sanitize_thread_id(raw: Any) -> str:
+    """规范化前端传入的 thread_id；为空或非法时生成新会话 ID。"""
+    cleaned = _THREAD_ID_RE.sub("", str(raw or "").strip())[:128]
+    return cleaned or f"thr_{uuid.uuid4().hex[:12]}"
+
+
+def _build_rag_inputs(question: str, recent_turns: list[dict[str, str]]) -> tuple[str, str]:
+    """结合服务端历史轮次构造 RAG 检索查询与问答上下文。"""
+    if not recent_turns:
+        return question, question
+
+    history_lines: list[str] = []
+    last_user_q = ""
+    for item in recent_turns:
+        role = item.get("role")
+        text = str(item.get("content") or "").strip()
+        if not text:
+            continue
+        if role == "user":
+            last_user_q = text
+            history_lines.append(f"用户：{text[:300]}")
+        elif role == "assistant":
+            snippet = text[:400] + ("..." if len(text) > 400 else "")
+            history_lines.append(f"助手：{snippet}")
+
+    search_query = question
+    if last_user_q and len(question) <= 24 and _RAG_FOLLOWUP_RE.search(question):
+        search_query = f"{last_user_q} {question}"
+
+    if not history_lines:
+        return search_query, question
+
+    answer_question = (
+        "【本会话最近对话历史（仅供参考指代消解）】\n"
+        + "\n".join(history_lines)
+        + f"\n\n【当前用户问题】\n{question}"
+    )
+    return search_query, answer_question
+
+
+class _DevKBMemoryStore:
+    """基于 LangGraph `SqliteSaver` 的服务端会话记忆存储（WAL 模式，线程安全）。
+
+    Agent 模式与 RAG 模式共用同一张 `chat_memory.db` 与同一 `thread_id`：
+    - Agent 模式由 LangGraph 自动读写 Checkpoint；
+    - RAG 模式与页面刷新恢复通过轻量 `MessagesState` 图直读/追加状态，无需初始化 LLM。
+    """
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA busy_timeout=30000;")
+        self.checkpointer = SqliteSaver(self._conn)
+        self.checkpointer.setup()
+        self._close_lock = threading.Lock()
+        self._closed = False
+
+        # 与 dev_kb_agent 同节点名（call_model）的轻量状态图，用于无 LLM 依赖地读写 thread 状态
+        sg = StateGraph(MessagesState)
+        sg.add_node("call_model", lambda _state: {})
+        sg.add_edge(START, "call_model")
+        sg.add_edge("call_model", END)
+        self._state_graph = sg.compile(checkpointer=self.checkpointer)
+
+    def get_messages(self, thread_id: str) -> list[dict[str, Any]]:
+        """读取指定 thread_id 的完整前端展示消息列表（自动聚合同一轮的思考/工具统计与出处）。"""
+        state = self._state_graph.get_state({"configurable": {"thread_id": thread_id}})
+        raw_messages = list((state.values or {}).get("messages") or [])
+
+        ui_messages: list[dict[str, Any]] = []
+        ai_parts: list[str] = []
+        ai_sources: list[dict[str, Any]] = []
+        ai_tool_summary = ""
+        search_count = 0
+        read_count = 0
+        other_count = 0
+
+        def _flush_ai() -> None:
+            nonlocal ai_parts, ai_sources, ai_tool_summary, search_count, read_count, other_count
+            if ai_parts:
+                item: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "\n\n".join(ai_parts),
+                }
+                if ai_sources:
+                    item["sources"] = ai_sources
+                if ai_tool_summary:
+                    item["tool_summary"] = ai_tool_summary
+                elif search_count or read_count or other_count:
+                    item["tool_summary"] = _format_agent_progress(
+                        search_count, read_count, other_count, done=True
+                    )
+                ui_messages.append(item)
+            ai_parts = []
+            ai_sources = []
+            ai_tool_summary = ""
+            search_count = 0
+            read_count = 0
+            other_count = 0
+
+        for msg in raw_messages:
+            if isinstance(msg, HumanMessage):
+                _flush_ai()
+                text = _extract_chunk_text(msg.content).strip()
+                if text:
+                    ui_messages.append({"role": "user", "content": text})
+            elif isinstance(msg, AIMessage):
+                tcs = getattr(msg, "tool_calls", None) or []
+                for tc in tcs:
+                    name = tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
+                    if name == "search_dev_kb":
+                        search_count += 1
+                    elif name == "read_dev_doc":
+                        read_count += 1
+                    else:
+                        other_count += 1
+
+                text = _extract_chunk_text(msg.content).strip()
+                if text:
+                    ai_parts.append(text)
+
+                extra = getattr(msg, "additional_kwargs", None) or {}
+                if isinstance(extra.get("sources"), list) and extra["sources"]:
+                    ai_sources = extra["sources"]
+                if isinstance(extra.get("tool_summary"), str) and extra["tool_summary"]:
+                    ai_tool_summary = extra["tool_summary"]
+
+        _flush_ai()
+        return ui_messages
+
+    def get_recent_turns(self, thread_id: str, max_turns: int = 3) -> list[dict[str, str]]:
+        """提取最近 N 轮对话（用于 RAG 模式指代消解）。"""
+        msgs = self.get_messages(thread_id)
+        tail = msgs[-(max_turns * 2) :] if max_turns > 0 else []
+        return [{"role": m["role"], "content": str(m["content"])} for m in tail]
+
+    def append_rag_turn(
+        self,
+        thread_id: str,
+        question: str,
+        answer: str,
+        sources: list[dict[str, Any]] | None = None,
+        tool_summary: str = "",
+    ) -> None:
+        """将 RAG 模式问答同步写入同一个 SqliteSaver thread，保证跨模式与刷新后记忆一致。"""
+        if not answer.strip():
+            return
+        self._state_graph.update_state(
+            {"configurable": {"thread_id": thread_id}},
+            {
+                "messages": [
+                    HumanMessage(content=question),
+                    AIMessage(
+                        content=answer,
+                        additional_kwargs={
+                            "sources": sources or [],
+                            "tool_summary": tool_summary,
+                            "mode": "rag",
+                        },
+                    ),
+                ]
+            },
+            as_node="call_model",
+        )
+
+    def delete_thread(self, thread_id: str) -> None:
+        """彻底清理指定 thread_id 在 SQLite 中的全部 Checkpoint 与写入记录。"""
+        self.checkpointer.delete_thread(thread_id)
+
+    def close(self) -> None:
+        with self._close_lock:
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
+
+
 def create_dev_kb_web_app(
     storage_dir: str | Path = DEFAULT_DEV_KB_DIR,
     host: str = "0.0.0.0",
     port: int = 8080,
     kb_kwargs: dict[str, Any] | None = None,
+    agent_kwargs: dict[str, Any] | None = None,
 ) -> Starlette:
     """构建 dev_kb 局域网演示 Chat Web 应用（Starlette ASGI）。"""
     resolved_dir = Path(storage_dir)
     manager = _ManagedDevKB(storage_dir=resolved_dir, kb_kwargs=kb_kwargs, persistent=True)
+    memory_store = _DevKBMemoryStore(resolved_dir / "chat_memory.db")
     lan_ip = detect_lan_ip() if host in ("0.0.0.0", "::", "") else host
     lan_url = f"http://{lan_ip}:{port}"
     ui_html = _UI_HTML_PATH.read_text(encoding="utf-8")
 
-    # 懒加载深度 Agent（复用同一 storage_dir）
+    # 懒加载深度 Agent（复用同一 storage_dir、同一 Milvus 单例锁与同一 SQLite Checkpointer）
     agent_holder: dict[str, Any] = {"graph": None}
     agent_lock = threading.Lock()
+    extra_agent_kwargs = dict(agent_kwargs or {})
 
     def _get_agent() -> Any:
         with agent_lock:
@@ -103,6 +294,8 @@ def create_dev_kb_web_app(
                     storage_dir=resolved_dir,
                     kb_kwargs=kb_kwargs,
                     kb_acquire=manager.acquire,
+                    checkpointer=memory_store.checkpointer,
+                    **extra_agent_kwargs,
                 )
             return agent_holder["graph"]
 
@@ -112,6 +305,7 @@ def create_dev_kb_web_app(
             yield
         finally:
             manager.close()
+            memory_store.close()
 
     async def index(_request: Request) -> HTMLResponse:
         return HTMLResponse(content=ui_html)
@@ -200,12 +394,22 @@ def create_dev_kb_web_app(
         except Exception as exc:
             return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
+    async def api_get_thread(request: Request) -> JSONResponse:
+        thread_id = _sanitize_thread_id(request.path_params["thread_id"])
+        messages = await asyncio.to_thread(memory_store.get_messages, thread_id)
+        return JSONResponse({"thread_id": thread_id, "messages": messages})
+
+    async def api_delete_thread(request: Request) -> JSONResponse:
+        thread_id = _sanitize_thread_id(request.path_params["thread_id"])
+        await asyncio.to_thread(memory_store.delete_thread, thread_id)
+        return JSONResponse({"deleted": True, "thread_id": thread_id})
+
     async def api_chat_stream(request: Request) -> StreamingResponse:
         body = await request.json()
         question = str(body.get("question") or "").strip()
         mode = str(body.get("mode") or "agent").strip().lower()
         kb_id = body.get("kb_id") or None
-        history = body.get("history") or []
+        thread_id = _sanitize_thread_id(body.get("thread_id"))
 
         if not question:
             return StreamingResponse(
@@ -214,9 +418,10 @@ def create_dev_kb_web_app(
             )
 
         ev_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        ev_queue.put({"type": "thread", "thread_id": thread_id})
 
         def _run_agent_mode() -> None:
-            # 共用同一个 manager.acquire，严禁在此处 manager.close()（否则会打断并发中的其他用户请求！）
+            # 共用同一个 manager.acquire 与 SqliteSaver Checkpointer，按 thread_id 自动续接服务端历史记忆
             agent = _get_agent()
             ev_queue.put(
                 {
@@ -227,14 +432,9 @@ def create_dev_kb_web_app(
                 }
             )
 
-            messages: list[tuple[str, str]] = []
-            for item in history[-6:]:
-                role = item.get("role")
-                content = item.get("content")
-                if role in ("user", "assistant") and content:
-                    messages.append((role, str(content)))
-            scoped_q = f"[限定知识库 kb_id={kb_id}] {question}" if kb_id else question
-            messages.append(("user", scoped_q))
+            run_config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+            if kb_id:
+                run_config["configurable"]["kb_id"] = kb_id
 
             search_count = 0
             read_count = 0
@@ -245,7 +445,8 @@ def create_dev_kb_web_app(
             fallback_text = ""
 
             for stream_mode, payload in agent.stream(
-                {"messages": messages},
+                {"messages": [HumanMessage(content=question)]},
+                config=run_config,
                 stream_mode=["messages", "updates"],
             ):
                 if stream_mode == "messages":
@@ -332,23 +533,27 @@ def create_dev_kb_web_app(
                 if mode == "agent":
                     _run_agent_mode()
                 else:
-                    # 极速流式 RAG 模式（关键并发修复）：
+                    # 极速流式 RAG 模式（关键并发修复 + 服务端记忆联动）：
                     # 阶段 1：仅在检索（~200ms）期间短暂持有 manager 锁，拿到 retrieval + answerer 后立刻释放锁！
-                    # 阶段 2：大模型流式生成（耗时数秒~十几秒）完全在锁外真并发执行，多人同时提问互不阻塞！
+                    # 阶段 2：大模型流式生成（耗时数秒~十几秒）完全在锁外真并发执行，完成后同步写入 SqliteSaver！
                     try:
+                        recent_turns = memory_store.get_recent_turns(thread_id, max_turns=3)
+                        search_query, answer_question = _build_rag_inputs(question, recent_turns)
+
                         with manager.acquire() as dev_kb:
                             retrieval = dev_kb.search(
-                                query=question,
+                                query=search_query,
                                 kb_id=kb_id,
                                 top_k=5,
                             )
                             answerer = dev_kb.kb._get_answerer()
 
+                        tool_label = f"🔍 混合检索命中 {len(retrieval.hits)} 条 ({retrieval.total_context_tokens} tokens)"
                         ev_queue.put(
                             {
                                 "type": "tool",
                                 "status": "done",
-                                "label": f"🔍 混合检索命中 {len(retrieval.hits)} 条 ({retrieval.total_context_tokens} tokens)",
+                                "label": tool_label,
                             }
                         )
                         sources = [
@@ -362,9 +567,21 @@ def create_dev_kb_web_app(
                             for idx, h in enumerate(retrieval.hits, start=1)
                         ]
                         ev_queue.put({"type": "sources", "sources": sources})
-                        for piece in answerer.stream_answer(question=question, retrieval=retrieval):
+                        answer_chunks: list[str] = []
+                        for piece in answerer.stream_answer(question=answer_question, retrieval=retrieval):
                             if piece:
+                                answer_chunks.append(piece)
                                 ev_queue.put({"type": "delta", "text": piece})
+
+                        full_answer = "".join(answer_chunks).strip()
+                        if full_answer:
+                            memory_store.append_rag_turn(
+                                thread_id=thread_id,
+                                question=question,
+                                answer=full_answer,
+                                sources=sources,
+                                tool_summary=tool_label,
+                            )
                     except Exception as exc:
                         if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
                             ev_queue.put(
@@ -405,10 +622,13 @@ def create_dev_kb_web_app(
         Route("/api/info", api_info, methods=["GET"]),
         Route("/api/doc/{doc_id:path}", api_doc, methods=["GET"]),
         Route("/api/sync", api_sync, methods=["POST"]),
+        Route("/api/threads/{thread_id}", api_get_thread, methods=["GET"]),
+        Route("/api/threads/{thread_id}", api_delete_thread, methods=["DELETE"]),
         Route("/api/chat/stream", api_chat_stream, methods=["POST"]),
     ]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.dev_kb_manager = manager
+    app.state.dev_kb_memory = memory_store
     return app
 
 

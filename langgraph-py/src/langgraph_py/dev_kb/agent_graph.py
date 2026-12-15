@@ -24,7 +24,8 @@ from typing import Any
 
 from dotenv import load_dotenv
 import httpx
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -276,6 +277,19 @@ def create_dev_kb_tools(
     return [list_dev_kbs, list_dev_files, search_dev_kb, read_dev_doc, sync_dev_feishu]
 
 
+def _trim_messages_by_turns(
+    messages: list[BaseMessage],
+    max_turns: int | None,
+) -> list[BaseMessage]:
+    """按用户轮次（HumanMessage 边界）裁剪上下文窗口，永不拆散 tool_calls 与 ToolMessage。"""
+    if not max_turns or max_turns <= 0:
+        return messages
+    human_indices = [idx for idx, msg in enumerate(messages) if isinstance(msg, HumanMessage)]
+    if len(human_indices) <= max_turns:
+        return messages
+    return messages[human_indices[-max_turns] :]
+
+
 def build_dev_kb_agent(
     storage_dir: str | Path = DEFAULT_DEV_KB_DIR,
     default_kb_ids: list[str] | None = None,
@@ -286,8 +300,17 @@ def build_dev_kb_agent(
     system_prompt: str = COMPANY_DEV_AGENT_PROMPT,
     kb_kwargs: dict[str, Any] | None = None,
     kb_acquire: Any = None,
+    checkpointer: Any = None,
+    llm: Any = None,
+    max_history_turns: int | None = 12,
 ) -> Any:
-    """构建并编译 `dev_kb` 专属 LangGraph Agent（CompiledStateGraph）。"""
+    """构建并编译 `dev_kb` 专属 LangGraph Agent（CompiledStateGraph）。
+
+    参数说明：
+    - `checkpointer`: 可选 LangGraph Checkpointer（如 `SqliteSaver`），开启按 `thread_id` 持久化服务端记忆；
+      默认 `None` 以兼容 `langgraph dev`（Studio 会自动注入平台持久化层）。
+    - `max_history_turns`: 传给模型时的最大历史轮次滑动窗口（按 HumanMessage 切分，不影响底层完整存档）。
+    """
     load_dotenv()
 
     tools = create_dev_kb_tools(
@@ -297,17 +320,27 @@ def build_dev_kb_agent(
         kb_acquire=kb_acquire,
     )
 
-    llm = ChatOpenAI(
+    chat_model = llm or ChatOpenAI(
         model=model_name or os.getenv("OPENAI_DEFAULT_MODEL") or "gpt-4o-mini",
         base_url=base_url or os.getenv("OPENAI_BASE_URL"),
         api_key=api_key or os.getenv("OPENAI_API_KEY"),
         temperature=temperature,
         streaming=True,
     )
-    llm_with_tools = llm.bind_tools(tools)
+    llm_with_tools = chat_model.bind_tools(tools)
 
-    def call_model(state: MessagesState) -> dict[str, Any]:
-        messages = [SystemMessage(content=system_prompt), *state["messages"]]
+    def call_model(state: MessagesState, config: RunnableConfig) -> dict[str, Any]:
+        configurable = (config or {}).get("configurable") or {}
+        scoped_kb_id = str(configurable.get("kb_id") or "").strip()
+        effective_prompt = system_prompt
+        if scoped_kb_id:
+            effective_prompt = (
+                f"{system_prompt}\n\n"
+                f"当前会话已限定检索知识库：kb_id=`{scoped_kb_id}`。"
+                f"调用 `search_dev_kb` 时请务必传入 `kb_ids=\"{scoped_kb_id}\"`。"
+            )
+        windowed = _trim_messages_by_turns(list(state["messages"]), max_history_turns)
+        messages = [SystemMessage(content=effective_prompt), *windowed]
         response = llm_with_tools.invoke(messages)
         return {"messages": [response]}
 
@@ -326,7 +359,7 @@ def build_dev_kb_agent(
     )
     workflow.add_edge("tools", "call_model")
 
-    return workflow.compile()
+    return workflow.compile(checkpointer=checkpointer)
 
 
 # 供 `langgraph dev`（langgraph.json 中的 "dev_kb_agent"）直接加载的图实例

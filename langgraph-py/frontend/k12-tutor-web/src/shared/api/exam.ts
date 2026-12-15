@@ -7,6 +7,7 @@ import type {
   ExemplarStatsResponse,
   GenerateExamResponse,
   GradeExamResponse,
+  OpenSourceSyncSummary,
   PhotoGradeResponse,
   PhotoRecognizeResponse,
   SubjectId,
@@ -25,6 +26,8 @@ export function generateExam(body: {
   knowledge_keys?: string[];
   focus_favorites?: boolean;
   title?: string;
+  region?: string;
+  track?: string;
   synthesize_audio?: boolean;
 }): Promise<GenerateExamResponse> {
   return apiFetch<GenerateExamResponse>("/api/exam/generate", {
@@ -125,6 +128,8 @@ export function listExemplars(params?: {
   semester?: string;
   topic?: string;
   source_file?: string;
+  region?: string;
+  track?: string;
   limit?: number;
 }): Promise<{ exemplars: ExamExemplar[]; count: number }> {
   const qs = new URLSearchParams();
@@ -133,6 +138,8 @@ export function listExemplars(params?: {
   if (params?.semester) qs.set("semester", params.semester);
   if (params?.topic) qs.set("topic", params.topic);
   if (params?.source_file) qs.set("source_file", params.source_file);
+  if (params?.region) qs.set("region", params.region);
+  if (params?.track) qs.set("track", params.track);
   if (params?.limit) qs.set("limit", String(params.limit));
   const query = qs.toString();
   return apiFetch<{ exemplars: ExamExemplar[]; count: number }>(
@@ -147,6 +154,8 @@ export async function importExemplarFile(params: {
   grade?: string;
   semester?: string;
   unit_hint?: string;
+  region?: string;
+  track?: string;
   parse_mode?: "auto" | "vision" | "text";
   max_pages?: number;
 }): Promise<{ report: ExemplarImportReport; stats: ExemplarStatsResponse }> {
@@ -156,6 +165,8 @@ export async function importExemplarFile(params: {
   if (params.grade) form.append("grade", params.grade);
   if (params.semester) form.append("semester", params.semester);
   if (params.unit_hint) form.append("unit_hint", params.unit_hint);
+  if (params.region) form.append("region", params.region);
+  if (params.track) form.append("track", params.track);
   if (params.parse_mode) form.append("parse_mode", params.parse_mode);
   if (params.max_pages) form.append("max_pages", String(params.max_pages));
 
@@ -186,6 +197,19 @@ export async function importExemplarFile(params: {
     throw new ApiError(errMsg, resp.status);
   }
   return data as { report: ExemplarImportReport; stats: ExemplarStatsResponse };
+}
+
+export function syncOpenExemplars(body?: {
+  sources?: string[];
+  max_per_source?: number;
+}): Promise<{ summary: OpenSourceSyncSummary; stats: ExemplarStatsResponse }> {
+  return apiFetch<{ summary: OpenSourceSyncSummary; stats: ExemplarStatsResponse }>(
+    "/api/exemplars/sync_open",
+    {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }
+  );
 }
 
 export function deleteExemplar(exemplarId: string): Promise<{ exemplar_id: string; deleted: boolean }> {

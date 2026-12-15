@@ -3,12 +3,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   Loader2,
+  MapPin,
   PencilLine,
   Printer,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Star,
+  Trophy,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +34,28 @@ import { ExemplarBankPanel } from "./ExemplarBankPanel";
 import { GradingReportView } from "./GradingReportView";
 import { PhotoGradePanel } from "./PhotoGradePanel";
 import { QuestionCard } from "./QuestionCard";
+
+const REGION_OPTIONS = [
+  "全国通用",
+  "北京海淀",
+  "北京",
+  "上海",
+  "广东广州",
+  "广东深圳",
+  "广东",
+  "湖北武汉",
+  "浙江杭州",
+  "江苏",
+  "四川成都",
+  "河南",
+  "福建福州",
+] as const;
+
+const TRACK_LABELS: Record<string, string> = {
+  school_sync: "校内同步",
+  olympiad_math: "🏆 奥数培优",
+  olympiad_english: "🏆 竞赛英语·KET",
+};
 
 function formatGenEngine(data: GenerateExamResponse | null): string {
   if (!data) return "";
@@ -65,6 +89,18 @@ export function ExamPage() {
   const [printOpen, setPrintOpen] = useState(false);
   const exemplarCount = info?.exemplar_stats?.total_exemplars ?? 0;
 
+  // 赛道与地区偏好（对所有快捷预设与自定义组卷生效）
+  const [selectedTrack, setSelectedTrack] = useState<string>("school_sync");
+  const [selectedRegion, setSelectedRegion] = useState<string>("全国通用");
+  const effectiveTrack =
+    subject === "英语"
+      ? selectedTrack === "olympiad_english"
+        ? "olympiad_english"
+        : "school_sync"
+      : selectedTrack === "olympiad_math"
+        ? "olympiad_math"
+        : "school_sync";
+
   // 自定义出卷选项
   const [showCustom, setShowCustom] = useState(false);
   const [customMode, setCustomMode] = useState<string>("unit_exam");
@@ -96,6 +132,8 @@ export function ExamPage() {
         preset: action.preset,
         mode: action.mode,
         num_questions: action.numQuestions,
+        region: selectedRegion,
+        track: effectiveTrack,
         synthesize_audio: ttsLive,
       });
       applyGeneratedPaper(data);
@@ -124,6 +162,8 @@ export function ExamPage() {
         difficulty: customDifficulty,
         num_questions: customCount,
         focus_favorites: subject === "数学" ? focusFavorites : false,
+        region: selectedRegion,
+        track: effectiveTrack,
         synthesize_audio: ttsLive,
       });
       applyGeneratedPaper(data);
@@ -281,6 +321,66 @@ export function ExamPage() {
                   收藏错题卷{favCount > 0 ? ` (${favCount})` : ""}
                 </Button>
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-600 inline-flex items-center gap-1">
+                  <Trophy className="h-3.5 w-3.5 text-amber-600" />
+                  训练赛道：
+                </span>
+                {(subject === "英语"
+                  ? ([
+                      ["school_sync", "📘 校内同步 (PEP)"],
+                      ["olympiad_english", "🏆 竞赛英语 · KET"],
+                    ] as const)
+                  : ([
+                      ["school_sync", "📘 校内同步 (人教版)"],
+                      ["olympiad_math", "🏆 奥数培优 (竞赛思维)"],
+                    ] as const)
+                ).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setSelectedTrack(val)}
+                    className={`rounded-lg px-2.5 py-1 font-semibold border cursor-pointer transition ${
+                      effectiveTrack === val
+                        ? val === "school_sync"
+                          ? "border-blue-600 bg-blue-600 text-white"
+                          : "border-amber-600 bg-amber-600 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              <label className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-600 inline-flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-teal-600" />
+                  地区考风：
+                </span>
+                <select
+                  value={selectedRegion}
+                  onChange={(e) => setSelectedRegion(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                >
+                  {REGION_OPTIONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {effectiveTrack !== "school_sync" && (
+                <span className="text-[11px] text-amber-700 font-medium">
+                  {subject === "英语"
+                    ? "已开启 KET / 竞赛英语真题母题检索与高阶语境设坑"
+                    : "已开启奥数真题母题库（好未来/小学奥数）检索与竞赛思维解题"}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -483,6 +583,14 @@ export function ExamPage() {
                       📋 {examData.paper.title}
                     </h3>
                     <Badge variant="default">{examData.paper.grade}</Badge>
+                    {examData.track && (
+                      <Badge variant={examData.track === "school_sync" ? "secondary" : "amber"}>
+                        {TRACK_LABELS[examData.track] || examData.track}
+                      </Badge>
+                    )}
+                    {examData.region && examData.region !== "全国通用" && (
+                      <Badge variant="teal">📍 {examData.region}</Badge>
+                    )}
                     <Badge variant="secondary">
                       共 {examData.paper.questions.length} 题 · 满分{" "}
                       {Math.round(

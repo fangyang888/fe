@@ -63,6 +63,7 @@ from .english_speaking import EnglishSpeakingCoach
 from .english_verifier import verify_english_sentence, verify_english_spelling
 from .exam_printer import ExamPrintOptions, export_exam_printable_html
 from .exemplar_bank import ExemplarBank, PastPaperIngestor
+from .open_exemplar_sync import ALL_OPEN_SOURCES, sync_open_exemplars
 from .expander import KnowledgeExpander
 from .interactive_lab import DEFAULT_LAB_CACHE_DIR, InteractiveLabService
 from .knowledge_map import (
@@ -1078,6 +1079,8 @@ def create_k12_web_app(
         preset = body.get("preset")
         difficulty = str(body.get("difficulty") or "standard").strip().lower()
         custom_title = str(body.get("title") or "").strip() or None
+        region_in = str(body.get("region") or "").strip() or None
+        track_in = str(body.get("track") or "").strip() or None
         if preset == "grade3_demo":
             paper, sample_answers = _build_grade3_demo_preset(student_id)
             await _run_sync(active_store.save_exam_paper, paper)
@@ -1115,6 +1118,8 @@ def create_k12_web_app(
                 difficulty=difficulty,
                 count=count,
                 synthesize_audio=synthesize_audio,
+                region=region_in,
+                track=track_in,
             )
             if custom_title:
                 en_bundle.paper.title = custom_title
@@ -1149,6 +1154,8 @@ def create_k12_web_app(
                     "kb_references_used": en_bundle.kb_references_used,
                     "blueprint_summary": en_bundle.blueprint_summary,
                     "critic_notes": en_bundle.critic_notes,
+                    "region": en_bundle.region,
+                    "track": en_bundle.track,
                 }
             )
 
@@ -1177,6 +1184,8 @@ def create_k12_web_app(
             difficulty=difficulty,
             num_questions=num_questions,
             title=custom_title,
+            region=region_in,
+            track=track_in,
         )
         await _run_sync(active_store.save_exam_paper, bundle.paper)
         return JSONResponse(
@@ -1196,6 +1205,8 @@ def create_k12_web_app(
                 "kb_references_used": bundle.kb_references_used,
                 "blueprint_summary": bundle.blueprint_summary,
                 "critic_notes": bundle.critic_notes,
+                "region": bundle.region,
+                "track": bundle.track,
             }
         )
 
@@ -1220,6 +1231,8 @@ def create_k12_web_app(
         semester_q = (qp.get("semester") or "").strip() or None
         topic_q = (qp.get("topic") or "").strip() or None
         source_q = (qp.get("source_file") or "").strip() or None
+        region_q = (qp.get("region") or "").strip() or None
+        track_q = (qp.get("track") or "").strip() or None
         limit_q = int(qp.get("limit") or 50)
         offset_q = int(qp.get("offset") or 0)
         items = await _run_sync(
@@ -1229,6 +1242,8 @@ def create_k12_web_app(
             semester=semester_q,
             knowledge_key=topic_q,
             source_file=source_q,
+            region=region_q,
+            track=track_q,
             limit=limit_q,
             offset=offset_q,
         )
@@ -1242,6 +1257,8 @@ def create_k12_web_app(
         grade_in: str | int | None = None
         semester_in: str | None = None
         unit_hint = ""
+        region_in: str | None = None
+        track_in: str | None = None
         parse_mode = "auto"
         max_pages = 25
 
@@ -1258,6 +1275,8 @@ def create_k12_web_app(
             grade_in = str(form.get("grade") or "").strip() or None
             semester_in = str(form.get("semester") or "").strip() or None
             unit_hint = str(form.get("unit_hint") or "").strip()
+            region_in = str(form.get("region") or "").strip() or None
+            track_in = str(form.get("track") or "").strip() or None
             parse_mode = str(form.get("parse_mode") or "auto").strip().lower()
             if form.get("max_pages"):
                 max_pages = max(1, min(40, int(str(form.get("max_pages")))))
@@ -1280,6 +1299,8 @@ def create_k12_web_app(
             grade_in = body.get("grade") or None
             semester_in = str(body.get("semester") or "").strip() or None
             unit_hint = str(body.get("unit_hint") or "").strip()
+            region_in = str(body.get("region") or "").strip() or None
+            track_in = str(body.get("track") or "").strip() or None
             parse_mode = str(body.get("parse_mode") or "auto").strip().lower()
             if body.get("max_pages"):
                 max_pages = max(1, min(40, int(body.get("max_pages"))))
@@ -1296,6 +1317,8 @@ def create_k12_web_app(
                 grade=grade_in,
                 semester=semester_in,
                 unit_hint=unit_hint,
+                region=region_in,
+                track=track_in,
                 parse_mode=parse_mode,
                 max_pages=max_pages,
             )
@@ -1323,9 +1346,31 @@ def create_k12_web_app(
             trap_type=str(body.get("trap_type") or ""),
             source_file=str(body.get("source_file") or "优质出题沉淀"),
             unit_hint=str(body.get("unit_hint") or ""),
+            region=str(body.get("region") or "全国通用"),
+            track=str(body.get("track") or "school_sync"),
             verify_expr=body.get("verify_expr"),
         )
         return JSONResponse({"exemplar": ex.model_dump(mode="json"), "created": is_new})
+
+    async def api_exemplars_sync_open(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        raw_sources = body.get("sources")
+        if isinstance(raw_sources, list) and raw_sources:
+            sources = [str(s).strip() for s in raw_sources if str(s).strip() in ALL_OPEN_SOURCES]
+        else:
+            sources = list(ALL_OPEN_SOURCES)
+        max_per = max(20, min(1500, int(body.get("max_per_source") or 600)))
+        summary = await _run_sync(
+            sync_open_exemplars,
+            active_exemplar_bank,
+            sources=sources,
+            max_per_source=max_per,
+        )
+        stats = await _run_sync(active_exemplar_bank.get_stats)
+        return JSONResponse({"summary": summary.model_dump(mode="json"), "stats": stats})
 
     async def api_exemplars_delete_source(request: Request) -> JSONResponse:
         source_file = (request.query_params.get("source_file") or "").strip()
@@ -2612,6 +2657,7 @@ def create_k12_web_app(
         Route("/api/exemplars", api_exemplars_list, methods=["GET"]),
         Route("/api/exemplars/import", api_exemplars_import, methods=["POST"]),
         Route("/api/exemplars/promote", api_exemplars_promote, methods=["POST"]),
+        Route("/api/exemplars/sync_open", api_exemplars_sync_open, methods=["POST"]),
         Route("/api/exemplars/source", api_exemplars_delete_source, methods=["DELETE"]),
         Route("/api/exemplars/{exemplar_id}", api_exemplars_delete, methods=["DELETE"]),
         Route("/api/mistakes", api_mistakes_list, methods=["GET"]),

@@ -65,6 +65,60 @@ ENGLISH_TEXTBOOK_KB_ID = "k12_primary_english_pep"
 ENGLISH_CONCEPTS_KB_ID = "k12_primary_english_concepts"
 DEFAULT_EXEMPLAR_DB_NAME = "k12_exemplars.db"
 
+# 出题/题库赛道标准枚举值
+TRACK_SCHOOL_SYNC = "school_sync"          # 校内同步（人教版/PEP 单元与期末）
+TRACK_OLYMPIAD_MATH = "olympiad_math"      # 奥数培优（希望杯/创新杯/迎春杯/华杯赛/AMC8/思维拓展）
+TRACK_OLYMPIAD_ENGLISH = "olympiad_english"  # 竞赛英语 / 剑桥 KET / 奥林匹克英语
+VALID_TRACKS: tuple[str, ...] = (TRACK_SCHOOL_SYNC, TRACK_OLYMPIAD_MATH, TRACK_OLYMPIAD_ENGLISH)
+DEFAULT_REGION = "全国通用"
+
+# 常见省市/重点学区关键词 -> 规范化地区名（按优先级从细到粗匹配）
+_REGION_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("海淀", "北京海淀"),
+    ("西城", "北京西城"),
+    ("朝阳", "北京朝阳"),
+    ("东城", "北京东城"),
+    ("北京", "北京"),
+    ("上海", "上海"),
+    ("深圳", "广东深圳"),
+    ("广州", "广东广州"),
+    ("广东", "广东"),
+    ("杭州", "浙江杭州"),
+    ("宁波", "浙江宁波"),
+    ("浙江", "浙江"),
+    ("南京", "江苏南京"),
+    ("苏州", "江苏苏州"),
+    ("江苏", "江苏"),
+    ("武汉", "湖北武汉"),
+    ("湖北", "湖北"),
+    ("成都", "四川成都"),
+    ("四川", "四川"),
+    ("厦门", "福建厦门"),
+    ("福州", "福建福州"),
+    ("漳州", "福建漳州"),
+    ("福建", "福建"),
+    ("山东", "山东"),
+    ("天津", "天津"),
+    ("重庆", "重庆"),
+    ("西安", "陕西西安"),
+    ("陕西", "陕西"),
+    ("长沙", "湖南长沙"),
+    ("湖南", "湖南"),
+    ("河南", "河南"),
+    ("河北", "河北"),
+    ("安徽", "安徽"),
+)
+
+_OLYMPIAD_MATH_KEYWORDS: tuple[str, ...] = (
+    "奥数", "奥林匹克数学", "希望杯", "新希望杯", "华杯赛", "华罗庚", "迎春杯",
+    "走美", "走美杯", "创新杯", "中环杯", "小机灵", "亚太杯", "高思", "学而思",
+    "举一反三", "amc8", "amc 8", "袋鼠数学", "kangaroo", "竞赛", "思维培优",
+)
+_OLYMPIAD_EN_KEYWORDS: tuple[str, ...] = (
+    "奥林匹克英语", "奥英", "necps", "全国小学生英语竞赛", "希望之星",
+    "ket", "pet", "fce", "yle", "剑桥", "cambridge", "英语竞赛",
+)
+
 _SUPPORTED_IMPORT_EXTS: frozenset[str] = frozenset(
     {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".md", ".txt", ".json", ".jsonl"}
 )
@@ -101,14 +155,60 @@ def strip_leading_question_number(prompt: str) -> str:
     return cleaned or (prompt or "").strip()
 
 
+def normalize_track(track: str | None, *, subject: str = "数学") -> str:
+    """规范化出题/题库赛道值。"""
+    raw = (track or "").strip().lower()
+    if not raw or raw in ("all", "auto", "sync", "school", "校内", "校内同步", "同步", TRACK_SCHOOL_SYNC):
+        return TRACK_SCHOOL_SYNC
+    if raw in (TRACK_OLYMPIAD_MATH, "olympiad", "math_olympiad", "奥数", "奥数培优", "数学竞赛"):
+        return TRACK_OLYMPIAD_MATH
+    if raw in (TRACK_OLYMPIAD_ENGLISH, "ket", "pet", "奥英", "奥林匹克英语", "竞赛英语", "英语竞赛"):
+        return TRACK_OLYMPIAD_ENGLISH
+    return TRACK_OLYMPIAD_ENGLISH if ("英" in subject and "olympiad" in raw) else TRACK_SCHOOL_SYNC
+
+
+def normalize_region(region: str | None) -> str:
+    """规范化地区名称，空值或“全部”统一归为 `全国通用`。"""
+    raw = (region or "").strip()
+    if not raw or raw in ("全部", "不限", "all", "auto", "全国"):
+        return DEFAULT_REGION
+    for kw, canonical in _REGION_PATTERNS:
+        if kw in raw:
+            return canonical
+    return raw[:24]
+
+
+def infer_region_from_text(text: str) -> str:
+    """从文件名或竞赛出处文本中提取省市/学区标签（未命中返回 `全国通用`）。"""
+    s = (text or "").strip()
+    if not s:
+        return DEFAULT_REGION
+    for kw, canonical in _REGION_PATTERNS:
+        if kw in s:
+            return canonical
+    return DEFAULT_REGION
+
+
+def infer_track_from_text(text: str, *, subject: str = "数学") -> str:
+    """从文件名或竞赛出处文本中推断赛道（校内同步 / 奥数培优 / 竞赛英语）。"""
+    low = (text or "").lower()
+    if any(kw in low for kw in _OLYMPIAD_EN_KEYWORDS):
+        return TRACK_OLYMPIAD_ENGLISH
+    if any(kw in low for kw in _OLYMPIAD_MATH_KEYWORDS):
+        return TRACK_OLYMPIAD_MATH
+    return TRACK_SCHOOL_SYNC
+
+
 def infer_paper_metadata_from_name(
     filename: str,
     *,
     default_subject: str | None = None,
     default_grade: str | int | None = None,
     default_semester: str | None = None,
+    default_region: str | None = None,
+    default_track: str | None = None,
 ) -> dict[str, Any]:
-    """从文件名自动推断学科、年级、学期与单元提示（显式传入参数优先级更高）。"""
+    """从文件名自动推断学科、年级、学期、单元、地区与赛道（显式传入参数优先级更高）。"""
     raw_name = Path(filename).name
     # 先剔除“（三年级起点）”等教材起点标注，避免误识别年级
     clean_name = re.sub(r"[（(][^）)]*起点[）)]", "", raw_name)
@@ -117,7 +217,7 @@ def infer_paper_metadata_from_name(
     # 1) 学科
     if default_subject and default_subject.strip():
         subject = "英语" if ("英" in default_subject or "english" in default_subject.lower()) else "数学"
-    elif any(tok in low for tok in ("英语", "english", "pep", "unit")):
+    elif any(tok in low for tok in ("英语", "english", "pep", "unit", "ket", "pet", "necps", "奥英")):
         subject = "英语"
     else:
         subject = "数学"
@@ -174,11 +274,25 @@ def infer_paper_metadata_from_name(
         if m_unit_cn:
             unit_hint = m_unit_cn.group(1)
 
+    # 4) 地区与赛道
+    region = (
+        normalize_region(default_region)
+        if default_region and default_region.strip() and default_region.strip().lower() not in ("auto", "all")
+        else infer_region_from_text(clean_name)
+    )
+    track = (
+        normalize_track(default_track, subject=subject)
+        if default_track and default_track.strip() and default_track.strip().lower() not in ("auto", "all")
+        else infer_track_from_text(clean_name, subject=subject)
+    )
+
     return {
         "subject": subject,
         "grade_num": g_num,
         "semester": semester,
         "unit_hint": unit_hint,
+        "region": region,
+        "track": track,
     }
 
 
@@ -207,6 +321,8 @@ class ExamExemplar(BaseModel):
     grade_num: int = Field(default=3, ge=1, le=6)
     semester: str = "上册"
     unit_hint: str = ""
+    region: str = DEFAULT_REGION
+    track: str = TRACK_SCHOOL_SYNC  # school_sync | olympiad_math | olympiad_english
     question_type: K12QuestionType = K12QuestionType.CALCULATION
     prompt: str
     exact_answer: str | None = None
@@ -236,6 +352,8 @@ class ExemplarImportReport(BaseModel):
     subject: str
     grade_num: int
     semester: str
+    region: str = DEFAULT_REGION
+    track: str = TRACK_SCHOOL_SYNC
     parse_mode: str = "auto"
     pages_processed: int = 0
     answer_pages_merged: int = 0
@@ -336,6 +454,8 @@ class ExemplarBank:
                     grade_num INTEGER NOT NULL,
                     semester TEXT NOT NULL DEFAULT '',
                     unit_hint TEXT NOT NULL DEFAULT '',
+                    region TEXT NOT NULL DEFAULT '全国通用',
+                    track TEXT NOT NULL DEFAULT 'school_sync',
                     question_type TEXT NOT NULL,
                     prompt TEXT NOT NULL,
                     exact_answer TEXT,
@@ -382,6 +502,18 @@ class ExemplarBank:
                     ON exemplar_imports (created_at DESC);
                 """
             )
+            # 零数据丢失增量迁移：兼容旧库补充 region / track 列
+            cols = {
+                str(r[1])
+                for r in cur.execute("PRAGMA table_info(exam_exemplars)").fetchall()
+            }
+            if "region" not in cols:
+                cur.execute("ALTER TABLE exam_exemplars ADD COLUMN region TEXT NOT NULL DEFAULT '全国通用'")
+            if "track" not in cols:
+                cur.execute("ALTER TABLE exam_exemplars ADD COLUMN track TEXT NOT NULL DEFAULT 'school_sync'")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_exemplars_track_region ON exam_exemplars (subject, track, region, grade_num)"
+            )
             self._conn.commit()
 
     @staticmethod
@@ -390,12 +522,15 @@ class ExemplarBank:
             qt = K12QuestionType(str(row["question_type"]))
         except ValueError:
             qt = K12QuestionType.CALCULATION
+        keys = set(row.keys())
         return ExamExemplar(
             exemplar_id=str(row["exemplar_id"]),
             subject=str(row["subject"]),
             grade_num=int(row["grade_num"]),
             semester=str(row["semester"] or ""),
             unit_hint=str(row["unit_hint"] or ""),
+            region=str(row["region"] or DEFAULT_REGION) if "region" in keys else DEFAULT_REGION,
+            track=str(row["track"] or TRACK_SCHOOL_SYNC) if "track" in keys else TRACK_SCHOOL_SYNC,
             question_type=qt,
             prompt=str(row["prompt"]),
             exact_answer=row["exact_answer"],
@@ -532,6 +667,8 @@ class ExemplarBank:
                     quality = min(1.0, max(quality, 0.95))
 
         stem_hash = compute_stem_hash(subject, prompt)
+        region = normalize_region(ex.region)
+        track = normalize_track(ex.track, subject=subject)
         return ex.model_copy(
             update={
                 "subject": subject,
@@ -540,6 +677,8 @@ class ExemplarBank:
                 "verify_expr": verify_expr,
                 "knowledge_keys": k_keys,
                 "difficulty": diff,
+                "region": region,
+                "track": track,
                 "verified_status": verified_status,
                 "quality_score": round(quality, 3),
                 "stem_hash": stem_hash,
@@ -589,12 +728,12 @@ class ExemplarBank:
             self._conn.execute(
                 """
                 INSERT INTO exam_exemplars (
-                    exemplar_id, subject, grade_num, semester, unit_hint,
+                    exemplar_id, subject, grade_num, semester, unit_hint, region, track,
                     question_type, prompt, exact_answer, accepted_answers_json,
                     verify_expr, require_unit, reference_solution, knowledge_keys_json,
                     difficulty, trap_type, audio_script, source_file, source_page,
                     source_kind, verified_status, quality_score, stem_hash, usage_count, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean.exemplar_id,
@@ -602,6 +741,8 @@ class ExemplarBank:
                     clean.grade_num,
                     clean.semester,
                     clean.unit_hint,
+                    clean.region,
+                    clean.track,
                     clean.question_type.value,
                     clean.prompt,
                     clean.exact_answer,
@@ -650,6 +791,8 @@ class ExemplarBank:
         trap_type: str = "",
         source_file: str = "verified_generated_bank",
         unit_hint: str = "",
+        region: str = DEFAULT_REGION,
+        track: str = TRACK_SCHOOL_SYNC,
         verify_expr: str | None = None,
     ) -> tuple[ExamExemplar, bool]:
         """将通过质检的优质考题沉淀回母题库，实现数据飞轮。"""
@@ -658,6 +801,8 @@ class ExemplarBank:
             grade_num=grade_num,
             semester=semester,
             unit_hint=unit_hint,
+            region=normalize_region(region),
+            track=normalize_track(track, subject=subject),
             question_type=question.question_type,
             prompt=question.prompt,
             exact_answer=question.exact_answer,
@@ -687,11 +832,13 @@ class ExemplarBank:
         difficulty: str = "standard",
         question_types: list[K12QuestionType] | None = None,
         unit_hint: str = "",
+        region: str | None = None,
+        track: str | None = None,
         limit: int = 5,
         exclude_prompts: list[str] | None = None,
         record_usage: bool = True,
     ) -> list[ExamExemplar]:
-        """为自动出题多维检索最契合的真题母题（严守防超纲 + 题型多样性 + 轮换防重复）。"""
+        """为自动出题多维检索最契合的真题母题（支持分地区 + 分赛道 + 严守防超纲 + 轮换防重复）。"""
         subj = "英语" if ("英" in (subject or "") or "english" in (subject or "").lower()) else "数学"
         allowed_set = set(allowed_keys or [])
         target_set = set(target_keys or [])
@@ -699,30 +846,75 @@ class ExemplarBank:
         excl_hashes = {compute_stem_hash(subj, p) for p in (exclude_prompts or []) if p}
         norm_diff = (difficulty or "standard").strip().lower()
         unit_low = (unit_hint or "").strip().lower()
+        want_region = normalize_region(region) if region else DEFAULT_REGION
+        has_specific_region = want_region != DEFAULT_REGION
+        want_track = normalize_track(track, subject=subj) if track else ""
+        is_olympiad_track = want_track in (TRACK_OLYMPIAD_MATH, TRACK_OLYMPIAD_ENGLISH)
 
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT * FROM exam_exemplars
-                WHERE subject = ? AND grade_num <= ?
-                ORDER BY quality_score DESC, usage_count ASC, created_at DESC
-                LIMIT 300
-                """,
-                (subj, int(grade_num)),
-            ).fetchall()
+            # 优先拉取同赛道/同地区候选，避免大库截断漏掉目标赛道母题
+            if want_track:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM exam_exemplars
+                    WHERE subject = ? AND grade_num <= ?
+                    ORDER BY
+                        CASE WHEN track = ? THEN 0 ELSE 1 END ASC,
+                        CASE WHEN region = ? THEN 0 WHEN region = '全国通用' THEN 1 ELSE 2 END ASC,
+                        quality_score DESC,
+                        usage_count ASC,
+                        created_at DESC
+                    LIMIT 500
+                    """,
+                    (subj, int(grade_num), want_track, want_region),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM exam_exemplars
+                    WHERE subject = ? AND grade_num <= ?
+                    ORDER BY
+                        CASE WHEN region = ? THEN 0 WHEN region = '全国通用' THEN 1 ELSE 2 END ASC,
+                        quality_score DESC,
+                        usage_count ASC,
+                        created_at DESC
+                    LIMIT 500
+                    """,
+                    (subj, int(grade_num), want_region),
+                ).fetchall()
 
         scored: list[tuple[float, ExamExemplar]] = []
         for r in rows:
             ex = self._row_to_exemplar(r)
             if ex.stem_hash in excl_hashes:
                 continue
-            # 防超纲硬边界：若母题携带超出当前学段允许大纲的知识点，直接剔除
-            if allowed_set and ex.knowledge_keys and any(k not in allowed_set for k in ex.knowledge_keys):
+            # 防超纲硬边界：校内同步模式严查学段上限；奥数/竞赛赛道允许同年级竞赛母题
+            if not is_olympiad_track and allowed_set and ex.knowledge_keys and any(k not in allowed_set for k in ex.knowledge_keys):
                 continue
 
             score = 0.0
             overlap = len(target_set.intersection(ex.knowledge_keys)) if target_set else 0
             score += overlap * 6.0
+
+            # 赛道权重：奥数/竞赛赛道强优先同类竞赛母题；校内同步压制奥数题防止污染常规卷
+            if want_track:
+                if ex.track == want_track:
+                    score += 8.0
+                elif want_track == TRACK_SCHOOL_SYNC and ex.track != TRACK_SCHOOL_SYNC:
+                    score -= 5.0
+                else:
+                    score -= 3.0
+
+            # 地区权重：精确命中地区最高，省域前缀次之，全国通用作保底
+            if has_specific_region:
+                if ex.region == want_region:
+                    score += 6.0
+                elif len(want_region) >= 2 and ex.region.startswith(want_region[:2]):
+                    score += 3.5
+                elif ex.region == DEFAULT_REGION:
+                    score += 0.5
+                else:
+                    score -= 1.0
 
             if ex.grade_num == grade_num:
                 score += 3.0
@@ -744,14 +936,16 @@ class ExemplarBank:
             if ex.reference_solution:
                 score += 0.3
             score += ex.quality_score * 1.5
-            # 轻度轮换惩罚，避免每次出卷都重复命中完全相同的几道母题
             score -= min(2.0, ex.usage_count * 0.25)
 
-            # 若调用方指定了 target_keys，至少要满足知识点命中、单元命中或同年级同学期才入选
+            # 若调用方指定了 target_keys，至少满足：知识点命中 / 单元命中 / 赛道命中同年级 / 同年级同学期
             if target_set and overlap == 0 and not (unit_low and unit_low in (ex.unit_hint or "").lower()):
-                if not (ex.grade_num == grade_num and (not semester or ex.semester == semester)):
+                same_track_grade = bool(is_olympiad_track and ex.track == want_track and ex.grade_num == grade_num)
+                same_term = ex.grade_num == grade_num and (not semester or not ex.semester or ex.semester == semester)
+                if not (same_track_grade or same_term):
                     continue
-                score -= 2.0
+                if not same_track_grade:
+                    score -= 2.0
 
             scored.append((score, ex))
 
@@ -795,6 +989,8 @@ class ExemplarBank:
         semester: str | None = None,
         knowledge_key: str | None = None,
         source_file: str | None = None,
+        region: str | None = None,
+        track: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ExamExemplar]:
@@ -816,6 +1012,12 @@ class ExemplarBank:
         if source_file:
             clauses.append("source_file = ?")
             params.append(source_file.strip())
+        if region and region.strip() and region.strip() not in ("全部", "不限", "all"):
+            clauses.append("region = ?")
+            params.append(normalize_region(region))
+        if track and track.strip() and track.strip() not in ("全部", "不限", "all"):
+            clauses.append("track = ?")
+            params.append(normalize_track(track))
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock:
@@ -945,11 +1147,25 @@ class ExemplarBank:
                     "SELECT COUNT(*) FROM exam_exemplars WHERE verified_status IN ('sympy_ok', 'sympy_corrected', 'token_ok')"
                 ).fetchone()[0]
             )
+            by_track = {
+                str(r[0]): int(r[1])
+                for r in self._conn.execute(
+                    "SELECT track, COUNT(*) FROM exam_exemplars GROUP BY track"
+                ).fetchall()
+            }
+            by_region = {
+                str(r[0]): int(r[1])
+                for r in self._conn.execute(
+                    "SELECT region, COUNT(*) FROM exam_exemplars GROUP BY region ORDER BY COUNT(*) DESC LIMIT 30"
+                ).fetchall()
+            }
         return {
             "db_path": str(self.db_path),
             "total_exemplars": total,
             "verified_exemplars": verified_count,
             "by_subject": by_subject,
+            "by_track": by_track,
+            "by_region": by_region,
             "by_grade": by_grade,
             "sources": sources,
         }
@@ -1031,6 +1247,8 @@ class ExemplarBank:
         difficulty: str = "standard",
         lesson_doc_ids: list[str] | None = None,
         unit_title: str = "",
+        region: str | None = None,
+        track: str | None = None,
         max_textbook_snippets: int = 4,
         max_concept_snippets: int = 3,
         max_exemplars: int = 5,
@@ -1183,12 +1401,16 @@ class ExemplarBank:
             allowed_keys=allowed_keys,
             difficulty=difficulty,
             unit_hint=unit_title,
+            region=region,
+            track=track,
             limit=max_exemplars,
             exclude_prompts=exclude_prompts,
             record_usage=record_usage,
         )
         for ex in exemplars:
-            refs.append(f"真题:{ex.source_file or ex.exemplar_id}#p{ex.source_page}")
+            tag = f"{ex.region}/{ex.track}" if ex.track != TRACK_SCHOOL_SYNC or ex.region != DEFAULT_REGION else ""
+            prefix = f"真题[{tag}]:" if tag else "真题:"
+            refs.append(f"{prefix}{ex.source_file or ex.exemplar_id}#p{ex.source_page}")
 
         return KBContextBundle(
             textbook_snippets=textbook_snippets,
@@ -1207,6 +1429,8 @@ class ExemplarBank:
         allowed_keys: list[str],
         difficulty: str = "standard",
         lesson_doc_ids: list[str] | None = None,
+        region: str | None = None,
+        track: str | None = None,
         max_textbook_snippets: int = 4,
         max_concept_snippets: int = 3,
         max_exemplars: int = 5,
@@ -1365,12 +1589,16 @@ class ExemplarBank:
             allowed_keys=allowed_keys,
             difficulty=difficulty,
             unit_hint=unit_title,
+            region=region,
+            track=track,
             limit=max_exemplars,
             exclude_prompts=exclude_prompts,
             record_usage=record_usage,
         )
         for ex in exemplars:
-            refs.append(f"英语真题:{ex.source_file or ex.exemplar_id}#p{ex.source_page}")
+            tag = f"{ex.region}/{ex.track}" if ex.track != TRACK_SCHOOL_SYNC or ex.region != DEFAULT_REGION else ""
+            prefix = f"英语真题[{tag}]:" if tag else "英语真题:"
+            refs.append(f"{prefix}{ex.source_file or ex.exemplar_id}#p{ex.source_page}")
 
         return KBContextBundle(
             textbook_snippets=textbook_snippets,
@@ -1429,6 +1657,8 @@ def _offline_parse_markdown_questions(
     source_file: str,
     source_page: int = 1,
     source_kind: str = "markdown",
+    region: str = DEFAULT_REGION,
+    track: str = TRACK_SCHOOL_SYNC,
 ) -> list[ExamExemplar]:
     """0 API 费用确定性解析 Markdown / 纯文本真题（支持常见 `1. ... 答案：... 解析：...` 格式）。"""
     raw = (text or "").strip()
@@ -1509,6 +1739,8 @@ def _offline_parse_markdown_questions(
                 grade_num=grade_num,
                 semester=semester,
                 unit_hint=unit_hint,
+                region=region,
+                track=track,
                 question_type=qt,
                 prompt=prompt,
                 exact_answer=exact,
@@ -1620,6 +1852,8 @@ class PastPaperIngestor:
         source_file: str,
         source_page: int,
         source_kind: str,
+        region: str = DEFAULT_REGION,
+        track: str = TRACK_SCHOOL_SYNC,
     ) -> list[tuple[int, ExamExemplar]]:
         results: list[tuple[int, ExamExemplar]] = []
         for idx, d in enumerate(drafts, start=1):
@@ -1631,6 +1865,8 @@ class PastPaperIngestor:
                 grade_num=grade_num,
                 semester=semester,
                 unit_hint=d.unit_hint or unit_hint,
+                region=region,
+                track=track,
                 question_type=d.question_type,
                 prompt=prompt,
                 exact_answer=d.exact_answer,
@@ -1657,6 +1893,8 @@ class PastPaperIngestor:
         grade: str | int | None = None,
         semester: str | None = None,
         unit_hint: str = "",
+        region: str | None = None,
+        track: str | None = None,
         parse_mode: str = "auto",
         max_pages: int = 30,
         force: bool = False,
@@ -1681,11 +1919,15 @@ class PastPaperIngestor:
             default_subject=subject,
             default_grade=grade,
             default_semester=semester,
+            default_region=region,
+            default_track=track,
         )
         eff_subject = meta["subject"]
         eff_grade = int(meta["grade_num"])
         eff_sem = meta["semester"]
         eff_unit = (unit_hint or "").strip() or meta["unit_hint"]
+        eff_region = meta["region"]
+        eff_track = meta["track"]
 
         if not force and self.bank.has_imported_sha256(file_sha):
             return ExemplarImportReport(
@@ -1693,6 +1935,8 @@ class PastPaperIngestor:
                 subject=eff_subject,
                 grade_num=eff_grade,
                 semester=eff_sem,
+                region=eff_region,
+                track=eff_track,
                 parse_mode=parse_mode,
                 warnings=["该真题文件已导入过（SHA256 一致），已自动跳过；如需重新拆题请传 force=True"],
             )
@@ -1704,6 +1948,8 @@ class PastPaperIngestor:
             grade=eff_grade,
             semester=eff_sem,
             unit_hint=eff_unit,
+            region=eff_region,
+            track=eff_track,
             parse_mode=parse_mode,
             max_pages=max_pages,
             on_page_progress=on_page_progress,
@@ -1718,6 +1964,8 @@ class PastPaperIngestor:
         grade: str | int | None = None,
         semester: str | None = None,
         unit_hint: str = "",
+        region: str | None = None,
+        track: str | None = None,
         parse_mode: str = "auto",
         max_pages: int = 30,
         on_page_progress: Callable[[int, int, str], None] | None = None,
@@ -1729,11 +1977,15 @@ class PastPaperIngestor:
             default_subject=subject,
             default_grade=grade,
             default_semester=semester,
+            default_region=region,
+            default_track=track,
         )
         eff_subject = meta["subject"]
         eff_grade = int(meta["grade_num"])
         eff_sem = meta["semester"]
         eff_unit = (unit_hint or "").strip() or meta["unit_hint"]
+        eff_region = meta["region"]
+        eff_track = meta["track"]
         file_sha = hashlib.sha256(raw_bytes).hexdigest()
 
         seq_exemplars: list[tuple[int, ExamExemplar]] = []
@@ -1760,6 +2012,8 @@ class PastPaperIngestor:
                     obj.setdefault("subject", eff_subject)
                     obj.setdefault("grade_num", eff_grade)
                     obj.setdefault("semester", eff_sem)
+                    obj.setdefault("region", eff_region)
+                    obj.setdefault("track", eff_track)
                     obj.setdefault("source_file", filename)
                     obj.setdefault("source_kind", "jsonl")
                     try:
@@ -1946,13 +2200,20 @@ class PastPaperIngestor:
                 for f_idx, ex in enumerate(offline_items, start=1):
                     seq_exemplars.append((f_idx, ex))
 
-        # 若末尾提取到了参考答案页，按题号回填缺失答案
+        # 若末尾提取到了参考答案页，按题号回填缺失答案，并统一补齐本次导入的地区/赛道标签
         final_items: list[ExamExemplar] = []
         for idx, (seq_no, ex) in enumerate(seq_exemplars, start=1):
+            updates: dict[str, Any] = {}
             if not ex.exact_answer and answer_key_merged:
                 ans_hit = answer_key_merged.get(str(seq_no)) or answer_key_merged.get(str(idx))
                 if ans_hit:
-                    ex = ex.model_copy(update={"exact_answer": ans_hit})
+                    updates["exact_answer"] = ans_hit
+            if ex.region == DEFAULT_REGION and eff_region != DEFAULT_REGION:
+                updates["region"] = eff_region
+            if ex.track == TRACK_SCHOOL_SYNC and eff_track != TRACK_SCHOOL_SYNC:
+                updates["track"] = eff_track
+            if updates:
+                ex = ex.model_copy(update=updates)
             final_items.append(ex)
 
         added, dups, saved = self.bank.add_exemplars(final_items)
@@ -1964,6 +2225,8 @@ class PastPaperIngestor:
             subject=eff_subject,
             grade_num=eff_grade,
             semester=eff_sem,
+            region=eff_region,
+            track=eff_track,
             parse_mode=parse_mode,
             pages_processed=pages_processed,
             answer_pages_merged=answer_pages_merged,
@@ -1987,6 +2250,8 @@ class PastPaperIngestor:
         subject: str | None = None,
         grade: str | int | None = None,
         semester: str | None = None,
+        region: str | None = None,
+        track: str | None = None,
         parse_mode: str = "auto",
         max_pages: int = 30,
         force: bool = False,
@@ -2008,6 +2273,8 @@ class PastPaperIngestor:
                 subject=subject,
                 grade=grade,
                 semester=semester,
+                region=region,
+                track=track,
                 parse_mode=parse_mode,
                 max_pages=max_pages,
                 force=force,
@@ -2029,6 +2296,12 @@ def main() -> None:
     p_ing.add_argument("--grade", default=None, help="年级：如 三年级 / 3（不传则自动推断）")
     p_ing.add_argument("--semester", default=None, help="学期：上册 | 下册（不传则自动推断）")
     p_ing.add_argument("--unit", default="", help="可选单元提示，如 Unit 1 / 第8单元")
+    p_ing.add_argument("--region", default=None, help="地区标签：如 北京海淀 / 上海 / 浙江 / 全国通用（默认自动识别）")
+    p_ing.add_argument(
+        "--track",
+        default=None,
+        help="赛道标签：school_sync（校内同步）| olympiad_math（奥数培优）| olympiad_english（竞赛英语/KET）",
+    )
     p_ing.add_argument(
         "--parse-mode",
         default="auto",
@@ -2046,6 +2319,8 @@ def main() -> None:
     p_ls.add_argument("--grade", type=int, default=None)
     p_ls.add_argument("--semester", default=None)
     p_ls.add_argument("--topic", default=None)
+    p_ls.add_argument("--region", default=None)
+    p_ls.add_argument("--track", default=None)
     p_ls.add_argument("--limit", type=int, default=20)
 
     p_s = sub.add_parser("search", help="模拟出题前 RAG 检索母题效果")
@@ -2053,6 +2328,8 @@ def main() -> None:
     p_s.add_argument("--grade", type=int, default=3)
     p_s.add_argument("--semester", default="上册")
     p_s.add_argument("--topic", action="append", default=[])
+    p_s.add_argument("--region", default=None)
+    p_s.add_argument("--track", default=None)
     p_s.add_argument("--difficulty", default="standard")
     p_s.add_argument("--limit", type=int, default=5)
 
@@ -2078,6 +2355,8 @@ def main() -> None:
                 grade_num=args.grade,
                 semester=args.semester,
                 knowledge_key=args.topic,
+                region=args.region,
+                track=args.track,
                 limit=args.limit,
             )
             print(json.dumps([x.model_dump(mode="json") for x in items], ensure_ascii=False, indent=2))
@@ -2093,6 +2372,8 @@ def main() -> None:
                 target_keys=args.topic or None,
                 allowed_keys=allowed,
                 difficulty=args.difficulty,
+                region=args.region,
+                track=args.track,
                 limit=args.limit,
                 record_usage=False,
             )
@@ -2133,6 +2414,8 @@ def main() -> None:
                     subject=args.subject,
                     grade=args.grade,
                     semester=args.semester,
+                    region=args.region,
+                    track=args.track,
                     parse_mode=args.parse_mode,
                     max_pages=args.max_pages,
                     force=args.force,
@@ -2152,6 +2435,8 @@ def main() -> None:
                     grade=args.grade,
                     semester=args.semester,
                     unit_hint=args.unit,
+                    region=args.region,
+                    track=args.track,
                     parse_mode=args.parse_mode,
                     max_pages=args.max_pages,
                     force=args.force,

@@ -4,7 +4,9 @@ import {
   BookOpenCheck,
   CheckCircle2,
   FileUp,
+  Globe,
   Loader2,
+  MapPin,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -19,8 +21,13 @@ import {
   getExemplarStats,
   importExemplarFile,
   listExemplars,
+  syncOpenExemplars,
 } from "@/shared/api/exam";
-import type { ExemplarImportReport, SubjectId } from "@/shared/api/types";
+import type {
+  ExemplarImportReport,
+  OpenSourceSyncSummary,
+  SubjectId,
+} from "@/shared/api/types";
 
 interface ExemplarBankPanelProps {
   defaultSubject: SubjectId;
@@ -39,6 +46,28 @@ const QUESTION_TYPE_LABELS: Record<string, string> = {
   sentence_order: "连词成句",
 };
 
+const TRACK_LABELS: Record<string, string> = {
+  school_sync: "校内同步",
+  olympiad_math: "🏆 奥数培优",
+  olympiad_english: "🏆 竞赛英语·KET",
+};
+
+const REGION_PRESETS = [
+  "全国通用",
+  "北京海淀",
+  "北京",
+  "上海",
+  "广东广州",
+  "广东深圳",
+  "广东",
+  "湖北武汉",
+  "浙江杭州",
+  "江苏",
+  "四川成都",
+  "河南",
+  "福建福州",
+] as const;
+
 export function ExemplarBankPanel({
   defaultSubject,
   defaultGrade,
@@ -50,11 +79,17 @@ export function ExemplarBankPanel({
   const [uploadSubject, setUploadSubject] = useState<string>(defaultSubject);
   const [uploadGrade, setUploadGrade] = useState<string>(defaultGrade);
   const [uploadSemester, setUploadSemester] = useState<string>(defaultSemester);
+  const [uploadRegion, setUploadRegion] = useState<string>("auto");
+  const [uploadTrack, setUploadTrack] = useState<string>("auto");
   const [parseMode, setParseMode] = useState<"auto" | "vision" | "text">("auto");
   const [uploading, setUploading] = useState(false);
+  const [syncingOpen, setSyncingOpen] = useState(false);
   const [lastReport, setLastReport] = useState<ExemplarImportReport | null>(null);
+  const [lastSync, setLastSync] = useState<OpenSourceSyncSummary | null>(null);
 
   const [filterSubject, setFilterSubject] = useState<string>("");
+  const [filterTrack, setFilterTrack] = useState<string>("");
+  const [filterRegion, setFilterRegion] = useState<string>("");
 
   const { data: stats, isLoading: loadingStats } = useQuery({
     queryKey: ["exemplar-stats"],
@@ -62,10 +97,12 @@ export function ExemplarBankPanel({
   });
 
   const { data: listRes, isLoading: loadingList } = useQuery({
-    queryKey: ["exemplars-list", filterSubject],
+    queryKey: ["exemplars-list", filterSubject, filterTrack, filterRegion],
     queryFn: () =>
       listExemplars({
         subject: filterSubject || undefined,
+        track: filterTrack || undefined,
+        region: filterRegion || undefined,
         limit: 40,
       }),
   });
@@ -88,6 +125,8 @@ export function ExemplarBankPanel({
         subject: uploadSubject === "auto" ? undefined : uploadSubject,
         grade: uploadGrade === "auto" ? undefined : uploadGrade,
         semester: uploadSemester === "auto" ? undefined : uploadSemester,
+        region: uploadRegion === "auto" ? undefined : uploadRegion,
+        track: uploadTrack === "auto" ? undefined : uploadTrack,
         parse_mode: parseMode,
       });
       setLastReport(res.report);
@@ -100,6 +139,22 @@ export function ExemplarBankPanel({
       toast.error((err as Error).message);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleSyncOpen = async () => {
+    setSyncingOpen(true);
+    try {
+      const res = await syncOpenExemplars({ max_per_source: 600 });
+      setLastSync(res.summary);
+      refreshAll();
+      toast.success(
+        `开源题库同步完成！新增 ${res.summary.total_added} 题（重复跳过 ${res.summary.total_duplicates} 题），当前累计 ${res.summary.bank_total_after} 题`
+      );
+    } catch (err) {
+      toast.error(`开源题库同步失败：${(err as Error).message}`);
+    } finally {
+      setSyncingOpen(false);
     }
   };
 
@@ -124,6 +179,7 @@ export function ExemplarBankPanel({
   };
 
   const exemplars = listRes?.exemplars ?? [];
+  const availableRegions = Object.keys(stats?.by_region ?? {});
 
   return (
     <div className="space-y-4">
@@ -132,24 +188,47 @@ export function ExemplarBankPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="flex items-center gap-2">
               <BookOpenCheck className="h-5 w-5 text-indigo-600" />
-              真题母题库 · 导入 PDF 真题卷提升 AI 出题水准
+              真题母题库 · 分地区 / 校内同步 / 奥数 / KET 真题参考引擎
             </CardTitle>
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant="default">
                 累计母题：{loadingStats ? "..." : (stats?.total_exemplars ?? 0)} 题
               </Badge>
+              <Badge variant="secondary">
+                校内 {stats?.by_track?.["school_sync"] ?? 0} · 奥数 {stats?.by_track?.["olympiad_math"] ?? 0} · KET英语{" "}
+                {stats?.by_track?.["olympiad_english"] ?? 0}
+              </Badge>
+              {availableRegions.length > 1 && (
+                <Badge variant="teal">
+                  <MapPin className="h-3 w-3 mr-1" />
+                  已覆盖 {availableRegions.length} 个地区
+                </Badge>
+              )}
               <Badge variant="teal">
                 <ShieldCheck className="h-3 w-3 mr-1" />
-                确定性验算通过：{stats?.verified_exemplars ?? 0} 题
-              </Badge>
-              <Badge variant="secondary">
-                数学 {stats?.by_subject?.["数学"] ?? 0} · 英语 {stats?.by_subject?.["英语"] ?? 0}
+                验算通过：{stats?.verified_exemplars ?? 0} 题
               </Badge>
             </div>
           </div>
-          <p className="text-xs text-slate-500">
-            上传各区单元测试卷、期中期末真题 PDF、试卷照片或 Markdown 题单后，系统会自动按题拆解、标注知识点与设坑点、用 Python SymPy 复算验题并入库。后续出考卷时将自动检索同类真题作为 Few-shot 仿写参考（严禁原题照抄）。
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">
+              上传各区单元/期末真题、奥数杯赛卷或 KET 真题 PDF/照片后，系统会自动拆题并标注地区与赛道；也可一键冷启动同步 GitHub 开源小学数学、好未来奥数与 KET 母题（¥0 费用，自动去重）。
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleSyncOpen}
+              disabled={syncingOpen}
+              className="shrink-0"
+            >
+              {syncingOpen ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Globe className="h-3.5 w-3.5 text-indigo-600" />
+              )}
+              {syncingOpen ? "正在同步 GitHub 开源题库..." : "一键同步开源题库（CMATH / 奥数 / KET · ¥0）"}
+            </Button>
+          </div>
         </CardHeader>
 
         <CardContent className="pt-4 space-y-4">
@@ -198,6 +277,36 @@ export function ExemplarBankPanel({
               </label>
 
               <label className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-700">赛道：</span>
+                <select
+                  value={uploadTrack}
+                  onChange={(e) => setUploadTrack(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  <option value="auto">按文件名自动识别</option>
+                  <option value="school_sync">校内同步</option>
+                  <option value="olympiad_math">奥数培优</option>
+                  <option value="olympiad_english">竞赛英语·KET</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-700">地区：</span>
+                <select
+                  value={uploadRegion}
+                  onChange={(e) => setUploadRegion(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  <option value="auto">按文件名自动识别</option>
+                  {REGION_PRESETS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5">
                 <span className="font-bold text-slate-700">PDF 解析模式：</span>
                 <select
                   value={parseMode}
@@ -228,6 +337,27 @@ export function ExemplarBankPanel({
               </Button>
             </div>
           </div>
+
+          {lastSync && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-950 space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <Globe className="h-4 w-4 text-blue-600" />
+                开源题库同步完成：新增 {lastSync.total_added} 题 · 重复跳过 {lastSync.total_duplicates} 题 · 库内总计{" "}
+                {lastSync.bank_total_after} 题
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px]">
+                {lastSync.sources.map((s) => (
+                  <span
+                    key={s.source}
+                    className="rounded-md border border-blue-200 bg-white px-2 py-0.5"
+                  >
+                    <strong>{s.source}</strong>：+{s.added_count}（重复 {s.skipped_duplicate_count}
+                    {s.error ? ` · 异常: ${s.error}` : ""}）
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {lastReport && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-950 space-y-1">
@@ -285,7 +415,7 @@ export function ExemplarBankPanel({
                 <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
                 母题库预览（最新 40 题）
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {[
                   ["", "全部学科"],
                   ["数学", "数学"],
@@ -304,6 +434,40 @@ export function ExemplarBankPanel({
                     {lbl}
                   </button>
                 ))}
+                <span className="text-slate-300">|</span>
+                {[
+                  ["", "全部赛道"],
+                  ["school_sync", "校内同步"],
+                  ["olympiad_math", "奥数培优"],
+                  ["olympiad_english", "竞赛英语·KET"],
+                ].map(([val, lbl]) => (
+                  <button
+                    key={val || "all-track"}
+                    type="button"
+                    onClick={() => setFilterTrack(val)}
+                    className={`rounded-lg px-2.5 py-1 font-semibold border cursor-pointer ${
+                      filterTrack === val
+                        ? "border-amber-600 bg-amber-600 text-white"
+                        : "border-slate-200 bg-white text-slate-700"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+                {availableRegions.length > 0 && (
+                  <select
+                    value={filterRegion}
+                    onChange={(e) => setFilterRegion(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+                  >
+                    <option value="">全部地区</option>
+                    {availableRegions.map((reg) => (
+                      <option key={reg} value={reg}>
+                        {reg} ({stats?.by_region?.[reg] ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 
@@ -326,6 +490,14 @@ export function ExemplarBankPanel({
                         <Badge variant="default">
                           {ex.subject} · {ex.grade_num}年级{ex.semester}
                         </Badge>
+                        {ex.track && (
+                          <Badge variant={ex.track === "school_sync" ? "secondary" : "amber"}>
+                            {TRACK_LABELS[ex.track] || ex.track}
+                          </Badge>
+                        )}
+                        {ex.region && (
+                          <Badge variant="teal">📍 {ex.region}</Badge>
+                        )}
                         <Badge variant="secondary">
                           {QUESTION_TYPE_LABELS[ex.question_type] || ex.question_type}
                         </Badge>

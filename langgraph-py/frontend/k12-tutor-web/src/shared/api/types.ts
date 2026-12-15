@@ -82,6 +82,8 @@ export interface AuthSubmitResponse {
   auth_provider?: "fe_server" | "local";
 }
 
+export type ExamTrackId = "school_sync" | "olympiad_math" | "olympiad_english";
+
 export interface ExemplarUsedSummary {
   exemplar_id: string;
   source_file: string;
@@ -90,6 +92,8 @@ export interface ExemplarUsedSummary {
   knowledge_keys: string[];
   trap_type: string;
   prompt_preview: string;
+  region?: string;
+  track?: string;
 }
 
 export interface ExamExemplar {
@@ -98,6 +102,8 @@ export interface ExamExemplar {
   grade_num: number;
   semester: string;
   unit_hint: string;
+  region?: string;
+  track?: string;
   question_type: string;
   prompt: string;
   exact_answer?: string | null;
@@ -131,6 +137,8 @@ export interface ExemplarStatsResponse {
   total_exemplars: number;
   verified_exemplars: number;
   by_subject: Record<string, number>;
+  by_track?: Record<string, number>;
+  by_region?: Record<string, number>;
   by_grade: Array<{ subject: string; grade_num: number; semester: string; count: number }>;
   sources: ExemplarSourceStat[];
   recent_imports?: Array<Record<string, unknown>>;
@@ -142,6 +150,8 @@ export interface ExemplarImportReport {
   subject: string;
   grade_num: number;
   semester: string;
+  region?: string;
+  track?: string;
   parse_mode: string;
   pages_processed: number;
   answer_pages_merged: number;
@@ -154,6 +164,23 @@ export interface ExemplarImportReport {
   model: string;
   warnings: string[];
   exemplars: ExamExemplar[];
+}
+
+export interface OpenSourceSyncItemResult {
+  source: string;
+  fetched_count: number;
+  added_count: number;
+  skipped_duplicate_count: number;
+  filtered_out_count: number;
+  error: string;
+}
+
+export interface OpenSourceSyncSummary {
+  kb_dir: string;
+  sources: OpenSourceSyncItemResult[];
+  total_added: number;
+  total_duplicates: number;
+  bank_total_after: number;
 }
 
 export interface SystemInfoResponse {
@@ -474,6 +501,8 @@ export interface GenerateExamResponse {
   kb_references_used?: string[];
   blueprint_summary?: string;
   critic_notes?: string[];
+  region?: string;
+  track?: string;
 }
 
 export interface StepEvaluation {

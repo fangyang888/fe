@@ -27,9 +27,14 @@ import uuid
 from pydantic import BaseModel, Field
 
 from .exemplar_bank import (
+    DEFAULT_REGION,
+    TRACK_OLYMPIAD_MATH,
+    TRACK_SCHOOL_SYNC,
     ExemplarBank,
     KBContextBundle,
     compute_stem_hash,
+    normalize_region,
+    normalize_track,
     strip_leading_question_number,
 )
 from .knowledge_map import (
@@ -364,6 +369,8 @@ class GeneratedPaperBundle(BaseModel):
     kb_references_used: list[str] = Field(default_factory=list, description="本次出题参考的教材/概念卡/真题出处")
     blueprint_summary: str = Field(default="", description="本次命题蓝图（双向细目表）摘要")
     critic_notes: list[str] = Field(default_factory=list, description="审题闭环与缺口补题质检日志")
+    region: str = Field(default=DEFAULT_REGION, description="目标地区风格标签")
+    track: str = Field(default=TRACK_SCHOOL_SYNC, description="出题赛道：school_sync | olympiad_math")
 
 
 def render_student_paper_md(paper: ExamPaper) -> str:
@@ -657,8 +664,10 @@ class QuestionGenerator:
         difficulty: str,
         lesson: LessonItem | None,
         recent_prompts: list[str],
+        region: str = DEFAULT_REGION,
+        track: str = TRACK_SCHOOL_SYNC,
     ) -> KBContextBundle:
-        """检索三路参考：课本例题/做一做 + 概念卡易错点 + 真题母题（零重型依赖，缺失库时静默返回空）。"""
+        """检索三路参考：课本例题/做一做 + 概念卡易错点 + 真题母题（支持按地区与赛道加权，零重型依赖）。"""
         lesson_doc_ids = list(lesson.doc_ids[:8]) if lesson and lesson.doc_ids else None
         unit_title = lesson.unit_title if lesson else ""
 
@@ -671,6 +680,8 @@ class QuestionGenerator:
                 difficulty=difficulty,
                 lesson_doc_ids=lesson_doc_ids,
                 unit_title=unit_title,
+                region=region,
+                track=track,
                 exclude_prompts=recent_prompts,
             )
 
@@ -686,6 +697,8 @@ class QuestionGenerator:
                     difficulty=difficulty,
                     lesson_doc_ids=lesson_doc_ids,
                     unit_title=unit_title,
+                    region=region,
+                    track=track,
                     exclude_prompts=recent_prompts,
                 )
         return KBContextBundle()
@@ -706,19 +719,30 @@ class QuestionGenerator:
         num_questions: int | None = None,
         title: str | None = None,
         seed: int | None = None,
+        region: str | None = None,
+        track: str | None = None,
         fill_rejected_gaps: bool | None = None,
         enable_critic: bool | None = None,
     ) -> GeneratedPaperBundle:
-        """按模式与教材/真题母题 RAG + 命题蓝图生成双份试卷（自动防超纲 + 选择/算术 SymPy 验算 + 审题闭环）。"""
+        """按模式、地区风格与赛道结合教材/真题母题 RAG + 命题蓝图生成双份试卷（防超纲 + SymPy 验算 + 审题闭环）。"""
         gen_mode = QuestionGenMode(mode)
         if lesson is not None:
             grade = lesson.grade
             semester = lesson.semester
             subject = lesson.subject
 
+        eff_region = normalize_region(region)
+        eff_track = normalize_track(track, subject=subject)
+        is_olympiad = eff_track == TRACK_OLYMPIAD_MATH
+
         g_num, sem = normalize_grade_semester(grade, semester)
         grade_label = f"小学{_grade_cn(g_num)}{sem}"
-        allowed_keys = self.knowledge_map.get_grade_allowed_keys(g_num, sem)
+        allowed_keys = list(self.knowledge_map.get_grade_allowed_keys(g_num, sem))
+        # 奥数培优赛道：适度开放小学思维拓展专题（找规律/搭配间隔/常见应用题数量关系），同时仍拦截高年级方程/圆/负数等硬超纲
+        if is_olympiad:
+            for extra_k in ("14_规律与数列", "26_应用题常见数量关系", "27_搭配与间隔问题"):
+                if extra_k not in allowed_keys:
+                    allowed_keys.append(extra_k)
         allowed_set = set(allowed_keys)
 
         # 汇总目标知识点，并先过滤掉超纲 key
@@ -787,12 +811,15 @@ class QuestionGenerator:
                 difficulty=norm_diff,
                 lesson=lesson,
                 recent_prompts=recent_prompts,
+                region=eff_region,
+                track=eff_track,
             )
         )
         if not source_doc_ids and rag_ctx.textbook_snippets:
             source_doc_ids = [s["doc_id"] for s in rag_ctx.textbook_snippets[:3] if s.get("doc_id")]
 
-        draft_title: str = title or self._default_title(gen_mode, grade_label, lesson, target_keys)
+        default_t = self._default_title(gen_mode, grade_label, lesson, target_keys)
+        draft_title: str = title or default_t
         drafts: list[_DraftQuestion] = []
         gen_source = "offline"
         gen_provider = "offline"
@@ -824,6 +851,8 @@ class QuestionGenerator:
                 blueprint=blueprint,
                 rag_ctx=rag_ctx,
                 recent_prompts=recent_prompts,
+                region=eff_region,
+                track=eff_track,
             )
             if llm_draft is not None and llm_draft.questions:
                 draft_title = title or llm_draft.title or draft_title
@@ -985,6 +1014,12 @@ class QuestionGenerator:
             if pitfall:
                 pitfalls[q_obj.question_id] = pitfall
 
+        if not title:
+            if is_olympiad and "奥数" not in draft_title:
+                draft_title = f"【奥数培优】{draft_title}"
+            if eff_region != DEFAULT_REGION and eff_region not in draft_title:
+                draft_title = f"【{eff_region}】{draft_title}"
+
         paper_id = f"gen_{gen_mode.value}_{uuid.uuid4().hex[:8]}"
         paper = ExamPaper(
             paper_id=paper_id,
@@ -1003,6 +1038,8 @@ class QuestionGenerator:
                 "question_type": ex.question_type.value,
                 "knowledge_keys": ex.knowledge_keys,
                 "trap_type": ex.trap_type,
+                "region": ex.region,
+                "track": ex.track,
                 "prompt_preview": ex.prompt[:68],
             }
             for ex in rag_ctx.exemplars
@@ -1028,6 +1065,8 @@ class QuestionGenerator:
             kb_references_used=list(rag_ctx.references_used),
             blueprint_summary=blueprint_summary,
             critic_notes=critic_notes,
+            region=eff_region,
+            track=eff_track,
         )
 
     # ------------------------------------------------------------------
@@ -1242,6 +1281,8 @@ class QuestionGenerator:
         blueprint: list[BlueprintSlot] | None = None,
         rag_ctx: KBContextBundle | None = None,
         recent_prompts: list[str] | None = None,
+        region: str = DEFAULT_REGION,
+        track: str = TRACK_SCHOOL_SYNC,
     ) -> tuple[_LLMPaperDraft | None, str, str, str]:
         assert self.llm is not None
         mode_desc = {
@@ -1256,8 +1297,15 @@ class QuestionGenerator:
             "standard": "标准单元测试（贴合人教版校内期末/单元测验难度，前易后难）",
             "challenge": "综合拔高（加入易错陷阱与两步综合应用，仍严守年级大纲绝不超纲）",
         }.get(difficulty, "标准单元测试")
+        track_desc = (
+            "小学奥数培优/杯赛思维训练（希望杯/创新杯/迎春杯/AMC8 风格：注重巧算、逻辑推理、和差倍、鸡兔同笼、植树间隔、找规律或数形结合，用小学算术巧妙思想解题）"
+            if track == TRACK_OLYMPIAD_MATH
+            else "校内同步测验（紧贴人教版课本单元与期末考纲）"
+        )
         context_lines = [
             f"- 学段：{grade_label} · {subject}",
+            f"- 赛道定位：{track_desc}",
+            f"- 地区考风偏好：{region}",
             f"- 出题模式：{mode_desc}，共 {num_questions} 题",
             f"- 难度要求：{diff_desc}",
             f"- 核心考查知识点：{', '.join(target_keys)}",
@@ -1299,7 +1347,7 @@ class QuestionGenerator:
                     trap_part = f" | 设坑点：{ex.trap_type}" if ex.trap_type else ""
                     ans_part = f" | 参考答案：{ex.exact_answer}" if ex.exact_answer else ""
                     context_lines.append(
-                        f"  样题{idx_ex}（{ex.question_type.value} · {ex.difficulty}{trap_part}）：{ex.prompt[:220]}{ans_part}"
+                        f"  样题{idx_ex}（{ex.question_type.value} · {ex.difficulty} · {ex.region}/{ex.track}{trap_part}）：{ex.prompt[:220]}{ans_part}"
                     )
 
         # 注入近期已做历史题清单防撞题
@@ -1324,7 +1372,7 @@ class QuestionGenerator:
         # 单元整卷与思维拓展适度提高 Gemini 推理深度，兼顾题质与响应速度
         effort = (
             (os.getenv("K12_EXAM_REASONING_EFFORT") or "medium").strip()
-            if mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING)
+            if mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING) or track == TRACK_OLYMPIAD_MATH
             else None
         )
         res = self.llm.complete_structured(

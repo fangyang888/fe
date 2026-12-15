@@ -33,9 +33,14 @@ from .english_knowledge_map import (
 from .english_lesson_tutor import EnglishLessonTutor, WordCard
 from .english_verifier import strip_sentence_punctuation, validate_sentence_order_tokens
 from .exemplar_bank import (
+    DEFAULT_REGION,
+    TRACK_OLYMPIAD_ENGLISH,
+    TRACK_SCHOOL_SYNC,
     ExemplarBank,
     KBContextBundle,
     compute_stem_hash,
+    normalize_region,
+    normalize_track,
     strip_leading_question_number,
 )
 from .knowledge_map import normalize_grade_semester
@@ -229,6 +234,8 @@ class GeneratedEnglishPaperBundle(BaseModel):
     kb_references_used: list[str] = Field(default_factory=list, description="本次出题参考的 PEP 教材/概念卡/真题出处")
     blueprint_summary: str = Field(default="", description="本次英语命题蓝图摘要")
     critic_notes: list[str] = Field(default_factory=list, description="质检与缺口补题记录")
+    region: str = Field(default=DEFAULT_REGION, description="目标地区考风标签")
+    track: str = Field(default=TRACK_SCHOOL_SYNC, description="出题赛道：school_sync | olympiad_english")
 
 
 class _DraftEnglishQuestion(BaseModel):
@@ -348,6 +355,8 @@ class EnglishQuestionGenerator:
         difficulty: str,
         lesson_doc_ids: list[str] | None,
         recent_prompts: list[str],
+        region: str = DEFAULT_REGION,
+        track: str = TRACK_SCHOOL_SYNC,
     ) -> KBContextBundle:
         if self.exemplar_bank is not None:
             return self.exemplar_bank.retrieve_english_kb_context(
@@ -358,6 +367,8 @@ class EnglishQuestionGenerator:
                 allowed_keys=allowed_keys,
                 difficulty=difficulty,
                 lesson_doc_ids=lesson_doc_ids,
+                region=region,
+                track=track,
                 exclude_prompts=recent_prompts,
             )
         if self.kb_dir is not None and (
@@ -372,6 +383,8 @@ class EnglishQuestionGenerator:
                     allowed_keys=allowed_keys,
                     difficulty=difficulty,
                     lesson_doc_ids=lesson_doc_ids,
+                    region=region,
+                    track=track,
                     exclude_prompts=recent_prompts,
                 )
         return KBContextBundle()
@@ -707,10 +720,18 @@ class EnglishQuestionGenerator:
         difficulty: str = "standard",
         count: int | None = None,
         synthesize_audio: bool = False,
+        region: str | None = None,
+        track: str | None = None,
         fill_rejected_gaps: bool | None = None,
     ) -> GeneratedEnglishPaperBundle:
-        """按指定模式结合 PEP 教材/概念卡/真题母题三路 RAG 与命题蓝图生成英语试卷，执行防超纲与确定性质检。"""
+        """按指定模式、地区与赛道结合 PEP 教材/概念卡/真题母题三路 RAG 与命题蓝图生成英语试卷。"""
         en_mode = mode if isinstance(mode, EnglishQuestionGenMode) else EnglishQuestionGenMode(str(mode))
+        eff_region = normalize_region(region)
+        eff_track = normalize_track(track, subject="英语")
+        if eff_track == "olympiad_math":
+            eff_track = TRACK_OLYMPIAD_ENGLISH
+        is_olympiad_en = eff_track == TRACK_OLYMPIAD_ENGLISH
+
         g_num, sem = normalize_grade_semester(grade, semester)
         if g_num < 3:
             g_num, sem = 3, "上册"
@@ -773,6 +794,8 @@ class EnglishQuestionGenerator:
             difficulty=norm_diff,
             lesson_doc_ids=list(lesson.doc_ids[:6]) if lesson.doc_ids else None,
             recent_prompts=recent_prompts,
+            region=eff_region,
+            track=eff_track,
         )
 
         title = ""
@@ -795,8 +818,15 @@ class EnglishQuestionGenerator:
                 f"{w.word}({w.meaning_cn}, 例句:{w.example_sentence})" for w in pack.step2_word_cards[:16]
             )
             dialogue_summary = "\n".join(f"  {spk}: {txt}" for spk, txt in dialogue_lines[:8])
+            en_track_desc = (
+                "剑桥 KET / 奥林匹克英语竞赛拔高风（注重情景交际、高频易错语法辨析、短文细节阅读与逻辑应答）"
+                if is_olympiad_en
+                else "人教版 PEP 校内同步单元测验"
+            )
             user_parts = [
                 f"目标单元：{lesson.unit_title}（小学{g_num}年级{sem}）",
+                f"赛道定位：{en_track_desc}",
+                f"地区考风偏好：{eff_region}",
                 f"本单元完整核心词汇：{word_summary}",
                 f"难度要求：{diff_hint}",
                 f"模式：{en_mode.value}，目标题量：{desired_n}",
@@ -830,7 +860,7 @@ class EnglishQuestionGenerator:
                 )
                 for idx_ex, ex in enumerate(rag_ctx.exemplars[:5], start=1):
                     trap_p = f" | 设坑：{ex.trap_type}" if ex.trap_type else ""
-                    user_parts.append(f"  样题{idx_ex}（{ex.question_type.value}{trap_p}）：{ex.prompt[:220]}")
+                    user_parts.append(f"  样题{idx_ex}（{ex.question_type.value} · {ex.region}/{ex.track}{trap_p}）：{ex.prompt[:220]}")
             if recent_prompts:
                 user_parts.append("\n【近期已做题干（严禁重复）】：\n" + "\n".join(f"  - {p[:90]}" for p in recent_prompts[:6]))
 
@@ -853,7 +883,7 @@ class EnglishQuestionGenerator:
             max_toks = min(8192, max(3072, desired_n * 650))
             effort = (
                 (os.getenv("K12_EXAM_REASONING_EFFORT") or "medium").strip()
-                if en_mode == EnglishQuestionGenMode.UNIT_EXAM
+                if en_mode == EnglishQuestionGenMode.UNIT_EXAM or is_olympiad_en
                 else None
             )
             res = self.llm.complete_structured(
@@ -971,9 +1001,15 @@ class EnglishQuestionGenerator:
             )
             _ingest_en_drafts(fallback_drafts)
 
+        final_title = title or f"PEP {lesson.grade}{sem}·{lesson.unit_title} 英语练习卷"
+        if is_olympiad_en and "KET" not in final_title and "竞赛" not in final_title:
+            final_title = f"【竞赛英语·KET】{final_title}"
+        if eff_region != DEFAULT_REGION and eff_region not in final_title:
+            final_title = f"【{eff_region}】{final_title}"
+
         paper = ExamPaper(
             paper_id=f"en_{en_mode.value}_{uuid.uuid4().hex[:8]}",
-            title=title or f"PEP {lesson.grade}{sem}·{lesson.unit_title} 英语练习卷",
+            title=final_title,
             student_id=student_id,
             grade=f"{lesson.grade}{sem}",
             subject="英语",
@@ -1000,6 +1036,8 @@ class EnglishQuestionGenerator:
                 "question_type": ex.question_type.value,
                 "knowledge_keys": ex.knowledge_keys,
                 "trap_type": ex.trap_type,
+                "region": ex.region,
+                "track": ex.track,
                 "prompt_preview": ex.prompt[:68],
             }
             for ex in rag_ctx.exemplars
@@ -1022,4 +1060,6 @@ class EnglishQuestionGenerator:
             kb_references_used=list(rag_ctx.references_used),
             blueprint_summary=blueprint_summary,
             critic_notes=critic_notes,
+            region=eff_region,
+            track=eff_track,
         )

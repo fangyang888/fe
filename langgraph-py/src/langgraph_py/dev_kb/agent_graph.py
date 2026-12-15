@@ -90,6 +90,10 @@ def create_dev_kb_tools(
     kb_kwargs: dict[str, Any] | None = None,
     fallback_mcp_url: str | None = None,
     kb_acquire: Any = None,
+    include_gitlab_tools: bool = True,
+    gitlab_client: Any = None,
+    include_wiki_tools: bool = True,
+    wiki_dir: str | Path | None = None,
 ) -> list[BaseTool]:
     """创建绑定到 `data/dev_kb_data/` 的 5 个标准 LangGraph Agent 工具。
 
@@ -274,7 +278,40 @@ def create_dev_kb_tools(
             _local,
         )
 
-    return [list_dev_kbs, list_dev_files, search_dev_kb, read_dev_doc, sync_dev_feishu]
+    tools: list[BaseTool] = [list_dev_kbs, list_dev_files, search_dev_kb, read_dev_doc, sync_dev_feishu]
+
+    # 可选松耦合挂载独立包 `gitlab_code` 的只读代码排障工具；剥离该目录后自动降级不影响 dev_kb
+    if include_gitlab_tools:
+        try:
+            from langgraph_py.gitlab_code import create_gitlab_langchain_tools, is_gitlab_code_configured
+
+            if gitlab_client is not None or is_gitlab_code_configured():
+                tools.extend(create_gitlab_langchain_tools(client=gitlab_client))
+        except ImportError:
+            pass
+
+    # 可选松耦合挂载独立包 `llm_wiki` 的团队百科工具；写入时顺带增量同步进 dev_wiki 分库
+    if include_wiki_tools:
+        try:
+            from langgraph_py.llm_wiki import create_wiki_langchain_tools
+
+            def _index_wiki_file(saved_path: Path) -> None:
+                with tool_lock:
+                    try:
+                        if kb_acquire is not None:
+                            with kb_acquire() as dev_kb:
+                                dev_kb.kb.add_file(kb_id="dev_wiki", file_path=saved_path)
+                        else:
+                            with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
+                                dev_kb.kb.add_file(kb_id="dev_wiki", file_path=saved_path)
+                    except Exception:
+                        pass
+
+            tools.extend(create_wiki_langchain_tools(wiki_dir=wiki_dir, on_saved=_index_wiki_file))
+        except ImportError:
+            pass
+
+    return tools
 
 
 def _trim_messages_by_turns(
@@ -303,6 +340,10 @@ def build_dev_kb_agent(
     checkpointer: Any = None,
     llm: Any = None,
     max_history_turns: int | None = 12,
+    include_gitlab_tools: bool = True,
+    gitlab_client: Any = None,
+    include_wiki_tools: bool = True,
+    wiki_dir: str | Path | None = None,
 ) -> Any:
     """构建并编译 `dev_kb` 专属 LangGraph Agent（CompiledStateGraph）。
 
@@ -318,6 +359,10 @@ def build_dev_kb_agent(
         default_kb_ids=default_kb_ids,
         kb_kwargs=kb_kwargs,
         kb_acquire=kb_acquire,
+        include_gitlab_tools=include_gitlab_tools,
+        gitlab_client=gitlab_client,
+        include_wiki_tools=include_wiki_tools,
+        wiki_dir=wiki_dir,
     )
 
     chat_model = llm or ChatOpenAI(

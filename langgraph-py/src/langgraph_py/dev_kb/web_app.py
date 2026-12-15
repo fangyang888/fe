@@ -73,18 +73,33 @@ def _extract_chunk_text(content: Any) -> str:
     return ""
 
 
-def _format_agent_progress(search_count: int, read_count: int, other_count: int, *, done: bool) -> str:
+def _format_agent_progress(
+    search_count: int,
+    read_count: int,
+    other_count: int,
+    *,
+    done: bool,
+    code_search_count: int = 0,
+    code_read_count: int = 0,
+    wiki_count: int = 0,
+) -> str:
     stats: list[str] = []
+    if wiki_count:
+        stats.append(f"查 Wiki {wiki_count} 次")
     if search_count:
-        stats.append(f"搜索 {search_count} 次")
+        stats.append(f"搜索文档 {search_count} 次")
     if read_count:
         stats.append(f"精读 {read_count} 份文档")
+    if code_search_count:
+        stats.append(f"查代码 {code_search_count} 次")
+    if code_read_count:
+        stats.append(f"读源码 {code_read_count} 处")
     if other_count and not stats:
         stats.append(f"查询 {other_count} 次")
     suffix = f"（{' · '.join(stats)}）" if stats else ""
     if done:
-        return f"🧠 深度检索完成{suffix}"
-    return f"🧠 深度检索中{suffix}..."
+        return f"🧠 深度排查完成{suffix}"
+    return f"🧠 深度排查中{suffix}..."
 
 
 def _sanitize_thread_id(raw: Any) -> str:
@@ -164,10 +179,14 @@ class _DevKBMemoryStore:
         ai_tool_summary = ""
         search_count = 0
         read_count = 0
+        code_search_count = 0
+        code_read_count = 0
+        wiki_count = 0
         other_count = 0
 
         def _flush_ai() -> None:
-            nonlocal ai_parts, ai_sources, ai_tool_summary, search_count, read_count, other_count
+            nonlocal ai_parts, ai_sources, ai_tool_summary
+            nonlocal search_count, read_count, code_search_count, code_read_count, wiki_count, other_count
             if ai_parts:
                 item: dict[str, Any] = {
                     "role": "assistant",
@@ -177,9 +196,15 @@ class _DevKBMemoryStore:
                     item["sources"] = ai_sources
                 if ai_tool_summary:
                     item["tool_summary"] = ai_tool_summary
-                elif search_count or read_count or other_count:
+                elif search_count or read_count or code_search_count or code_read_count or wiki_count or other_count:
                     item["tool_summary"] = _format_agent_progress(
-                        search_count, read_count, other_count, done=True
+                        search_count,
+                        read_count,
+                        other_count,
+                        done=True,
+                        code_search_count=code_search_count,
+                        code_read_count=code_read_count,
+                        wiki_count=wiki_count,
                     )
                 ui_messages.append(item)
             ai_parts = []
@@ -187,6 +212,9 @@ class _DevKBMemoryStore:
             ai_tool_summary = ""
             search_count = 0
             read_count = 0
+            code_search_count = 0
+            code_read_count = 0
+            wiki_count = 0
             other_count = 0
 
         for msg in raw_messages:
@@ -203,6 +231,12 @@ class _DevKBMemoryStore:
                         search_count += 1
                     elif name == "read_dev_doc":
                         read_count += 1
+                    elif name in ("gitlab_search_code", "gitlab_list_tree", "gitlab_recent_commits"):
+                        code_search_count += 1
+                    elif name in ("gitlab_read_file", "gitlab_commit_diff"):
+                        code_read_count += 1
+                    elif name.startswith("wiki_"):
+                        wiki_count += 1
                     else:
                         other_count += 1
 
@@ -271,6 +305,10 @@ def create_dev_kb_web_app(
     port: int = 8080,
     kb_kwargs: dict[str, Any] | None = None,
     agent_kwargs: dict[str, Any] | None = None,
+    gitlab_client: Any = None,
+    repo_map_dir: str | Path | None = None,
+    wiki_dir: str | Path | None = None,
+    wiki_llm_fn: Any = None,
 ) -> Starlette:
     """构建 dev_kb 局域网演示 Chat Web 应用（Starlette ASGI）。"""
     resolved_dir = Path(storage_dir)
@@ -284,6 +322,29 @@ def create_dev_kb_web_app(
     agent_holder: dict[str, Any] = {"graph": None}
     agent_lock = threading.Lock()
     extra_agent_kwargs = dict(agent_kwargs or {})
+    if gitlab_client is not None and "gitlab_client" not in extra_agent_kwargs:
+        extra_agent_kwargs["gitlab_client"] = gitlab_client
+    if wiki_dir is not None and "wiki_dir" not in extra_agent_kwargs:
+        extra_agent_kwargs["wiki_dir"] = wiki_dir
+
+    def _gitlab_status() -> tuple[bool, list[str]]:
+        try:
+            from langgraph_py.gitlab_code import GitLabReadOnlyClient
+
+            if gitlab_client is not None:
+                return bool(gitlab_client.is_configured), list(gitlab_client.allowed_projects)
+            with GitLabReadOnlyClient() as probe:
+                return bool(probe.is_configured), list(probe.allowed_projects)
+        except Exception:
+            return False, []
+
+    def _get_wiki_store() -> Any | None:
+        try:
+            from langgraph_py.llm_wiki import WikiStore
+
+            return WikiStore(wiki_dir=wiki_dir)
+        except ImportError:
+            return None
 
     def _get_agent() -> Any:
         with agent_lock:
@@ -333,6 +394,10 @@ def create_dev_kb_web_app(
             }
             for kid in kb_ids
         ]
+        gitlab_enabled, gitlab_projects = _gitlab_status()
+        wiki_store = _get_wiki_store()
+        wiki_enabled = wiki_store is not None
+        wiki_page_count = len(wiki_store.list_pages()) if wiki_store is not None else 0
         return JSONResponse(
             {
                 "storage_dir": str(resolved_dir.resolve()),
@@ -341,6 +406,10 @@ def create_dev_kb_web_app(
                 "total_chunks": sum(f.chunk_count for f in files),
                 "kbs": kbs,
                 "files": [f.model_dump() for f in files],
+                "gitlab_enabled": gitlab_enabled,
+                "gitlab_projects": gitlab_projects,
+                "wiki_enabled": wiki_enabled,
+                "wiki_page_count": wiki_page_count,
             }
         )
 
@@ -438,6 +507,9 @@ def create_dev_kb_web_app(
 
             search_count = 0
             read_count = 0
+            code_search_count = 0
+            code_read_count = 0
+            wiki_count = 0
             other_count = 0
             streamed_in_round = False
             needs_paragraph_break = False
@@ -486,6 +558,12 @@ def create_dev_kb_web_app(
                                     search_count += 1
                                 elif name == "read_dev_doc":
                                     read_count += 1
+                                elif name in ("gitlab_search_code", "gitlab_list_tree", "gitlab_recent_commits"):
+                                    code_search_count += 1
+                                elif name in ("gitlab_read_file", "gitlab_commit_diff"):
+                                    code_read_count += 1
+                                elif name.startswith("wiki_"):
+                                    wiki_count += 1
                                 else:
                                     other_count += 1
                         else:
@@ -504,7 +582,13 @@ def create_dev_kb_web_app(
                                 "id": "agent_status",
                                 "status": "running",
                                 "label": _format_agent_progress(
-                                    search_count, read_count, other_count, done=False
+                                    search_count,
+                                    read_count,
+                                    other_count,
+                                    done=False,
+                                    code_search_count=code_search_count,
+                                    code_read_count=code_read_count,
+                                    wiki_count=wiki_count,
                                 ),
                             }
                         )
@@ -523,7 +607,13 @@ def create_dev_kb_web_app(
                     "id": "agent_status",
                     "status": "done",
                     "label": _format_agent_progress(
-                        search_count, read_count, other_count, done=True
+                        search_count,
+                        read_count,
+                        other_count,
+                        done=True,
+                        code_search_count=code_search_count,
+                        code_read_count=code_read_count,
+                        wiki_count=wiki_count,
                     ),
                 }
             )
@@ -617,11 +707,221 @@ def create_dev_kb_web_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    async def api_refresh_repo_map(request: Request) -> JSONResponse:
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except Exception:
+            body = {}
+        repo = str(body.get("repo") or "").strip()
+        kb_id = str(body.get("kb_id") or "repo_maps").strip() or "repo_maps"
+        use_llm = bool(body.get("use_llm", True))
+
+        def _do_refresh() -> dict[str, Any]:
+            try:
+                from langgraph_py.gitlab_code import GitLabReadOnlyClient, generate_repo_map
+            except ImportError as exc:
+                raise RuntimeError("未安装独立模块 gitlab_code，无法刷新代码地图") from exc
+
+            def _run_batch(gl: Any) -> list[Any]:
+                if repo and repo.lower() != "all":
+                    targets = [gl.resolve_project(repo)]
+                else:
+                    if not gl.allowed_projects:
+                        raise PermissionError(
+                            "安全白名单未配置（GITLAB_ALLOWED_PROJECTS 为空），默认拒绝访问任意 GitLab 仓库。"
+                        )
+                    targets = list(gl.allowed_projects)
+
+                outputs: list[Any] = []
+                for proj in targets:
+                    out_file = None
+                    if repo_map_dir is not None:
+                        out_file = Path(repo_map_dir) / f"{proj.replace('/', '__')}_code_map.md"
+                    outputs.append(generate_repo_map(gl, repo=proj, output_path=out_file, use_llm=use_llm))
+                return outputs
+
+            if gitlab_client is not None:
+                results = _run_batch(gitlab_client)
+            else:
+                with GitLabReadOnlyClient() as gl:
+                    results = _run_batch(gl)
+
+            warning = ""
+            items: list[dict[str, Any]] = []
+            for res in results:
+                indexed = False
+                ingest_action = ""
+                if not warning:
+                    try:
+                        with manager.acquire() as dev_kb:
+                            report = dev_kb.kb.add_file(kb_id=kb_id, file_path=res.output_path)
+                            indexed = True
+                            ingest_action = report.action
+                    except Exception as exc:
+                        if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
+                            warning = "代码地图文件已更新，但本地 Milvus 锁被其他服务占用，暂未写入向量索引。"
+                        else:
+                            raise
+                items.append(
+                    {
+                        "project": res.project,
+                        "ref": res.ref,
+                        "output_path": res.output_path,
+                        "module_count": res.module_count,
+                        "route_count": res.route_count,
+                        "service_count": res.service_count,
+                        "used_llm": res.used_llm,
+                        "indexed": indexed,
+                        "ingest_action": ingest_action,
+                    }
+                )
+
+            first = items[0]
+            return {
+                "count": len(items),
+                "projects": [it["project"] for it in items],
+                "project": first["project"],
+                "ref": first["ref"],
+                "output_path": first["output_path"],
+                "module_count": sum(it["module_count"] for it in items),
+                "route_count": sum(it["route_count"] for it in items),
+                "service_count": sum(it["service_count"] for it in items),
+                "used_llm": any(it["used_llm"] for it in items),
+                "kb_id": kb_id,
+                "indexed": all(it["indexed"] for it in items),
+                "ingest_action": first["ingest_action"],
+                "warning": warning,
+                "results": items,
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_refresh)
+            return JSONResponse(data)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    async def api_wiki_pages(_request: Request) -> JSONResponse:
+        store = _get_wiki_store()
+        if store is None:
+            return JSONResponse({"error": "未安装独立模块 llm_wiki"}, status_code=404)
+        pages = await asyncio.to_thread(store.list_pages)
+        index_md = await asyncio.to_thread(store.read_index)
+        return JSONResponse(
+            {
+                "wiki_dir": str(store.root),
+                "total_pages": len(pages),
+                "pages": [p.model_dump() for p in pages],
+                "index_md": index_md,
+            }
+        )
+
+    async def api_wiki_page(request: Request) -> JSONResponse:
+        store = _get_wiki_store()
+        if store is None:
+            return JSONResponse({"error": "未安装独立模块 llm_wiki"}, status_code=404)
+        page_ref = request.path_params["page_path"].strip()
+        found = await asyncio.to_thread(store.read_page, page_ref)
+        if found is None:
+            return JSONResponse({"error": f"未找到 Wiki 页面: {page_ref}"}, status_code=404)
+        rel_path, content = found
+        return JSONResponse({"rel_path": rel_path, "content": content})
+
+    async def api_wiki_distill(request: Request) -> JSONResponse:
+        store = _get_wiki_store()
+        if store is None:
+            return JSONResponse({"error": "未安装独立模块 llm_wiki"}, status_code=404)
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except Exception:
+            body = {}
+        question = str(body.get("question") or "").strip()
+        answer = str(body.get("answer") or "").strip()
+        category = str(body.get("category") or "auto").strip()
+        title = str(body.get("title") or "").strip()
+        raw_sources = body.get("sources") or []
+        sources = [str(s).strip() for s in raw_sources if str(s).strip()] if isinstance(raw_sources, list) else []
+        use_llm = bool(body.get("use_llm", True))
+        kb_id = str(body.get("kb_id") or "dev_wiki").strip() or "dev_wiki"
+
+        if not answer:
+            return JSONResponse({"error": "回答内容为空，无法沉淀到 Wiki"}, status_code=400)
+
+        def _do_distill() -> dict[str, Any]:
+            from langgraph_py.llm_wiki import distill_qa_to_wiki
+
+            res = distill_qa_to_wiki(
+                store,
+                question=question,
+                answer=answer,
+                category=category,
+                title=title,
+                sources=sources,
+                use_llm=use_llm,
+                llm_fn=wiki_llm_fn,
+            )
+            indexed = False
+            warning = ""
+            try:
+                with manager.acquire() as dev_kb:
+                    dev_kb.kb.add_file(kb_id=kb_id, file_path=res.abs_path)
+                    indexed = True
+            except Exception as exc:
+                if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
+                    warning = "已写入 Markdown Wiki 文件，但本地 Milvus 锁被其他服务占用，暂未写入向量索引。"
+                else:
+                    raise
+
+            return {
+                **res.model_dump(),
+                "kb_id": kb_id,
+                "indexed": indexed,
+                "warning": warning,
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_distill)
+            return JSONResponse(data)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    async def api_wiki_lint(request: Request) -> JSONResponse:
+        store = _get_wiki_store()
+        if store is None:
+            return JSONResponse({"error": "未安装独立模块 llm_wiki"}, status_code=404)
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except Exception:
+            body = {}
+        auto_fix = bool(body.get("auto_fix_index", True))
+        use_llm = bool(body.get("use_llm", False))
+
+        def _do_lint() -> dict[str, Any]:
+            from langgraph_py.llm_wiki import lint_wiki
+
+            report = lint_wiki(store, auto_fix_index=auto_fix, use_llm=use_llm, llm_fn=wiki_llm_fn)
+            return {
+                **report.model_dump(),
+                "markdown": report.to_markdown(),
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_lint)
+            return JSONResponse(data)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/info", api_info, methods=["GET"]),
         Route("/api/doc/{doc_id:path}", api_doc, methods=["GET"]),
         Route("/api/sync", api_sync, methods=["POST"]),
+        Route("/api/repo-map/refresh", api_refresh_repo_map, methods=["POST"]),
+        Route("/api/wiki/pages", api_wiki_pages, methods=["GET"]),
+        Route("/api/wiki/page/{page_path:path}", api_wiki_page, methods=["GET"]),
+        Route("/api/wiki/distill", api_wiki_distill, methods=["POST"]),
+        Route("/api/wiki/lint", api_wiki_lint, methods=["POST"]),
         Route("/api/threads/{thread_id}", api_get_thread, methods=["GET"]),
         Route("/api/threads/{thread_id}", api_delete_thread, methods=["DELETE"]),
         Route("/api/chat/stream", api_chat_stream, methods=["POST"]),

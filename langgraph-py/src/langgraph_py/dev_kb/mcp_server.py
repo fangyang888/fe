@@ -157,6 +157,10 @@ def create_dev_kb_mcp_server(
     port: int = 8765,
     persistent_kb: bool = False,
     stateless_http: bool = True,
+    include_gitlab_tools: bool = True,
+    gitlab_client: Any = None,
+    include_wiki_tools: bool = True,
+    wiki_dir: str | Path | None = None,
 ) -> FastMCP:
     """构建绑定到指定 `dev_kb_data` 目录的 FastMCP 实例。"""
     resolved_dir = Path(storage_dir)
@@ -329,6 +333,32 @@ def create_dev_kb_mcp_server(
                 force=force,
             )
         return report.summary()
+
+    # 可选松耦合挂载独立包 `gitlab_code` 的只读排障工具；剥离该目录后不影响 dev_kb MCP
+    if include_gitlab_tools:
+        try:
+            from langgraph_py.gitlab_code import is_gitlab_code_configured, register_gitlab_mcp_tools
+
+            if gitlab_client is not None or is_gitlab_code_configured():
+                register_gitlab_mcp_tools(mcp, client=gitlab_client)
+        except ImportError:
+            pass
+
+    # 可选松耦合挂载独立包 `llm_wiki` 的团队百科工具；写入时顺带增量同步进 dev_wiki 分库
+    if include_wiki_tools:
+        try:
+            from langgraph_py.llm_wiki import register_wiki_mcp_tools
+
+            def _index_wiki_file(saved_path: Path) -> None:
+                try:
+                    with manager.acquire() as dev_kb:
+                        dev_kb.kb.add_file(kb_id="dev_wiki", file_path=saved_path)
+                except Exception:
+                    pass
+
+            register_wiki_mcp_tools(mcp, wiki_dir=wiki_dir, on_saved=_index_wiki_file)
+        except ImportError:
+            pass
 
     return mcp
 

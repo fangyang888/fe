@@ -573,12 +573,20 @@
       </div>
 
       <div class="files-wrap">
-        <div class="side-label"><span>已同步飞书文档</span><span id="fileCount">0</span></div>
+        <div class="side-label"><span>已入库文档</span><span id="fileCount">0</span></div>
         <div id="fileList"></div>
       </div>
 
       <div class="side-footer">
         <button class="btn" id="syncBtn" onclick="syncFeishu()">🔄 增量同步飞书最新文档</button>
+        <div id="repoMapGroup" style="display:none;flex-direction:column;gap:6px;">
+          <button class="btn" id="repoMapBtn" onclick="refreshRepoMap('')">🗺️ 同步全部代码地图</button>
+          <div id="repoMapSingleBtns" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+        </div>
+        <div id="wikiActionRow" style="display:none;gap:6px;">
+          <button class="btn" id="wikiBrowseBtn" style="flex:1;" onclick="openWikiBrowser()">📖 浏览 Wiki</button>
+          <button class="btn" id="wikiLintBtn" style="padding:8px 10px;" title="体检 Wiki（断链 / 孤儿页 / 重复 / 超期）" onclick="runWikiLint()">🩺 巡检</button>
+        </div>
       </div>
     </aside>
 
@@ -649,6 +657,7 @@
     let selectedKbId = '';
     let isBusy = false;
     let currentThreadId = '';
+    let wikiEnabled = false;
 
     function generateThreadId() {
       try {
@@ -703,6 +712,12 @@
 
     function renderInline(text) {
       let s = escapeHtml(text);
+      s = s.replace(/\[\[([^[\]|]+?)(?:\|([^[\]]+))?\]\]/g, (_, target, label) => {
+        const cleanTarget = target.trim();
+        const display = (label || cleanTarget).trim();
+        const safeTarget = cleanTarget.replace(/'/g, '&#39;');
+        return `<button class="source-chip" style="padding:2px 8px;font-size:11.5px;vertical-align:baseline;" onclick="openWikiPage('${safeTarget}')">📖 ${display}</button>`;
+      });
       s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
@@ -884,10 +899,57 @@
             <div class="sources-title">📚 知识库出处（点击可预览完整原文卡片）</div>
             <div class="source-chips"></div>
           </div>
+          <div class="bubble-actions" style="display:none;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);justify-content:flex-end;gap:6px;">
+            <button class="btn distill-btn" style="padding:4px 10px;font-size:11.5px;" title="将本轮排障结论/知识点提炼沉淀到团队 LLM Wiki">📌 沉淀到 Wiki</button>
+          </div>
         </div>
       `;
       box.appendChild(aiRow);
       return aiRow;
+    }
+
+    function attachDistillAction(aiRow, question, answer, sourcePaths = []) {
+      if (!answer || !answer.trim()) return;
+      const bar = aiRow.querySelector('.bubble-actions');
+      const btn = aiRow.querySelector('.distill-btn');
+      if (!bar || !btn) return;
+      bar.dataset.ready = '1';
+      if (wikiEnabled) bar.style.display = 'flex';
+      btn.onclick = async () => {
+        if (btn.dataset.savedPath) {
+          openWikiPage(btn.dataset.savedPath);
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = '⏳ 正在沉淀到 Wiki...';
+        try {
+          const res = await fetch('/api/wiki/distill', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              question,
+              answer,
+              sources: sourcePaths,
+              use_llm: true,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || '沉淀失败');
+          btn.dataset.savedPath = data.rel_path;
+          btn.textContent = '✅ 已沉淀 · 查看 Wiki';
+          if (data.warning) {
+            showToast(`⚠️ ${data.warning}`, 5000);
+          } else {
+            showToast(`📌 已沉淀到 Wiki：${data.rel_path}（已同步入 ${data.kb_id}）`, 4500);
+          }
+          await loadInfo();
+        } catch (e) {
+          btn.textContent = '📌 沉淀到 Wiki';
+          showToast('❌ ' + e.message, 5000);
+        } finally {
+          btn.disabled = false;
+        }
+      };
     }
 
     async function loadThreadHistory() {
@@ -902,9 +964,11 @@
         const box = document.getElementById('messages');
         box.querySelectorAll('.msg-row').forEach(el => el.remove());
 
+        let lastUserQ = '';
         for (const msg of msgs) {
           if (msg.role === 'user') {
-            appendUserRow(msg.content || '');
+            lastUserQ = msg.content || '';
+            appendUserRow(lastUserQ);
           } else if (msg.role === 'assistant') {
             const aiRow = appendAiRow('');
             const traceEl = aiRow.querySelector('.tool-trace');
@@ -919,10 +983,13 @@
               traceEl.appendChild(pill);
             }
             mdEl.innerHTML = renderMarkdown(msg.content || '');
+            let srcPaths = [];
             if (Array.isArray(msg.sources) && msg.sources.length) {
               srcBox.style.display = 'block';
               renderSourceChips(srcChips, msg.sources);
+              srcPaths = msg.sources.map(s => s.path).filter(Boolean);
             }
+            attachDistillAction(aiRow, lastUserQ, msg.content || '', srcPaths);
           }
         }
         scrollBottom();
@@ -951,6 +1018,48 @@
         document.getElementById('fileCount').textContent = data.total_files;
         if (data.lan_url) {
           document.getElementById('lanHint').textContent = `局域网共享地址：${data.lan_url}`;
+        }
+
+        const repoMapGroup = document.getElementById('repoMapGroup');
+        const repoMapBtn = document.getElementById('repoMapBtn');
+        const singleBtnsEl = document.getElementById('repoMapSingleBtns');
+        if (repoMapGroup && repoMapBtn && singleBtnsEl) {
+          const projects = Array.isArray(data.gitlab_projects) ? data.gitlab_projects : [];
+          if (data.gitlab_enabled && projects.length) {
+            repoMapGroup.style.display = 'flex';
+            repoMapBtn.textContent = projects.length > 1
+              ? `🗺️ 同步全部代码地图 (${projects.length})`
+              : `🗺️ 同步 ${projects[0].split('/').pop()} 代码地图`;
+            repoMapBtn.title = `零落盘刷新 ${projects.join(', ')} 的 Code 地图并同步入库`;
+            if (projects.length > 1) {
+              singleBtnsEl.style.display = 'flex';
+              singleBtnsEl.innerHTML = projects.map(proj => {
+                const shortName = proj.split('/').pop() || proj;
+                return `<button class="btn repo-map-item-btn" data-repo="${escapeHtml(proj)}" style="flex:1;min-width:110px;padding:6px 8px;font-size:11.5px;" title="仅刷新 ${escapeHtml(proj)} 代码地图并入库" onclick="refreshRepoMap('${escapeHtml(proj)}')">↻ ${escapeHtml(shortName)}</button>`;
+              }).join('');
+            } else {
+              singleBtnsEl.style.display = 'none';
+              singleBtnsEl.innerHTML = '';
+            }
+          } else {
+            repoMapGroup.style.display = 'none';
+          }
+        }
+
+        const wikiRow = document.getElementById('wikiActionRow');
+        const wikiBrowseBtn = document.getElementById('wikiBrowseBtn');
+        wikiEnabled = Boolean(data.wiki_enabled);
+        if (wikiRow && wikiBrowseBtn) {
+          if (wikiEnabled) {
+            wikiRow.style.display = 'flex';
+            const cnt = Number(data.wiki_page_count || 0);
+            wikiBrowseBtn.textContent = `📖 浏览 Wiki (${cnt})`;
+            document.querySelectorAll('.bubble-actions[data-ready="1"]').forEach(el => {
+              el.style.display = 'flex';
+            });
+          } else {
+            wikiRow.style.display = 'none';
+          }
         }
 
         const chipsEl = document.getElementById('kbChips');
@@ -993,6 +1102,112 @@
       } finally {
         btn.disabled = false;
         btn.textContent = '🔄 增量同步飞书最新文档';
+      }
+    }
+
+    async function refreshRepoMap(targetRepo = '') {
+      const allBtn = document.getElementById('repoMapBtn');
+      const itemBtns = Array.from(document.querySelectorAll('.repo-map-item-btn'));
+      const activeBtn = targetRepo
+        ? itemBtns.find(b => b.dataset.repo === targetRepo) || allBtn
+        : allBtn;
+      const origText = activeBtn ? activeBtn.textContent : '';
+
+      if (allBtn) allBtn.disabled = true;
+      itemBtns.forEach(b => (b.disabled = true));
+      if (activeBtn) {
+        const shortName = targetRepo ? (targetRepo.split('/').pop() || targetRepo) : '全部仓库';
+        activeBtn.textContent = `⏳ 正在同步 ${shortName}...`;
+      }
+
+      try {
+        const res = await fetch('/api/repo-map/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repo: targetRepo || '', use_llm: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '更新代码地图失败');
+        if (data.warning) {
+          showToast(`⚠️ ${data.warning}`, 5000);
+        } else if (data.count > 1) {
+          showToast(
+            `✅ 已更新 ${data.count} 个仓库地图（共 ${data.module_count} 模块 · ${data.route_count} 路由 · 已同步到 ${data.kb_id}）`,
+            5000
+          );
+        } else {
+          showToast(
+            `✅ ${data.project} 地图已更新（${data.module_count} 模块 · ${data.route_count} 路由 · 已同步到 ${data.kb_id}）`,
+            4500
+          );
+        }
+        await loadInfo();
+      } catch (e) {
+        showToast('❌ ' + e.message, 5000);
+      } finally {
+        if (allBtn) allBtn.disabled = false;
+        itemBtns.forEach(b => (b.disabled = false));
+        if (activeBtn && origText) activeBtn.textContent = origText;
+      }
+    }
+
+    async function openWikiBrowser() {
+      document.getElementById('docModal').classList.add('open');
+      document.getElementById('drawerTitle').textContent = '📖 团队 LLM Wiki 总目录';
+      document.getElementById('drawerMeta').textContent = '加载中...';
+      document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在读取 Wiki 总目录...</p>';
+      try {
+        const res = await fetch('/api/wiki/pages');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '加载 Wiki 失败');
+        document.getElementById('drawerMeta').textContent = `${data.wiki_dir} · 共 ${data.total_pages} 篇`;
+        const quickNav =
+          `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">` +
+          `<button class="btn" onclick="openWikiPage('log.md')">🕒 查看变更日志</button>` +
+          `<button class="btn" onclick="runWikiLint()">🩺 立即巡检</button>` +
+          `</div>`;
+        document.getElementById('drawerBody').innerHTML = quickNav + renderMarkdown(data.index_md || '');
+      } catch (e) {
+        document.getElementById('drawerBody').innerHTML = `<p style="color:#dc2626;">${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    async function openWikiPage(pagePath) {
+      document.getElementById('docModal').classList.add('open');
+      document.getElementById('drawerTitle').textContent = `📖 ${pagePath}`;
+      document.getElementById('drawerMeta').textContent = 'LLM Wiki 白盒页面';
+      document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在读取 Wiki 页面...</p>';
+      try {
+        const res = await fetch('/api/wiki/page/' + encodeURIComponent(pagePath));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '未找到页面');
+        document.getElementById('drawerTitle').textContent = `📖 ${data.rel_path}`;
+        const nav = `<div style="margin-bottom:12px;"><button class="btn" onclick="openWikiBrowser()">← 返回 Wiki 总目录</button></div>`;
+        const stripped = String(data.content || '').replace(/^---\s*\n[\s\S]*?\n---\s*\n?/, '');
+        document.getElementById('drawerBody').innerHTML = nav + renderMarkdown(stripped);
+      } catch (e) {
+        document.getElementById('drawerBody').innerHTML = `<p style="color:#dc2626;">${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    async function runWikiLint() {
+      document.getElementById('docModal').classList.add('open');
+      document.getElementById('drawerTitle').textContent = '🩺 LLM Wiki 体检报告';
+      document.getElementById('drawerMeta').textContent = '0 费用结构巡检（断链 / 孤儿页 / 重复 / 超期）';
+      document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在执行 Wiki 巡检...</p>';
+      try {
+        const res = await fetch('/api/wiki/lint', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auto_fix_index: true, use_llm: false }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '巡检失败');
+        const nav = `<div style="margin-bottom:12px;"><button class="btn" onclick="openWikiBrowser()">← 返回 Wiki 总目录</button></div>`;
+        document.getElementById('drawerBody').innerHTML = nav + renderMarkdown(data.markdown || '');
+        await loadInfo();
+      } catch (e) {
+        document.getElementById('drawerBody').innerHTML = `<p style="color:#dc2626;">${escapeHtml(e.message)}</p>`;
       }
     }
 
@@ -1054,6 +1269,7 @@
       const srcBox = aiRow.querySelector('.sources-box');
       const srcChips = aiRow.querySelector('.source-chips');
       let answerAcc = '';
+      let lastSourcePaths = [];
 
       try {
         const resp = await fetch('/api/chat/stream', {
@@ -1103,6 +1319,7 @@
             } else if (evt.type === 'sources' && evt.sources && evt.sources.length) {
               srcBox.style.display = 'block';
               renderSourceChips(srcChips, evt.sources);
+              lastSourcePaths = evt.sources.map(s => s.path).filter(Boolean);
               scrollBottom();
             } else if (evt.type === 'delta') {
               answerAcc += evt.text;
@@ -1116,6 +1333,8 @@
 
         if (!answerAcc) {
           mdEl.innerHTML = '<p style="color:var(--text-muted);">未生成回复内容。</p>';
+        } else {
+          attachDistillAction(aiRow, question, answerAcc, lastSourcePaths);
         }
       } catch (e) {
         mdEl.innerHTML = `<p style="color:#dc2626;">❌ 请求失败：${escapeHtml(e.message)}</p>`;

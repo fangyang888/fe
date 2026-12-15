@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen,
@@ -56,6 +56,7 @@ export function LessonsPage() {
   const [showAnswers, setShowAnswers] = useState(false);
   const [classroomMode, setClassroomMode] = useState(false);
   const [syllabusDrawerOpen, setSyllabusDrawerOpen] = useState(false);
+  const prevScopeRef = useRef({ subject, grade, semester });
 
   const cfg = getSubjectConfig(subject);
   const ttsLive = Boolean(info?.tts_live);
@@ -85,6 +86,39 @@ export function LessonsPage() {
       };
     }, [lessons, activeLessonId]);
 
+  const hasMatchingLesson =
+    Boolean(activeLessonId) && syllabusQuery.isSuccess && activeIdx >= 0;
+  const isMismatchedLesson =
+    Boolean(activeLessonId) && syllabusQuery.isSuccess && activeIdx < 0;
+
+  // 切换学科 / 年级 / 学期时，退出当前课节与实景课堂，避免拿旧 lesson_id 请求新学期课表
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (
+      prev.subject !== subject ||
+      prev.grade !== grade ||
+      prev.semester !== semester
+    ) {
+      prevScopeRef.current = { subject, grade, semester };
+      setShowAnswers(false);
+      setClassroomMode(false);
+      setSyllabusDrawerOpen(false);
+      if (activeLessonId) {
+        navigate("/lessons", { replace: true });
+      }
+    }
+  }, [subject, grade, semester, activeLessonId, navigate]);
+
+  // 直接刷新/访问不属于当前学期课表的 lessonId（例如本地缓存学段与 URL 不一致）时自动回退至本学期课表
+  useEffect(() => {
+    if (isMismatchedLesson) {
+      setShowAnswers(false);
+      setClassroomMode(false);
+      setSyllabusDrawerOpen(false);
+      navigate("/lessons", { replace: true });
+    }
+  }, [isMismatchedLesson, navigate]);
+
   const lessonQuery = useQuery({
     queryKey: ["lesson-teach", subject, studentId, grade, semester, activeLessonId],
     queryFn: () =>
@@ -96,7 +130,7 @@ export function LessonsPage() {
         lesson_id: activeLessonId,
         show_answers: false,
       }),
-    enabled: Boolean(activeLessonId),
+    enabled: hasMatchingLesson,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -108,8 +142,17 @@ export function LessonsPage() {
   };
 
   useEffect(() => {
+    if (!activeLessonId) {
+      setAskTutorContext({
+        route: "/lessons",
+        lesson_id: undefined,
+        lesson_title: undefined,
+        knowledge_keys: undefined,
+      });
+      return;
+    }
     const L = lessonQuery.data?.pack?.lesson;
-    if (L) {
+    if (L && L.lesson_id === activeLessonId) {
       setAskTutorContext({
         route: `/lessons/${L.lesson_id}`,
         lesson_id: L.lesson_id,
@@ -117,7 +160,7 @@ export function LessonsPage() {
         knowledge_keys: L.knowledge_keys,
       });
     }
-  }, [lessonQuery.data, setAskTutorContext]);
+  }, [activeLessonId, lessonQuery.data, setAskTutorContext]);
 
   const handleExportHtml = async () => {
     const L = lessonQuery.data?.pack?.lesson;
@@ -372,24 +415,68 @@ export function LessonsPage() {
               )}
             </CardContent>
           </Card>
-        ) : lessonQuery.isLoading ? (
+        ) : syllabusQuery.error ? (
+          <Card className="border-rose-200 bg-rose-50/70">
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 p-6 text-sm text-rose-700">
+              <span>加载课表失败：{(syllabusQuery.error as Error).message}</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => syllabusQuery.refetch()}
+                >
+                  重试
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigate("/lessons", { replace: true })}
+                >
+                  返回本学期课表
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        ) : syllabusQuery.isLoading || isMismatchedLesson || lessonQuery.isLoading ? (
           <Card>
             <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-sm text-slate-500">
               <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
               <div className="flex items-center gap-1.5 font-medium">
                 <Sparkles className="h-4 w-4 text-amber-500" />
-                正在生成
-                {subject === "英语"
-                  ? " PEP 英语点读微课"
-                  : "生动图解微课并匹配人教版课本原页"}
-                ...
+                {syllabusQuery.isLoading || isMismatchedLesson
+                  ? `正在切换至 ${grade}${semester} 课表...`
+                  : `正在生成${
+                      subject === "英语"
+                        ? " PEP 英语点读微课"
+                        : "生动图解微课并匹配人教版课本原页"
+                    }...`}
               </div>
             </CardContent>
           </Card>
         ) : lessonQuery.error ? (
           <Card className="border-rose-200 bg-rose-50/70">
-            <CardContent className="p-6 text-sm text-rose-700">
-              加载课节失败：{(lessonQuery.error as Error).message}
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 p-6 text-sm text-rose-700">
+              <span>加载课节失败：{(lessonQuery.error as Error).message}</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => lessonQuery.refetch()}
+                >
+                  重试
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigate("/lessons", { replace: true })}
+                >
+                  返回本学期课表
+                </Button>
+              </div>
             </CardContent>
           </Card>
         ) : lessonQuery.data ? (

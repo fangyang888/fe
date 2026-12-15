@@ -83,9 +83,99 @@ class TestLessonTutor(unittest.TestCase):
         g3_dn = self.tutor.build_syllabus("三年级", "下册")
         self.assertTrue(len(g3_dn) > 0)
 
-        # 一年级上册 PDF 未切出编号单元，应无缝触发人教版大纲回退课表
+        # 一年级上册目录嵌套在 `目 录` 下，也应解析出全部 9 个单元并挂载真实教材 doc_ids
         g1_up = self.tutor.build_syllabus("一年级", "上册")
         self.assertTrue(len(g1_up) >= 4)
+        if (REAL_K12_KB_DIR / "kb_meta.db").exists():
+            g1_units = list(dict.fromkeys(i.unit_title for i in g1_up))
+            self.assertEqual(len(g1_units), 9)
+            self.assertTrue(all(len(i.doc_ids) > 0 for i in g1_up))
+
+    def test_build_syllabus_grade4_down_and_all_12_terms_full_units(self) -> None:
+        if not (REAL_K12_KB_DIR / "kb_meta.db").exists():
+            self.skipTest("缺少真实 data/k12_kb_data/kb_meta.db")
+
+        # 重点回归：四年级下册为扁平 2 级目录，应完整解析全部 10 个单元（不再只剩 5 节小数子节）
+        g4_dn = self.tutor.build_syllabus("四年级", "下册")
+        g4_units = list(dict.fromkeys(i.unit_title for i in g4_dn))
+        self.assertEqual(
+            g4_units,
+            [
+                "1 四则运算",
+                "2 观察物体（二）",
+                "3 运算律",
+                "4 小数的意义和性质",
+                "5 三角形",
+                "6 小数的加法和减法",
+                "7 图形的运动（二）",
+                "8 平均数与条形统计图",
+                "9 数学广角-鸡兔同笼",
+                "10 总复习",
+            ],
+        )
+        g4_titles = {i.section_title for i in g4_dn}
+        for must_have in (
+            "加、减法的意义和各部分间的关系",
+            "括号",
+            "观察物体（二）",
+            "加法运算律",
+            "乘法运算律",
+            "1. 小数的意义和读写法",
+            "三角形的特性",
+            "三角形的内角和",
+            "小数加减法",
+            "轴对称",
+            "平移",
+            "平均数",
+            "复式条形统计图",
+            "数学广角-鸡兔同笼",
+            "总复习",
+        ):
+            self.assertIn(must_have, g4_titles)
+        self.assertTrue(all(len(i.doc_ids) > 0 for i in g4_dn))
+
+        # 验证扁平目录中紧跟首节后的单元横幅正文被合并进首节（轴对称/平均数）而非丢失
+        sec_axis = next(i for i in g4_dn if i.section_title == "轴对称")
+        self.assertGreaterEqual(len(sec_axis.doc_ids), 2)
+        sec_avg = next(i for i in g4_dn if i.section_title == "平均数")
+        self.assertGreaterEqual(len(sec_avg.doc_ids), 4)
+
+        # 验证 unit_filter 与全课表 lesson_id 一致，可直接交给 teach_lesson(lesson_id=...)
+        filtered = self.tutor.build_syllabus("四年级", "下册", unit_filter="三角形")
+        self.assertTrue(len(filtered) >= 3)
+        pack = self.tutor.teach_lesson(
+            "stu_g4_dn",
+            lesson_id=filtered[0].lesson_id,
+            grade="四年级",
+            semester="下册",
+        )
+        self.assertEqual(pack.lesson.unit_title, "5 三角形")
+
+        # 覆盖全部 12 册人教版数学教材：每册所有官方单元均完整解析且挂载真实 doc_ids
+        expected_unit_counts = {
+            ("一年级", "上册"): 9,
+            ("一年级", "下册"): 8,
+            ("二年级", "上册"): 9,
+            ("二年级", "下册"): 10,
+            ("三年级", "上册"): 10,
+            ("三年级", "下册"): 9,
+            ("四年级", "上册"): 9,
+            ("四年级", "下册"): 10,
+            ("五年级", "上册"): 8,
+            ("五年级", "下册"): 9,
+            ("六年级", "上册"): 9,
+            ("六年级", "下册"): 6,
+        }
+        for (grade, sem), expected_cnt in expected_unit_counts.items():
+            items = self.tutor.build_syllabus(grade, sem)
+            units = list(dict.fromkeys(i.unit_title for i in items))
+            self.assertEqual(len(units), expected_cnt, f"{grade}{sem} 单元数不匹配: {units}")
+            self.assertTrue(all(len(i.doc_ids) > 0 for i in items), f"{grade}{sem} 存在空 doc_ids 课节")
+            for u in units:
+                if "总复习" in u or "整理和复习" in u:
+                    continue
+                first_in_u = next(i for i in items if i.unit_title == u)
+                self.assertTrue(first_in_u.knowledge_keys, f"{grade}{sem} {u} 缺少 knowledge_keys")
 
     def test_teach_lesson_5_steps_no_spoiler_and_progress_saved(self) -> None:
         lessons = self.tutor.build_syllabus("三年级", "上册", unit_filter="8 分数的初步认识", include_exercises=False)

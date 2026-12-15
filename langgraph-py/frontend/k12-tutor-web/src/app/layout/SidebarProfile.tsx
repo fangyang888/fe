@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, LogOut, ShieldCheck, UserPlus } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { fetchAuthMe, logoutAccount } from "@/shared/api/auth";
-import type { GradeOption, SemesterOption } from "@/shared/api/types";
+import type { GradeOption, SemesterOption, SubjectId } from "@/shared/api/types";
 import {
   ALL_SEMESTERS,
   getSubjectConfig,
@@ -34,6 +34,7 @@ export function SidebarProfile() {
     setSemester,
   } = useProfileStore();
   const [draftId, setDraftId] = useState(studentId);
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: auth } = useQuery({
@@ -62,6 +63,36 @@ export function SidebarProfile() {
 
   const subjectCfg = getSubjectConfig(subject);
 
+  const clearLessonRouteIfNeeded = () => {
+    if (location.pathname.startsWith("/lessons/")) {
+      navigate("/lessons", { replace: true });
+    }
+  };
+
+  const handleSubjectChange = (nextSubject: SubjectId) => {
+    if (nextSubject === subject) return;
+    setSubject(nextSubject);
+    if (
+      location.pathname.startsWith("/lessons/") ||
+      (!getSubjectConfig(nextSubject).showVocabTab &&
+        location.pathname.startsWith("/vocab"))
+    ) {
+      navigate("/lessons", { replace: true });
+    }
+  };
+
+  const handleGradeChange = (nextGrade: GradeOption) => {
+    if (nextGrade === grade) return;
+    setGrade(nextGrade);
+    clearLessonRouteIfNeeded();
+  };
+
+  const handleSemesterChange = (nextSemester: SemesterOption) => {
+    if (nextSemester === semester) return;
+    setSemester(nextSemester);
+    clearLessonRouteIfNeeded();
+  };
+
   return (
     <div className="border-b border-slate-200/80 bg-slate-50/70 px-4 py-3.5 space-y-3">
       {/* Subject switcher */}
@@ -72,7 +103,7 @@ export function SidebarProfile() {
             <button
               key={s.id}
               type="button"
-              onClick={() => setSubject(s.id)}
+              onClick={() => handleSubjectChange(s.id)}
               className={cn(
                 "flex items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-bold transition-all cursor-pointer",
                 active
@@ -173,7 +204,7 @@ export function SidebarProfile() {
           </span>
           <Select
             value={grade}
-            onValueChange={(v) => setGrade(v as GradeOption)}
+            onValueChange={(v) => handleGradeChange(v as GradeOption)}
           >
             <SelectTrigger className="h-8 text-xs">
               <SelectValue />
@@ -194,7 +225,7 @@ export function SidebarProfile() {
           </span>
           <Select
             value={semester}
-            onValueChange={(v) => setSemester(v as SemesterOption)}
+            onValueChange={(v) => handleSemesterChange(v as SemesterOption)}
           >
             <SelectTrigger className="h-8 text-xs">
               <SelectValue />

@@ -73,8 +73,179 @@ _NOISE_SECTION_PREFIXES = (
     "(1)",
     "(2)",
 )
+_SUBCARD_SECTION_TITLES = frozenset(
+    {
+        "阅读与理解",
+        "分析与解答",
+        "分析与画图",
+        "回顾与反思",
+        "知道了什么",
+        "怎样解答",
+        "解答正确吗",
+        "解答合理吗",
+        "解决什么问题",
+        "应该怎样做",
+        "成功了吗",
+        "怎样拼呢",
+        "拼得对吗",
+        "要做什么",
+        "怎样搭呢",
+        "谁搭得高",
+        "可能是什么",
+        "猜得对不对",
+        "学习表现",
+        "方案一",
+        "方案二",
+        "活动1",
+        "活动2",
+        "数学游戏",
+        "阅读资料",
+        "做一做",
+    }
+)
+_SPEAKER_BUBBLE_RE = re.compile(r"^小[\u4e00-\u9fff]{1,2}(?:这样[想算说做表示]|拼的|的解法)")
+_UNIT_VALUE_FRAGMENT_RE = re.compile(
+    r"^\d+(?:\.\d+)?\s*(?:元|角|分|厘米|分米|米|千米|毫米|克|千克|吨|平方)"
+)
 _EXERCISE_SECTION_RE = re.compile(r"^(?:练习[一二三四五六七八九十百0-9]+|整理和复习|总复习|做一做|复习)")
 _ENRICHMENT_SECTION_RE = re.compile(r"^(?:你知道吗|数学广角|生活中的数学|成长小档案)")
+
+# 人教版小学数学 1~6 年级上下册官方单元骨架：
+# 结构：(canonical_unit_title, unit_title_markers, fallback_first_section_markers)
+# - unit_title_markers：命中后切换至该单元并写入 `__unit_intro__`（用于修复扁平化/目录嵌套/跨单元嵌套 PDF 切分）；
+# - fallback_first_section_markers：当 PDF 缺失单元封面标题时，用该单元首个正课小节标题触发切换并同时保留为正课小节。
+_RENJIAO_TERM_UNITS: dict[tuple[int, str], list[tuple[str, tuple[str, ...], tuple[str, ...]]]] = {
+    (1, "上册"): [
+        ("1 准备课", ("准备课",), ()),
+        ("2 位置", ("位置",), ()),
+        ("3 5以内数的认识和加减法", ("5以内数的认识和加减法",), ()),
+        ("4 认识图形（一）", ("认识图形(一)", "认识图形"), ()),
+        ("5 6~10的认识和加减法", ("6~10的认识和加减法", "6-10的认识和加减法"), ()),
+        ("6 11~20各数的认识", ("11~20各数的认识", "11-20各数的认识"), ()),
+        ("7 认识钟表", ("认识钟表",), ()),
+        ("8 20以内的进位加法", ("20以内的进位加法",), ()),
+        ("9 总复习", ("总复习",), ()),
+    ],
+    (1, "下册"): [
+        ("1 认识图形（二）", ("认识图形(二)", "认识图形"), ()),
+        ("2 20以内的退位减法", ("20以内的退位减法",), ()),
+        ("3 分类与整理", ("分类与整理",), ()),
+        ("4 100以内数的认识", ("100以内数的认识",), ()),
+        ("5 认识人民币", ("认识人民币",), ("简单的计算",)),
+        ("6 100以内的加法和减法（一）", ("100以内的加法和减法(一)", "100以内的加法和减法"), ()),
+        ("7 找规律", ("找规律",), ()),
+        ("8 总复习", ("总复习",), ()),
+    ],
+    (2, "上册"): [
+        ("1 长度单位", ("长度单位",), ()),
+        ("2 100以内的加法和减法（二）", ("100以内的加法和减法(二)", "100以内的加法和减法"), ()),
+        ("3 角的初步认识", ("角的初步认识",), ()),
+        ("4 表内乘法（一）", ("表内乘法(一)",), ()),
+        ("5 观察物体（一）", ("观察物体(一)", "观察物体"), ()),
+        ("6 表内乘法（二）", ("表内乘法(二)",), ()),
+        ("7 认识时间", ("认识时间",), ()),
+        ("8 数学广角-搭配（一）", ("数学广角-搭配(一)", "搭配(一)"), ()),
+        ("9 总复习", ("总复习",), ()),
+    ],
+    (2, "下册"): [
+        ("1 数据收集和整理", ("数据收集和整理", "数据收集整理"), ()),
+        ("2 表内除法（一）", ("表内除法(一)",), ()),
+        ("3 图形的运动（一）", ("图形的运动(一)", "图形的运动"), ()),
+        ("4 表内除法（二）", ("表内除法(二)",), ()),
+        ("5 混合运算", ("混合运算",), ()),
+        ("6 有余数的除法", ("有余数的除法",), ()),
+        ("7 万以内数的认识", ("万以内数的认识",), ()),
+        ("8 克和千克", ("克和千克",), ()),
+        ("9 数学广角-推理", ("数学广角-推理", "推理"), ()),
+        ("10 总复习", ("总复习",), ()),
+    ],
+    (3, "上册"): [
+        ("1 时、分、秒", ("时、分、秒",), ()),
+        ("2 万以内的加法和减法（一）", ("万以内的加法和减法(一)",), ()),
+        ("3 测量", ("测量",), ()),
+        ("4 万以内的加法和减法（二）", ("万以内的加法和减法(二)",), ()),
+        ("5 倍的认识", ("倍的认识",), ()),
+        ("6 多位数乘一位数", ("多位数乘一位数",), ()),
+        ("7 长方形和正方形", ("长方形和正方形",), ()),
+        ("8 分数的初步认识", ("分数的初步认识",), ()),
+        ("9 数学广角-集合", ("数学广角-集合", "集合"), ()),
+        ("10 总复习", ("总复习",), ()),
+    ],
+    (3, "下册"): [
+        ("1 位置与方向（一）", ("位置与方向(一)", "位置与方向"), ()),
+        ("2 除数是一位数的除法", ("除数是一位数的除法",), ()),
+        ("3 复式统计表", ("复式统计表",), ()),
+        ("4 两位数乘两位数", ("两位数乘两位数",), ()),
+        ("5 面积", ("面积",), ()),
+        ("6 年、月、日", ("年、月、日",), ()),
+        ("7 小数的初步认识", ("小数的初步认识",), ()),
+        ("8 数学广角-搭配（二）", ("数学广角-搭配(二)", "搭配(二)"), ()),
+        ("9 总复习", ("总复习",), ()),
+    ],
+    (4, "上册"): [
+        ("1 大数的认识", ("大数的认识",), ("亿以内数的认识",)),
+        ("2 公顷和平方千米", ("公顷和平方千米",), ()),
+        ("3 角的度量", ("角的度量",), ()),
+        ("4 三位数乘两位数", ("三位数乘两位数",), ()),
+        ("5 平行四边形和梯形", ("平行四边形和梯形",), ()),
+        ("6 除数是两位数的除法", ("除数是两位数的除法",), ()),
+        ("7 条形统计图", ("条形统计图",), ()),
+        ("8 数学广角-优化", ("数学广角-优化", "优化"), ()),
+        ("9 总复习", ("总复习",), ()),
+    ],
+    (4, "下册"): [
+        ("1 四则运算", ("四则运算",), ("加、减法的意义和各部分间的关系",)),
+        ("2 观察物体（二）", ("观察物体(二)", "观察物体"), ()),
+        ("3 运算律", ("运算律",), ()),
+        ("4 小数的意义和性质", ("小数的意义和性质",), ()),
+        ("5 三角形", ("三角形",), ("三角形的特性",)),
+        ("6 小数的加法和减法", ("小数的加法和减法",), ()),
+        ("7 图形的运动（二）", ("图形的运动(二)",), ("轴对称",)),
+        ("8 平均数与条形统计图", ("平均数与条形统计图",), ("平均数",)),
+        ("9 数学广角-鸡兔同笼", ("数学广角-鸡兔同笼", "鸡兔同笼"), ()),
+        ("10 总复习", ("总复习",), ()),
+    ],
+    (5, "上册"): [
+        ("1 小数乘法", ("小数乘法",), ()),
+        ("2 位置", ("位置",), ()),
+        ("3 小数除法", ("小数除法",), ()),
+        ("4 可能性", ("可能性",), ()),
+        ("5 简易方程", ("简易方程",), ()),
+        ("6 多边形的面积", ("多边形的面积",), ()),
+        ("7 数学广角-植树问题", ("数学广角-植树问题", "植树问题"), ()),
+        ("8 总复习", ("总复习",), ()),
+    ],
+    (5, "下册"): [
+        ("1 观察物体（三）", ("观察物体(三)",), ()),
+        ("2 因数和倍数", ("因数和倍数",), ()),
+        ("3 长方体和正方体", ("长方体和正方体",), ()),
+        ("4 分数的意义和性质", ("分数的意义和性质",), ()),
+        ("5 图形的运动（三）", ("图形的运动(三)",), ()),
+        ("6 分数的加法和减法", ("分数的加法和减法",), ()),
+        ("7 折线统计图", ("折线统计图",), ()),
+        ("8 数学广角-找次品", ("数学广角-找次品", "找次品"), ()),
+        ("9 总复习", ("总复习",), ()),
+    ],
+    (6, "上册"): [
+        ("1 分数乘法", ("分数乘法",), ()),
+        ("2 位置与方向（二）", ("位置与方向(二)",), ()),
+        ("3 分数除法", ("分数除法",), ()),
+        ("4 比", ("比", "这叫作比的基本性质"), ("比的意义", "比的基本性质")),
+        ("5 圆", ("圆",), ("圆的认识",)),
+        ("6 百分数（一）", ("百分数(一)",), ()),
+        ("7 扇形统计图", ("扇形统计图",), ()),
+        ("8 数学广角-数与形", ("数学广角-数与形", "数与形"), ()),
+        ("9 总复习", ("总复习",), ()),
+    ],
+    (6, "下册"): [
+        ("1 负数", ("负数",), ()),
+        ("2 百分数（二）", ("百分数(二)",), ()),
+        ("3 圆柱与圆锥", ("圆柱与圆锥",), ()),
+        ("4 比例", ("比例",), ()),
+        ("5 数学广角-鸽巢问题", ("数学广角-鸽巢问题", "鸽巢问题"), ()),
+        ("6 整理和复习", ("整理和复习",), ("数的认识", "数与代数")),
+    ],
+}
 
 # 针对 30 课核心知识点的离线精选口诀与易错提醒（无 API 时也能保证高质量教学）
 _OFFLINE_CHANTS: dict[str, str] = {
@@ -263,6 +434,30 @@ def _clean_doc_text(raw: str) -> str:
     return "\n".join(kept_lines).strip()
 
 
+def _norm_unit_key(title: str) -> str:
+    """将单元/小节标题归一化为便于匹配人教版单元骨架的键。"""
+    s = (title or "").strip()
+    s = re.sub(r"^\d+[\s.、]+", "", s)
+    s = s.replace("（", "(").replace("）", ")").replace("—", "-").replace("--", "-")
+    s = re.sub(r"\s+", "", s)
+    return s.rstrip("。！？?!:：")
+
+
+def _is_toc_heading(title: str) -> bool:
+    return re.sub(r"\s+", "", title or "") == "目录"
+
+
+def _is_cover_or_back_matter(title: str) -> bool:
+    ns = re.sub(r"\s+", "", title or "")
+    if not ns:
+        return True
+    if ns in ("数学", "后记", "亲爱的同学：", "亲爱的同学", "编者的话", "本册导引"):
+        return True
+    if any(k in ns for k in ("义务教育教科书", "附页", "版权", "封面")):
+        return True
+    return bool(re.match(r"^[一二三四五六]年级[上下]册$", ns))
+
+
 def _is_valid_unit_title(title: str) -> bool:
     t = (title or "").strip()
     if not t or _contains_any(t, _FRONT_MATTER_KEYWORDS) or _contains_any(t, _SPOILER_KEYWORDS):
@@ -278,7 +473,7 @@ def _is_valid_unit_title(title: str) -> bool:
 
 
 def _classify_section(title: str) -> LessonKind | None:
-    """判断小节标题是正课、练习还是碎片噪音（返回 None 表示应过滤）。"""
+    """判断小节标题是正课、练习还是碎片噪音（返回 None 表示应归并到上一节或过滤）。"""
     t = (title or "").strip()
     if not t:
         return None
@@ -286,17 +481,28 @@ def _classify_section(title: str) -> LessonKind | None:
         return None
     if not _CHINESE_CHAR_RE.search(t):
         return None
+    if _ENRICHMENT_SECTION_RE.match(t):
+        return LessonKind.ENRICHMENT
     if any(t.startswith(p) for p in _NOISE_SECTION_PREFIXES):
         return None
-    # 过滤带题号标点或末尾孤立数字的 OCR 习题碎片（如 `看图写出分数。 2`、`1 看图计算。`）
-    if re.search(r"[。！？]\s*\d*$", t) and not _ENRICHMENT_SECTION_RE.match(t):
+    if t.startswith("◎") or t.endswith(("：", ":")):
         return None
-    if re.match(r"^\d+\s+.*(?:看图|计算|填空|涂色|连一连)", t):
+    # 过滤带句子/问句/等式/填空占位符的 OCR 例题与习题碎片
+    if any(ch in t for ch in ("。", "？", "?", "=", "（ ）", "()", "____")):
+        return None
+    if _SPEAKER_BUBBLE_RE.match(t):
+        return None
+    ns = re.sub(r"\s+", "", t).rstrip("。！？?!:：")
+    if ns in _SUBCARD_SECTION_TITLES:
+        return None
+    if re.match(r"^(?:附页|第?\d+\s*页|（\d+）|\(\d+\))", t):
+        return None
+    if _UNIT_VALUE_FRAGMENT_RE.match(t):
+        return None
+    if re.match(r"^\d+\s+.*(?:看图|计算|填空|涂色|连一连|完成|摆一摆|猜数|按要求|按规律|先填|先说|小马|整理)", t):
         return None
     if _EXERCISE_SECTION_RE.match(t):
         return LessonKind.EXERCISE
-    if _ENRICHMENT_SECTION_RE.match(t):
-        return LessonKind.ENRICHMENT
     if len(t) > 26:
         return None
     return LessonKind.LECTURE
@@ -540,81 +746,231 @@ class LessonTutor:
                 (matched_file["file_id"],),
             ).fetchall()
 
-            # 按 (unit_title, section_title) 聚类并合并重复 heading / 子卡片 / 表格 doc_id
+            # 优先使用人教版学期单元骨架做单调顺序切分，兼容：
+            # 1) 扁平 2 级目录（如 四年级下册 全部小节平铺在 bc[1]）；
+            # 2) 目录嵌套型（如 1~2 年级、3 下 U1、4 上 U1 被挂在 `目 录` 下）；
+            # 3) 跨单元嵌套型（如 4 上 U4/U6~U9、6 上 U4~U9、6 下 U5~U6 被挂在上一单元 bc[2] 下）。
+            term_spec = _RENJIAO_TERM_UNITS.get((g_num, sem)) if subject == "数学" else None
             units_order: OrderedDict[str, OrderedDict[str, dict[str, Any]]] = OrderedDict()
 
-            for r in rows:
-                doc = json.loads(r["doc_json"])
-                bc: list[str] = [str(x).strip() for x in (doc.get("breadcrumbs") or []) if str(x).strip()]
-                content = str(doc.get("content") or "")
-                if len(bc) < 2:
-                    continue
-                unit_title = bc[1]
-                if not _is_valid_unit_title(unit_title):
-                    continue
-                if unit_filter and unit_filter not in unit_title:
-                    continue
-                if _contains_any(" ".join(bc), _SPOILER_KEYWORDS):
-                    continue
+            def _add_unit_intro(u_bucket: OrderedDict[str, dict[str, Any]], doc_id: str, path: str, text: str) -> None:
+                entry = u_bucket.setdefault(
+                    "__unit_intro__",
+                    {"kind": LessonKind.LECTURE, "doc_ids": [], "path": path, "has_content": False},
+                )
+                if doc_id not in entry["doc_ids"]:
+                    entry["doc_ids"].append(doc_id)
+                if _clean_doc_text(text):
+                    entry["has_content"] = True
 
-                unit_bucket = units_order.setdefault(unit_title, OrderedDict())
-
-                # 仅单元封面导引节点（len(bc) == 2）不单独作为小节，除非整单元无任何子节
-                if len(bc) == 2:
-                    unit_bucket.setdefault(
-                        "__unit_intro__",
-                        {"kind": LessonKind.LECTURE, "doc_ids": [], "path": " / ".join(bc)},
-                    )["doc_ids"].append(r["doc_id"])
-                    continue
-
-                sec_title = bc[2]
+            def _add_section_doc(
+                u_bucket: OrderedDict[str, dict[str, Any]],
+                sec_title: str,
+                doc_id: str,
+                path: str,
+                text: str,
+            ) -> None:
                 kind = _classify_section(sec_title)
                 if kind is None:
-                    # 碎片标题若含正文，归并到本单元上一节而不是污染课表
-                    if unit_bucket and content.strip():
-                        last_key = next(reversed(unit_bucket))
-                        if r["doc_id"] not in unit_bucket[last_key]["doc_ids"]:
-                            unit_bucket[last_key]["doc_ids"].append(r["doc_id"])
-                    continue
+                    # 碎片标题 / 子卡片（做一做、阅读与理解等）若含正文，归并到本单元上一节而不是污染课表
+                    if u_bucket and text.strip():
+                        last_key = next(reversed(u_bucket))
+                        if doc_id not in u_bucket[last_key]["doc_ids"]:
+                            u_bucket[last_key]["doc_ids"].append(doc_id)
+                        if last_key == "__unit_intro__" and _clean_doc_text(text):
+                            u_bucket[last_key]["has_content"] = True
+                    return
 
                 if not include_exercises and kind == LessonKind.EXERCISE:
-                    continue
+                    return
 
-                entry = unit_bucket.setdefault(
+                entry = u_bucket.setdefault(
                     sec_title,
-                    {"kind": kind, "doc_ids": [], "path": " / ".join(bc[:3])},
+                    {"kind": kind, "doc_ids": [], "path": path},
                 )
-                if r["doc_id"] not in entry["doc_ids"]:
-                    entry["doc_ids"].append(r["doc_id"])
+                if doc_id not in entry["doc_ids"]:
+                    entry["doc_ids"].append(doc_id)
+
+            if term_spec:
+                cur_unit_idx = -1
+
+                def _ensure_unit(idx: int) -> OrderedDict[str, dict[str, Any]]:
+                    return units_order.setdefault(term_spec[idx][0], OrderedDict())
+
+                def _match_next_unit(heading: str, *, allow_explicit_jump: bool = False) -> tuple[int, bool] | None:
+                    nh = _norm_unit_key(heading)
+                    if not nh:
+                        return None
+                    nxt = cur_unit_idx + 1
+                    if nxt < len(term_spec):
+                        _, unit_ms, sec_ms = term_spec[nxt]
+                        if nh in unit_ms:
+                            return (nxt, False)
+                        if nh in sec_ms:
+                            return (nxt, True)
+                    if allow_explicit_jump:
+                        # 仅当标题携带明确单元序号（如 partial DB 中的 `8 分数的初步认识`）时允许跨单元跳跃
+                        m_num = re.match(r"^(\d+)\s+(.+)$", (heading or "").strip())
+                        if m_num:
+                            explicit_num = int(m_num.group(1))
+                            for idx in range(max(0, cur_unit_idx + 1), len(term_spec)):
+                                u_title, unit_ms, _ = term_spec[idx]
+                                if u_title.startswith(f"{explicit_num} ") and nh in unit_ms:
+                                    return (idx, False)
+                    return None
+
+                def _is_cur_unit_banner(heading: str) -> bool:
+                    if cur_unit_idx < 0:
+                        return False
+                    return _norm_unit_key(heading) in term_spec[cur_unit_idx][1]
+
+                for r in rows:
+                    doc = json.loads(r["doc_json"])
+                    bc: list[str] = [str(x).strip() for x in (doc.get("breadcrumbs") or []) if str(x).strip()]
+                    content = str(doc.get("content") or "")
+                    if len(bc) < 2:
+                        continue
+                    if _is_cover_or_back_matter(bc[1]):
+                        continue
+                    if _contains_any(" ".join(bc), _SPOILER_KEYWORDS):
+                        continue
+
+                    doc_id = r["doc_id"]
+                    path = " / ".join(bc[:3])
+
+                    # 情况 A：挂在 `目 录` 下的正文（1~2 年级全书、3 下第 1 单元、4 上第 1 单元）
+                    if _is_toc_heading(bc[1]):
+                        if len(bc) == 2:
+                            continue
+                        h = bc[2]
+                        matched = _match_next_unit(h)
+                        if matched is not None:
+                            cur_unit_idx, is_sec = matched
+                            ub = _ensure_unit(cur_unit_idx)
+                            if is_sec:
+                                _add_section_doc(ub, h, doc_id, path, content)
+                            else:
+                                _add_unit_intro(ub, doc_id, path, content)
+                            continue
+                        if cur_unit_idx < 0:
+                            # 过滤目录页跨列残留卡片（含“总复习/整理和复习”及页码）与页眉例句碎片
+                            clean_c = _clean_doc_text(content)
+                            if any(k in clean_c for k in ("总复习", "整理和复习")) and re.search(r"\b\d{2}\b", clean_c):
+                                continue
+                            if _SPEAKER_BUBBLE_RE.match(h):
+                                continue
+                            # 如 3 下第 1 单元未出现显式单元标题，直接归入第 1 单元导学课
+                            cur_unit_idx = 0
+                            ub = _ensure_unit(cur_unit_idx)
+                            _add_unit_intro(ub, doc_id, path, content)
+                            continue
+                        ub = _ensure_unit(cur_unit_idx)
+                        if _is_cur_unit_banner(h) and not any(k != "__unit_intro__" for k in ub):
+                            _add_unit_intro(ub, doc_id, path, content)
+                        else:
+                            _add_section_doc(ub, h, doc_id, path, content)
+                        continue
+
+                    # 情况 B：bc[1] 命中下一单元边界
+                    m1 = _match_next_unit(bc[1], allow_explicit_jump=True)
+                    if m1 is not None:
+                        cur_unit_idx, is_sec = m1
+                        ub = _ensure_unit(cur_unit_idx)
+                        if len(bc) >= 3:
+                            m2 = _match_next_unit(bc[2])
+                            if m2 is not None:
+                                cur_unit_idx, is_sec2 = m2
+                                ub = _ensure_unit(cur_unit_idx)
+                                if is_sec2:
+                                    _add_section_doc(ub, bc[2], doc_id, path, content)
+                                else:
+                                    _add_unit_intro(ub, doc_id, path, content)
+                            else:
+                                _add_section_doc(ub, bc[2], doc_id, path, content)
+                        else:
+                            if is_sec:
+                                _add_section_doc(ub, bc[1], doc_id, path, content)
+                            else:
+                                _add_unit_intro(ub, doc_id, path, content)
+                        continue
+
+                    if cur_unit_idx < 0:
+                        continue
+
+                    # 情况 C：扁平 2 级目录（如四年级下册）
+                    if len(bc) == 2:
+                        ub = _ensure_unit(cur_unit_idx)
+                        if _is_cur_unit_banner(bc[1]):
+                            # 若该单元首节已先出现（如四年级下册“轴对称”后紧跟单元横幅“图形的运动（二）”），并入当前节避免丢正文
+                            non_intro_keys = [k for k in ub if k != "__unit_intro__"]
+                            if non_intro_keys:
+                                last_sec = non_intro_keys[-1]
+                                if doc_id not in ub[last_sec]["doc_ids"]:
+                                    ub[last_sec]["doc_ids"].append(doc_id)
+                            else:
+                                _add_unit_intro(ub, doc_id, path, content)
+                        else:
+                            _add_section_doc(ub, bc[1], doc_id, path, content)
+                        continue
+
+                    # 情况 D：3/4 级目录（bc[1] 为当前单元，bc[2] 可能是本单元小节，也可能是被吞并的下一单元）
+                    m2 = _match_next_unit(bc[2])
+                    if m2 is not None:
+                        cur_unit_idx, is_sec2 = m2
+                        ub = _ensure_unit(cur_unit_idx)
+                        if is_sec2:
+                            _add_section_doc(ub, bc[2], doc_id, path, content)
+                        else:
+                            _add_unit_intro(ub, doc_id, path, content)
+                    else:
+                        ub = _ensure_unit(cur_unit_idx)
+                        if not _is_cur_unit_banner(bc[1]) and _is_cur_unit_banner(bc[2]):
+                            # 被上一单元吞并的单元后续子卡片（如 `('3 分数除法', '6 百分数（一）', '做一做')`）归入本单元开篇正课
+                            _add_unit_intro(ub, doc_id, path, content)
+                        else:
+                            _add_section_doc(ub, bc[2], doc_id, path, content)
+            else:
+                # 通用兜底路径（非人教版数学或自定义知识库）：按编号 bc[1] 单元聚类
+                for r in rows:
+                    doc = json.loads(r["doc_json"])
+                    bc = [str(x).strip() for x in (doc.get("breadcrumbs") or []) if str(x).strip()]
+                    content = str(doc.get("content") or "")
+                    if len(bc) < 2:
+                        continue
+                    unit_title = bc[1]
+                    if not _is_valid_unit_title(unit_title):
+                        continue
+                    if _contains_any(" ".join(bc), _SPOILER_KEYWORDS):
+                        continue
+                    unit_bucket = units_order.setdefault(unit_title, OrderedDict())
+                    if len(bc) == 2:
+                        _add_unit_intro(unit_bucket, r["doc_id"], " / ".join(bc), content)
+                        continue
+                    _add_section_doc(unit_bucket, bc[2], r["doc_id"], " / ".join(bc[:3]), content)
 
             sem_code = "up" if sem == "上册" else "dn"
             lessons: list[LessonItem] = []
             for u_idx, (unit_title, sec_map) in enumerate(units_order.items(), start=1):
+                if unit_filter and unit_filter not in unit_title:
+                    continue
                 unit_intro = sec_map.pop("__unit_intro__", None)
                 k_keys = self.knowledge_map.map_unit_to_knowledge_keys(g_num, sem, unit_title)
 
-                if not sec_map and unit_intro is not None:
-                    # 整单元未拆出小节时，保留为单元导学课
-                    lessons.append(
-                        LessonItem(
-                            lesson_id=f"g{g_num}_{sem_code}_u{u_idx:02d}_s01",
-                            grade=f"小学{grade_cn}",
-                            semester=sem,
-                            subject=subject,
-                            unit_index=u_idx,
-                            unit_title=unit_title,
-                            section_index=1,
-                            section_title=re.sub(r"^\d+[\s.、]*", "", unit_title) or unit_title,
-                            lesson_kind=LessonKind.LECTURE,
-                            doc_ids=list(dict.fromkeys(unit_intro["doc_ids"])),
-                            knowledge_keys=k_keys,
-                            source_file=matched_file["file_name"],
-                            breadcrumbs_path=unit_intro["path"],
-                        )
+                # 当整单元没有子节、或没有正课子节、或首节不是正课且单元导学含实质正文时，保留单元开篇正课
+                ordered_secs: list[tuple[str, dict[str, Any]]] = []
+                if unit_intro is not None:
+                    has_lecture = any(v["kind"] == LessonKind.LECTURE for v in sec_map.values())
+                    first_kind = next(iter(sec_map.values()))["kind"] if sec_map else None
+                    should_keep_intro = (
+                        not sec_map
+                        or (unit_intro.get("has_content") and (not has_lecture or first_kind != LessonKind.LECTURE))
                     )
-                    continue
+                    if should_keep_intro:
+                        clean_ut = re.sub(r"^\d+[\s.、]*", "", unit_title) or unit_title
+                        ordered_secs.append((clean_ut, unit_intro))
+                ordered_secs.extend(sec_map.items())
 
-                for s_idx, (sec_title, info) in enumerate(sec_map.items(), start=1):
+                for s_idx, (sec_title, info) in enumerate(ordered_secs, start=1):
                     lessons.append(
                         LessonItem(
                             lesson_id=f"g{g_num}_{sem_code}_u{u_idx:02d}_s{s_idx:02d}",

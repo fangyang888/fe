@@ -99,8 +99,24 @@ class _ExtractedFactsPayload(BaseModel):
     facts: list[_ExtractedFactItem] = Field(default_factory=list)
 
 
+ACTIVE_MEMORY_MIN_CONFIDENCE: float = 0.45
+
+_FACT_CHECKLIST_TIPS: dict[str, str] = {
+    "fraction_simplify_check": "算完分数立刻检查：分子分母能不能继续约分成最简分数",
+    "fraction_denom_trap": "同分母分数加减牢记：分母（每份大小）绝对不变，只算分子",
+    "unit_reminder": "应用题与图形题写完数字，立刻补上长度/面积/重量等单位和答句",
+    "perimeter_half_loop": "求长方形周长先算长+宽再整体 ×2，千万别只算半圈",
+    "triangle_div2": "三角形和梯形面积算完底×高，最后一步一定记得 ÷ 2",
+    "english_article_an": "名词前填 a/an 先小声读一遍，元音音素开头必须用 an",
+    "english_capital_punct": "英文写完三查：句首大写、专有名词和 I 大写、句尾标点不漏",
+    "format_unit_simplify": "交卷前 10 秒三查：约分、单位、完整答句（英语查大小写与标点）",
+    "misread_keywords": "动笔前先圈出题目里的“一共/还剩/平均分/半径与直径”等关键词",
+    "computation_careless": "草稿纸对齐数位，算完用逆运算反查一次消灭粗心丢分",
+}
+
+
 class LearnerMemoryManager:
-    """L2 学习者长期画像管理器（支持确定性离线提炼 + 可选 LLM 精细归纳）。"""
+    """L2 学习者长期画像管理器（支持确定性离线提炼 + 正向练习衰减消退 + 可选 LLM 精细归纳）。"""
 
     def __init__(
         self,
@@ -130,9 +146,103 @@ class LearnerMemoryManager:
         *,
         category: str | None = None,
         limit: int = 20,
+        active_only: bool = False,
+        min_confidence: float = ACTIVE_MEMORY_MIN_CONFIDENCE,
     ) -> list[LearnerFact]:
-        rows = self.store.list_learner_facts(student_id, category=category, limit=limit)
-        return [self._to_fact(r) for r in rows]
+        rows = self.store.list_learner_facts(student_id, category=category, limit=max(limit, 40) if active_only else limit)
+        facts = [self._to_fact(r) for r in rows]
+        if active_only:
+            facts = [f for f in facts if f.confidence >= min_confidence][:limit]
+        return facts
+
+    def decay_error_fact(
+        self,
+        student_id: str,
+        fact_key: str,
+        *,
+        delta: float = 0.24,
+        retire_below: float = 0.35,
+        now: datetime | None = None,
+    ) -> LearnerFact | None:
+        """正向做对后降低对应 `error_pattern` 的置信度；低于阈值即自动归档消退（不再反复唠叨）。"""
+        facts = self.list_facts(student_id, category="error_pattern", limit=40)
+        target = next((f for f in facts if f.fact_key == fact_key), None)
+        if target is None:
+            return None
+        new_conf = round(max(0.0, target.confidence - abs(delta)), 3)
+        if new_conf < retire_below:
+            self.store.delete_learner_fact(student_id, target.fact_id)
+            return target.model_copy(update={"confidence": new_conf, "source": "retired_mastered"})
+        return self.upsert_fact(
+            student_id,
+            category="error_pattern",
+            fact_key=target.fact_key,
+            fact_value=target.fact_value,
+            confidence=new_conf,
+            source="decay_positive",
+            now=now,
+        )
+
+    def record_positive_practice(
+        self,
+        student_id: str,
+        *,
+        knowledge_key: str = "",
+        mistake_type: K12MistakeType | None = None,
+        had_unit: bool = False,
+        simplified_ok: bool = False,
+        now: datetime | None = None,
+    ) -> list[LearnerFact]:
+        """学生在某考点/题型独立做对或变式通关后，自动衰减对应易错习惯（L1→L2 演化闭环）。"""
+        keys_to_decay: list[str] = []
+        if mistake_type is not None and mistake_type in _MISTAKE_PATTERN_TEXT:
+            keys_to_decay.append(_MISTAKE_PATTERN_TEXT[mistake_type][0])
+        if simplified_ok or "08_分数" in knowledge_key or "07_分数" in knowledge_key:
+            keys_to_decay.extend(["fraction_simplify_check", "fraction_denom_trap"])
+        if had_unit or "18_平面图形与周长" in knowledge_key or "19_平面图形面积" in knowledge_key:
+            keys_to_decay.append("unit_reminder")
+        if "18_平面图形与周长" in knowledge_key:
+            keys_to_decay.append("perimeter_half_loop")
+        if "19_平面图形面积" in knowledge_key:
+            keys_to_decay.append("triangle_div2")
+        if knowledge_key.startswith("en_"):
+            keys_to_decay.extend(["english_article_an", "english_capital_punct"])
+
+        updated: list[LearnerFact] = []
+        for fkey in dict.fromkeys(keys_to_decay):
+            res = self.decay_error_fact(student_id, fkey, now=now)
+            if res is not None:
+                updated.append(res)
+        return updated
+
+    def get_personalization_hints(self, student_id: str) -> dict[str, Any]:
+        """提炼结构化个性化参数，供离线/在线出题、错题引导与学习规划直接消费。"""
+        active = self.list_facts(student_id, limit=20, active_only=True)
+        interests: list[str] = []
+        active_traps: list[str] = []
+        checklist: list[str] = []
+        hint_styles: list[str] = []
+
+        for f in active:
+            if f.category == "preference":
+                kw = f.fact_key.replace("interest_", "") if f.fact_key.startswith("interest_") else f.fact_value[:16]
+                if kw and kw not in interests:
+                    interests.append(kw)
+            elif f.category == "error_pattern":
+                active_traps.append(f.fact_key)
+                tip = _FACT_CHECKLIST_TIPS.get(f.fact_key) or f.fact_value[:60]
+                if tip not in checklist:
+                    checklist.append(tip)
+            elif f.category == "hint_style":
+                hint_styles.append(f.fact_value)
+
+        return {
+            "interests": interests[:4],
+            "active_traps": active_traps[:5],
+            "pre_submit_checklist": checklist[:4],
+            "hint_styles": hint_styles[:3],
+            "active_facts": active[:8],
+        }
 
     def upsert_fact(
         self,
@@ -179,10 +289,27 @@ class LearnerMemoryManager:
             fb = f"{qr.kid_friendly_feedback} {qr.rewrite_demo} {step_txt}"
             if "未约分" in fb or "最简分数" in fb:
                 specific_signals.append("unsimplified_fraction")
-            if "漏写单位" in fb or "忘记写单位" in fb or "单位" in fb and not qr.is_full_score:
+            if "漏写单位" in fb or "忘记写单位" in fb or ("单位" in fb and not qr.is_full_score):
                 specific_signals.append("missing_unit")
             if any(k in fb for k in ("分母相加", "分母也相加", "把分母也加起来", "分母加起来")):
                 specific_signals.append("denominator_addition")
+            if any(k in fb for k in ("忘乘2", "忘记乘2", "只算了半圈", "只算半圈")) and not qr.is_full_score:
+                specific_signals.append("perimeter_half_loop")
+            if any(k in fb for k in ("忘除以2", "忘记除以2", "漏除以2")) and not qr.is_full_score:
+                specific_signals.append("triangle_div2")
+            if ("元音" in fb or "用 an" in fb or "`an`" in fb) and not qr.is_full_score:
+                specific_signals.append("english_article_an")
+            if ("大写" in fb or "标点" in fb) and not qr.is_full_score and ("英语" in report.subject or "english" in report.subject.lower()):
+                specific_signals.append("english_capital_punct")
+            if qr.is_full_score:
+                for kk in qr.knowledge_keys[:2]:
+                    self.record_positive_practice(
+                        student_id,
+                        knowledge_key=kk,
+                        had_unit=any(u in (qr.student_answer or "") for u in ("厘米", "米", "分米", "平方", "克", "千克")),
+                        simplified_ok="/" in (qr.student_answer or ""),
+                        now=now,
+                    )
 
         for mt, cnt in mistake_counter.most_common(2):
             if mt in _MISTAKE_PATTERN_TEXT:
@@ -232,6 +359,54 @@ class LearnerMemoryManager:
                     fact_key="unit_reminder",
                     fact_value="周长/面积/应用题结尾常漏写单位名称，批改与提示时重点强调“数字后面跟单位”",
                     confidence=0.9,
+                    source="grading_auto",
+                    now=now,
+                )
+            )
+        if "perimeter_half_loop" in specific_signals:
+            written.append(
+                self.upsert_fact(
+                    student_id,
+                    category="error_pattern",
+                    fact_key="perimeter_half_loop",
+                    fact_value="求长方形周长容易只加一条长和宽忘记乘 2，讲解与出题时重点提醒绕满一整圈",
+                    confidence=0.9,
+                    source="grading_auto",
+                    now=now,
+                )
+            )
+        if "triangle_div2" in specific_signals:
+            written.append(
+                self.upsert_fact(
+                    student_id,
+                    category="error_pattern",
+                    fact_key="triangle_div2",
+                    fact_value="求三角形/梯形面积容易忘记最后除以 2，宜用双拼转化图示强化记忆",
+                    confidence=0.9,
+                    source="grading_auto",
+                    now=now,
+                )
+            )
+        if "english_article_an" in specific_signals:
+            written.append(
+                self.upsert_fact(
+                    student_id,
+                    category="error_pattern",
+                    fact_key="english_article_an",
+                    fact_value="元音音素开头单词前易误用 a 而不是 an（如 an apple/egg），出题与提示宜针对性强化",
+                    confidence=0.88,
+                    source="grading_auto",
+                    now=now,
+                )
+            )
+        if "english_capital_punct" in specific_signals:
+            written.append(
+                self.upsert_fact(
+                    student_id,
+                    category="error_pattern",
+                    fact_key="english_capital_punct",
+                    fact_value="英文造句与连词成句易漏句首大写或句尾标点，交卷前需提醒规范三查",
+                    confidence=0.88,
                     source="grading_auto",
                     now=now,
                 )
@@ -362,11 +537,11 @@ class LearnerMemoryManager:
         return written
 
     def build_memory_prompt_block(self, student_id: str, *, max_items: int = 6) -> str:
-        """生成可直接拼接进 System Prompt 的简洁 L2 学习者画像块。"""
-        facts = self.list_facts(student_id, limit=max_items)
+        """生成可直接拼接进 System Prompt 的简洁 L2 学习者画像块（自动过滤已克服消退的低置信度旧习惯）。"""
+        facts = self.list_facts(student_id, limit=max_items, active_only=True)
         if not facts:
             return ""
-        lines = ["【该学生的长期学习画像（L2 Memory，请在讲解与提示中自然贴合）】"]
+        lines = ["【该学生的长期学习画像（L2 Memory，请在讲解、出题与提示中自然贴合）】"]
         for f in facts:
             cat_cn = CATEGORY_LABELS.get(f.category, f.category)
             lines.append(f"- [{cat_cn}] {f.fact_value}")

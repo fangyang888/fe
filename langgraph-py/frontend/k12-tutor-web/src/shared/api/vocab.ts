@@ -1,5 +1,10 @@
 import { apiFetch } from "./client";
-import type { DueVocabResponse, VocabReviewResponse } from "./types";
+import type {
+  DueVocabResponse,
+  GradedStoryPack,
+  StoryWordGlossary,
+  VocabReviewResponse,
+} from "./types";
 
 export function seedUnitVocab(body: {
   student_id: string;
@@ -38,6 +43,42 @@ export function submitVocabReview(body: {
   quality?: number;
 }): Promise<VocabReviewResponse> {
   return apiFetch<VocabReviewResponse>("/api/english/vocab/review", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function generateGradedStory(body: {
+  student_id: string;
+  grade: string;
+  semester: string;
+  unit_hint?: string;
+  custom_words?: string[];
+  max_sentences?: number;
+}): Promise<GradedStoryPack> {
+  return apiFetch<GradedStoryPack>("/api/english/reader/story", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function lookupStoryWord(
+  studentId: string,
+  word: string,
+  meaningCn?: string
+): Promise<StoryWordGlossary> {
+  const sp = new URLSearchParams({ student_id: studentId, word });
+  if (meaningCn) sp.set("meaning_cn", meaningCn);
+  return apiFetch<StoryWordGlossary>(`/api/english/reader/lookup?${sp.toString()}`);
+}
+
+export function quickAddVocabWord(body: {
+  student_id: string;
+  word: string;
+  meaning_cn?: string;
+  unit_key?: string;
+}): Promise<{ record: Record<string, unknown> }> {
+  return apiFetch("/api/english/vocab/quick_add", {
     method: "POST",
     body: JSON.stringify(body),
   });

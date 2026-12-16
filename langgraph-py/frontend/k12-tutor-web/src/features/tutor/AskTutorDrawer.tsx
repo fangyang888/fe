@@ -290,6 +290,25 @@ export function AskTutorDrawer() {
                 </div>
               ))}
 
+              {latestReply && latestReply.graph_relations && latestReply.graph_relations.length > 0 && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/75 px-3 py-2 text-[11px] text-indigo-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                    <span>知识图谱混合召回关联：</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {latestReply.graph_relations.map((rel) => (
+                      <span
+                        key={rel}
+                        className="rounded-md bg-white/90 border border-indigo-200/80 px-2 py-0.5 font-semibold text-indigo-800"
+                      >
+                        {rel}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {latestReply && latestReply.verified_calculations.length > 0 && (
                 <div className="rounded-xl border border-teal-200 bg-teal-50/80 px-3 py-2 text-[11.5px] text-teal-900 flex flex-wrap items-center gap-1.5">
                   <CheckCircle2 className="h-3.5 w-3.5 text-teal-600 shrink-0" />

@@ -42,6 +42,7 @@ from .knowledge_map import (
     get_default_knowledge_map,
     normalize_grade_semester,
 )
+from .learner_memory import LearnerMemoryManager
 from .lesson_tutor import LessonItem
 from .llm import BaseK12LLM, MockK12LLM, ModelTier
 from .math_verifier import normalize_unit, parse_exact_math_value, safe_eval_math_expr
@@ -371,6 +372,8 @@ class GeneratedPaperBundle(BaseModel):
     critic_notes: list[str] = Field(default_factory=list, description="审题闭环与缺口补题质检日志")
     region: str = Field(default=DEFAULT_REGION, description="目标地区风格标签")
     track: str = Field(default=TRACK_SCHOOL_SYNC, description="出题赛道：school_sync | olympiad_math")
+    personalized_checklist: list[str] = Field(default_factory=list, description="结合学生 L2 长期画像生成的交卷前专属自查清单")
+    applied_memory_facts: list[str] = Field(default_factory=list, description="本次出题已注入的 L2 学习画像摘要")
 
 
 def render_student_paper_md(paper: ExamPaper) -> str:
@@ -647,12 +650,14 @@ class QuestionGenerator:
         kb_dir: str | Path | None = DEFAULT_K12_KB_DIR,
         exemplar_bank: ExemplarBank | None = None,
         store: "K12StudyStore | None" = None,
+        memory: LearnerMemoryManager | None = None,
     ) -> None:
         self.llm = llm
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
         self.kb_dir = Path(kb_dir) if kb_dir is not None else None
         self.exemplar_bank = exemplar_bank
         self.store = store
+        self.memory = memory or (LearnerMemoryManager(store, llm=llm) if store is not None else None)
 
     def _retrieve_rag_context(
         self,
@@ -777,13 +782,27 @@ class QuestionGenerator:
         if norm_diff not in ("easy", "standard", "challenge"):
             norm_diff = "standard"
 
-        # 1) 读取历史已做题（用于去重）+ 生成命题蓝图 + 三路 RAG（课本例题 + 概念卡 + 真题母题）
+        # 1) 读取历史已做题（用于去重）+ L2 长期画像 + 命题蓝图 + 三路 RAG（课本例题 + 概念卡 + 真题母题）
         recent_prompts: list[str] = []
         if self.store is not None and student_id:
             try:
                 recent_prompts = self.store.list_recent_question_prompts(student_id, subject=subject, limit=18)
             except Exception:
                 recent_prompts = []
+
+        memory_block = ""
+        personalized_checklist: list[str] = []
+        applied_memory_facts: list[str] = []
+        if self.memory is not None and student_id:
+            try:
+                memory_block = self.memory.build_memory_prompt_block(student_id, max_items=6)
+                hints = self.memory.get_personalization_hints(student_id)
+                personalized_checklist = list(hints.get("pre_submit_checklist") or [])
+                applied_memory_facts = [
+                    f.fact_value for f in (hints.get("active_facts") or [])
+                ][:5]
+            except Exception:
+                memory_block = ""
 
         blueprint = (
             []
@@ -853,6 +872,7 @@ class QuestionGenerator:
                 recent_prompts=recent_prompts,
                 region=eff_region,
                 track=eff_track,
+                memory_block=memory_block,
             )
             if llm_draft is not None and llm_draft.questions:
                 draft_title = title or llm_draft.title or draft_title
@@ -1045,10 +1065,15 @@ class QuestionGenerator:
             for ex in rag_ctx.exemplars
         ]
 
+        student_md = render_student_paper_md(paper)
+        if personalized_checklist:
+            chk_lines = "\n".join(f"- [ ] {c}" for c in personalized_checklist)
+            student_md = f"{student_md}\n\n---\n\n> **⚠️ 交卷前专属自查清单（结合你的近期易错画像）**：\n{chk_lines}"
+
         return GeneratedPaperBundle(
             mode=gen_mode,
             paper=paper,
-            student_paper_md=render_student_paper_md(paper),
+            student_paper_md=student_md,
             teacher_key_md=render_teacher_key_md(
                 paper,
                 common_pitfalls=pitfalls,
@@ -1067,6 +1092,8 @@ class QuestionGenerator:
             critic_notes=critic_notes,
             region=eff_region,
             track=eff_track,
+            personalized_checklist=personalized_checklist,
+            applied_memory_facts=applied_memory_facts,
         )
 
     # ------------------------------------------------------------------
@@ -1283,6 +1310,7 @@ class QuestionGenerator:
         recent_prompts: list[str] | None = None,
         region: str = DEFAULT_REGION,
         track: str = TRACK_SCHOOL_SYNC,
+        memory_block: str = "",
     ) -> tuple[_LLMPaperDraft | None, str, str, str]:
         assert self.llm is not None
         mode_desc = {
@@ -1355,6 +1383,14 @@ class QuestionGenerator:
             context_lines.append("\n【该生近期已做过的题目（严禁雷同或仅改名字照搬）】：")
             for rp in recent_prompts[:8]:
                 context_lines.append(f"  - {rp[:90]}")
+
+        # 注入 L2 长期学习画像（兴趣场景优先 + 易错习惯定向设坑）
+        if memory_block:
+            context_lines.append(
+                "\n"
+                + memory_block
+                + "\n（请在不超纲前提下，将应用题场景自然贴合学生兴趣偏好，并针对其高频易错习惯在 1~2 题中设计恰当的检验关卡）"
+            )
 
         sys_prompt = (
             "你是一位经验丰富的中国小学数学命题教研员，负责命制适合直接打印作答、贴合校内真实考情、零错题且严守年级大纲的高质量考卷。\n"

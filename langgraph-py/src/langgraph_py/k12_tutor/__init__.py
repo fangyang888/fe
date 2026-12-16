@@ -225,6 +225,9 @@ from .store import (
     K12StudyStore,
 )
 from .vocab_trainer import (
+    GradedStoryPack,
+    GradedStorySentence,
+    StoryWordGlossary,
     VocabDictationItem,
     VocabRecord,
     VocabReviewOutcome,
@@ -237,6 +240,7 @@ from .classroom_live import (
     ClassroomMessage,
     ClassroomTurnResult,
     LiveClassroomService,
+    export_lesson_pptx,
     export_lesson_standalone_html,
 )
 from .english_speaking import (
@@ -252,8 +256,10 @@ from .interactive_lab import (
     DEFAULT_LAB_CACHE_DIR,
     InteractiveLabArtifact,
     InteractiveLabService,
+    LabQAReport,
     LabValidationResult,
     validate_lab_html,
+    verify_lab_in_browser,
 )
 from .learner_memory import CATEGORY_LABELS, LearnerFact, LearnerMemoryManager
 from .photo_grader import (

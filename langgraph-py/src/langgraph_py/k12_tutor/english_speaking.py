@@ -20,6 +20,7 @@ import uuid
 from pydantic import BaseModel, Field
 
 from .english_knowledge_map import PrimaryEnglishKnowledgeMap, get_default_english_knowledge_map
+from .english_lesson_tutor import EnglishLessonTutor
 from .english_verifier import levenshtein_distance
 from .knowledge_map import normalize_grade_semester
 from .llm import BaseK12LLM, ModelTier
@@ -82,6 +83,7 @@ class RoleplayScenario(BaseModel):
 class RoleplayTurnReply(BaseModel):
     session_id: str
     scenario_id: str
+    scenario_title: str = ""
     turn_index: int
     max_turns: int
     completed: bool = False
@@ -91,6 +93,8 @@ class RoleplayTurnReply(BaseModel):
     audio_cache_key: str = ""
     grammar_tip_cn: str = ""
     praise_cn: str = ""
+    transcribed_student_reply: str = ""
+    synced_weak_words: list[str] = Field(default_factory=list)
     suggested_replies: list[str] = Field(default_factory=list)
     gamification: dict[str, Any] = Field(default_factory=dict)
 
@@ -101,6 +105,12 @@ class _LLMRoleplayPayload(BaseModel):
     grammar_tip_cn: str = ""
     praise_cn: str = "表达很自然！"
     suggested_replies: list[str] = Field(default_factory=list)
+
+
+class _LLMAudioTurnPayload(BaseModel):
+    transcript: str = ""
+    weak_words: list[str] = Field(default_factory=list)
+    pronunciation_tip_cn: str = ""
 
 
 PEP_ROLEPLAY_SCENARIOS: dict[str, RoleplayScenario] = {
@@ -286,11 +296,17 @@ class EnglishSpeakingCoach:
         llm: BaseK12LLM | None = None,
         tts: K12TTSService | None = None,
         english_km: PrimaryEnglishKnowledgeMap | None = None,
+        lesson_tutor: EnglishLessonTutor | None = None,
     ) -> None:
         self.store = store
         self.llm = llm
         self.tts = tts
         self.en_km = english_km or get_default_english_knowledge_map()
+        self.lesson_tutor = lesson_tutor or EnglishLessonTutor(
+            store=store,
+            tts=tts,
+            knowledge_map=self.en_km,
+        )
         self._roleplay_sessions: dict[str, dict[str, Any]] = {}
 
     def evaluate_speaking(
@@ -394,6 +410,113 @@ class EnglishSpeakingCoach:
     def list_scenarios(self) -> list[dict[str, Any]]:
         return [sc.model_dump(mode="json") for sc in PEP_ROLEPLAY_SCENARIOS.values()]
 
+    def build_unit_scenario(
+        self,
+        *,
+        student_id: str,
+        grade: str | int = 3,
+        semester: str | None = "上册",
+        unit_hint: str = "Unit 1",
+    ) -> RoleplayScenario:
+        """动态为任意 PEP 教材单元生成受控词表情景对话（打破 5 个固定剧本限制）。"""
+        g_num, sem = normalize_grade_semester(grade, semester)
+        g_eff = max(3, g_num)
+        syllabus = self.lesson_tutor.build_syllabus(g_eff, sem, include_exercises=True)
+        low_hint = (unit_hint or "").strip().lower()
+        target = next(
+            (it for it in syllabus if low_hint and (low_hint in it.unit_title.lower() or low_hint in it.section_title.lower())),
+            syllabus[0],
+        )
+        pack = self.lesson_tutor.teach_lesson(
+            student_id=student_id,
+            lesson_or_id=target,
+            grade=g_eff,
+            semester=sem,
+            synthesize_audio=False,
+        )
+        words = [wc.word for wc in pack.step2_word_cards[:6] if wc.word.strip()]
+        word_preview = ", ".join(words[:4]) or "hello, pencil, book"
+        first_line = (
+            pack.step3_dialogue_turns[0].text
+            if pack.step3_dialogue_turns
+            else f"Hi! Let's talk about {target.unit_title}. What do you see?"
+        )
+        first_speaker = pack.step3_dialogue_turns[0].speaker if pack.step3_dialogue_turns else "Sarah"
+        sugg = [t.text for t in pack.step3_dialogue_turns[1:3] if t.text.strip()]
+        if not sugg:
+            sugg = [
+                f"Look! I see {words[0]}." if words else "Hello! Nice to meet you!",
+                f"I like {words[1]} very much!" if len(words) > 1 else "Sounds great!",
+            ]
+
+        slug = re.sub(r"[^a-z0-9]+", "_", f"unit_g{g_eff}_{sem}_{target.unit_title}".lower()).strip("_")[:48]
+        return RoleplayScenario(
+            scenario_id=f"dyn_{slug}",
+            title=f"📘 本单元动态情景 · {target.unit_title}",
+            grade_range=f"小学{g_eff}年级{sem} · {target.unit_title}",
+            unit_hint=target.unit_title,
+            ai_role=first_speaker,
+            ai_voice="kid_girl",
+            student_role="课本小伙伴",
+            setting_cn=f"紧扣 {target.unit_title}（核心词：{word_preview}），按当前年级大纲自由对话！",
+            target_expressions=sugg[:3] + words[:3],
+            opening_line=first_line,
+            opening_cn=f"围绕《{target.unit_title}》开启英语实景互动对话（可按住麦克风直接开口说！）",
+            suggested_replies=sugg[:3],
+            max_turns=4,
+        )
+
+    def _transcribe_roleplay_audio(
+        self,
+        *,
+        audio_base64: str,
+        audio_format: str,
+        target_expressions: list[str],
+    ) -> tuple[str, list[str], str]:
+        """转写情景对话中的学生语音并识别待加固发音词。"""
+        clean_b64 = (audio_base64 or "").strip()
+        if clean_b64.startswith("data:") and "," in clean_b64:
+            clean_b64 = clean_b64.split(",", 1)[1]
+        if not clean_b64:
+            return "", [], ""
+        if self.llm is not None:
+            fmt = (audio_format or "webm").lower().replace("audio/", "")
+            if fmt not in ("wav", "mp3", "webm", "ogg"):
+                fmt = "webm"
+            res = self.llm.complete_structured(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是小学英语口语教练。请听懂学生的英文对话回复并输出 JSON：\n"
+                            '{"transcript": "学生说的英文", "weak_words": ["发音不够清晰或读错的1-2个英文词"], '
+                            '"pronunciation_tip_cn": "一句温柔中文发音小提示（都读得好可留空）"}'
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": f"本场景参考核心表达：{', '.join(target_expressions[:4])}"},
+                            {"type": "input_audio", "input_audio": {"data": clean_b64, "format": fmt}},
+                        ],
+                    },
+                ],
+                _LLMAudioTurnPayload,
+                tier=ModelTier.FAST,
+                max_retries=1,
+                temperature=0.0,
+            )
+            if res.ok and res.parsed is not None and res.parsed.transcript.strip():
+                weak = [
+                    re.sub(r"[^A-Za-z'-]", "", w).lower()
+                    for w in res.parsed.weak_words[:3]
+                    if re.sub(r"[^A-Za-z'-]", "", w)
+                ]
+                return res.parsed.transcript.strip(), weak, res.parsed.pronunciation_tip_cn.strip()
+        # 离线无音频大模型兜底：选一句场景参考表达作为演示回复
+        fallback_line = target_expressions[0] if target_expressions else "Hello! Nice to meet you!"
+        return fallback_line, [], "🎙️ 已收到语音（离线模式使用参考句推进，开启 LLM 可启用实时英文语音识别与纠音）。"
+
     def start_roleplay(
         self,
         *,
@@ -401,15 +524,27 @@ class EnglishSpeakingCoach:
         scenario_id: str = "hello_friends",
         grade: str | int = 3,
         semester: str | None = "上册",
+        unit_hint: str = "",
         synthesize_audio: bool = False,
     ) -> RoleplayTurnReply:
-        sc = PEP_ROLEPLAY_SCENARIOS.get(scenario_id) or PEP_ROLEPLAY_SCENARIOS["hello_friends"]
+        if (scenario_id or "").strip().lower() in ("dynamic_unit", "unit_auto", "auto") or (
+            unit_hint.strip() and scenario_id not in PEP_ROLEPLAY_SCENARIOS
+        ):
+            sc = self.build_unit_scenario(
+                student_id=student_id,
+                grade=grade,
+                semester=semester,
+                unit_hint=unit_hint.strip() or "Unit 1",
+            )
+        else:
+            sc = PEP_ROLEPLAY_SCENARIOS.get(scenario_id) or PEP_ROLEPLAY_SCENARIOS["hello_friends"]
         g_num, sem = normalize_grade_semester(grade, semester)
         allowed_keys = self.en_km.get_grade_allowed_keys(max(3, g_num), sem)
         sid = f"rp_{uuid.uuid4().hex[:10]}"
         sess_payload = {
             "student_id": student_id,
             "scenario_id": sc.scenario_id,
+            "scenario_data": sc.model_dump(mode="json"),
             "grade": f"小学{max(3, g_num)}年级{sem}",
             "allowed_keys": allowed_keys,
             "turn_index": 1,
@@ -424,6 +559,7 @@ class EnglishSpeakingCoach:
         return RoleplayTurnReply(
             session_id=sid,
             scenario_id=sc.scenario_id,
+            scenario_title=sc.title,
             turn_index=1,
             max_turns=sc.max_turns,
             completed=False,
@@ -441,7 +577,9 @@ class EnglishSpeakingCoach:
         *,
         session_id: str,
         student_id: str,
-        student_reply: str,
+        student_reply: str = "",
+        audio_base64: str = "",
+        audio_format: str = "webm",
         scenario_id: str = "hello_friends",
         synthesize_audio: bool = False,
     ) -> RoleplayTurnReply:
@@ -457,10 +595,37 @@ class EnglishSpeakingCoach:
             session_id = init.session_id
             sess = self._roleplay_sessions[session_id]
 
-        sc = PEP_ROLEPLAY_SCENARIOS.get(sess["scenario_id"]) or PEP_ROLEPLAY_SCENARIOS["hello_friends"]
+        raw_sc = sess.get("scenario_data")
+        if isinstance(raw_sc, dict):
+            sc = RoleplayScenario.model_validate(raw_sc)
+        else:
+            sc = PEP_ROLEPLAY_SCENARIOS.get(sess["scenario_id"]) or PEP_ROLEPLAY_SCENARIOS["hello_friends"]
+
+        transcribed_reply = ""
+        weak_words: list[str] = []
+        audio_tip = ""
         reply_clean = (student_reply or "").strip()
+        if not reply_clean and (audio_base64 or "").strip():
+            transcribed_reply, weak_words, audio_tip = self._transcribe_roleplay_audio(
+                audio_base64=audio_base64,
+                audio_format=audio_format,
+                target_expressions=sc.target_expressions,
+            )
+            reply_clean = transcribed_reply
         if not reply_clean:
-            raise ValueError("请先说一句或输入英文回复")
+            raise ValueError("请先按住麦克风说出或输入英文回复")
+
+        # 若识别出发音偏弱词或拼写明显偏差词，自动回流 SM-2 词汇记忆本！
+        synced_weak_words: list[str] = []
+        for ww in weak_words[:3]:
+            if len(ww) >= 2:
+                self.store.upsert_vocab_word(
+                    student_id=student_id,
+                    word=ww,
+                    unit_key=sc.unit_hint or sc.scenario_id,
+                    meaning_cn="口语对话待加固词",
+                )
+                synced_weak_words.append(ww)
 
         sess["history"].append({"role": "user", "content": reply_clean})
         next_turn = int(sess["turn_index"]) + 1
@@ -468,15 +633,15 @@ class EnglishSpeakingCoach:
 
         ai_en = ""
         ai_cn = ""
-        grammar_tip = ""
+        grammar_tip = audio_tip
         praise = "说得很棒！"
         suggestions: list[str] = []
 
         # 基础确定性语法微检查（a + 元音 / 句首小写）
         if re.search(r"\ba\s+[aeiouAEIOU][a-zA-Z]+", reply_clean):
-            grammar_tip = "小提醒：元音音素开头的单词前要用 `an` 哦（如 `an apple` / `an elephant`）。"
+            grammar_tip = (grammar_tip + " " if grammar_tip else "") + "小提醒：元音音素开头的单词前要用 `an` 哦（如 `an apple` / `an elephant`）。"
         elif reply_clean[0].islower():
-            grammar_tip = "小提醒：英文句子开头第一个字母要大写哦！"
+            grammar_tip = (grammar_tip + " " if grammar_tip else "") + "小提醒：英文句子开头第一个字母要大写哦！"
 
         if self.llm is not None:
             res = self.llm.complete_structured(
@@ -509,7 +674,7 @@ class EnglishSpeakingCoach:
                 suggestions = list(res.parsed.suggested_replies)[:3]
 
         if not ai_en:
-            # 离线高质量情景剧本推进
+            # 离线高质量情景剧本推进（兼容 5 套固定场景与任意动态单元场景）
             offline_script: dict[str, list[tuple[str, str, list[str]]]] = {
                 "hello_friends": [
                     ("Nice to meet you! Look, I have a new pencil. What do you have?", "很高兴认识你！看，我有一支新铅笔，你有什么文具？", ["I have a ruler!", "I have a red schoolbag.", "Me too! I have a pencil."]),
@@ -537,7 +702,27 @@ class EnglishSpeakingCoach:
                     ("Have a wonderful weekend! See you on Monday!", "祝你周末愉快！周一见！", []),
                 ],
             }
-            seq = offline_script.get(sc.scenario_id, offline_script["hello_friends"])
+            if sc.scenario_id in offline_script:
+                seq = offline_script[sc.scenario_id]
+            else:
+                unit_tag = sc.unit_hint or "this unit"
+                seq = [
+                    (
+                        f"Great job! Can you tell me more about {unit_tag}?",
+                        f"说得真棒！你能用本单元句型再多说一句关于《{unit_tag}》的话吗？",
+                        list(sc.suggested_replies)[:2] or ["Yes, I like it!", "Look! It is very nice."],
+                    ),
+                    (
+                        "Awesome! You used the unit words so naturally. One more sentence?",
+                        "太厉害啦！你把本单元词汇用得好自然，再来最后一句互动吧！",
+                        ["Thank you! Let's play together!", "See you next time!"],
+                    ),
+                    (
+                        f"Wonderful talk about {unit_tag}! You are a little English star!",
+                        f"关于《{unit_tag}》的英语对话太精彩啦！你真是口语小明星！",
+                        [],
+                    ),
+                ]
             idx = min(len(seq) - 1, max(0, next_turn - 2))
             ai_en, ai_cn, suggestions = seq[idx]
             if completed:
@@ -561,6 +746,7 @@ class EnglishSpeakingCoach:
         return RoleplayTurnReply(
             session_id=session_id,
             scenario_id=sc.scenario_id,
+            scenario_title=sc.title,
             turn_index=next_turn,
             max_turns=sc.max_turns,
             completed=completed,
@@ -570,6 +756,8 @@ class EnglishSpeakingCoach:
             audio_cache_key=audio_key,
             grammar_tip_cn=grammar_tip,
             praise_cn=praise,
+            transcribed_student_reply=transcribed_reply,
+            synced_weak_words=synced_weak_words,
             suggested_replies=suggestions,
             gamification=gamif,
         )

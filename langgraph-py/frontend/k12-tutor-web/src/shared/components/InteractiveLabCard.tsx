@@ -162,10 +162,17 @@ export function InteractiveLabCard({
               </Button>
             )}
 
+            {viewMode === "2d" && lab?.supports_dual_mode && (
+              <Badge variant="default" className="text-[10.5px]">
+                🎬 分步讲解 + 探索双模式
+              </Badge>
+            )}
             {viewMode === "2d" && lab?.verified && (
               <Badge variant="teal" className="text-[10.5px]">
                 <ShieldCheck className="h-3 w-3 mr-1" />
-                安全盲审 & 数值核验
+                {lab.qa_report?.browser_checked
+                  ? "Playwright 实测 + 盲审核验"
+                  : "安全盲审 & 数值核验"}
               </Badge>
             )}
             {viewMode === "2d" && lab?.cached && (
@@ -264,9 +271,28 @@ export function InteractiveLabCard({
                 sandbox="allow-scripts"
                 srcDoc={lab.html}
                 className={`w-full rounded-xl border border-slate-200/90 bg-slate-50 transition-[height] duration-200 ${
-                  expandedCanvas ? "h-[560px]" : "h-[380px]"
+                  expandedCanvas
+                    ? "h-[580px]"
+                    : lab.supports_dual_mode
+                      ? "h-[435px]"
+                      : "h-[380px]"
                 }`}
               />
+              {lab.qa_report?.browser_checked && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-teal-800">
+                  <span className="rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5 font-semibold">
+                    ✓ {lab.qa_report.console_errors.length === 0 ? "0 JS 报错" : `${lab.qa_report.console_errors.length} 处异常`}
+                  </span>
+                  {lab.qa_report.slider_mutated_dom !== null && (
+                    <span className="rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5 font-semibold">
+                      {lab.qa_report.slider_mutated_dom ? "✓ 滑块联动已验" : "⚠ 滑块未联动"}
+                    </span>
+                  )}
+                  <span className="rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5 font-semibold">
+                    {lab.qa_report.svg_overlap_warnings.length === 0 ? "✓ SVG 无重叠" : "⚠ 有重叠提醒"}
+                  </span>
+                </div>
+              )}
               {lab.review_notes.length > 0 && (
                 <div className="text-[11px] text-slate-500 flex flex-wrap gap-2">
                   {lab.review_notes.slice(0, 2).map((n, i) => (

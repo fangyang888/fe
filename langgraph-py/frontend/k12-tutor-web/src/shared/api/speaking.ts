@@ -28,6 +28,7 @@ export function startRoleplay(body: {
   scenario_id: string;
   grade: string;
   semester: string;
+  unit_hint?: string;
   synthesize_audio?: boolean;
 }): Promise<RoleplayTurnReply> {
   return apiFetch<RoleplayTurnReply>("/api/english/roleplay/start", {
@@ -40,7 +41,9 @@ export function submitRoleplayTurn(body: {
   session_id: string;
   student_id: string;
   scenario_id: string;
-  student_reply: string;
+  student_reply?: string;
+  audio_base64?: string;
+  audio_format?: string;
   synthesize_audio?: boolean;
 }): Promise<RoleplayTurnReply> {
   return apiFetch<RoleplayTurnReply>("/api/english/roleplay/turn", {

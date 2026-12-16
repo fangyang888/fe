@@ -44,6 +44,7 @@ from .exemplar_bank import (
     strip_leading_question_number,
 )
 from .knowledge_map import normalize_grade_semester
+from .learner_memory import LearnerMemoryManager
 from .lesson_tutor import LessonItem
 from .llm import BaseK12LLM, MockK12LLM, ModelTier
 from .paper_grader import DEFAULT_K12_KB_DIR, build_default_english_writing_rubric
@@ -236,6 +237,8 @@ class GeneratedEnglishPaperBundle(BaseModel):
     critic_notes: list[str] = Field(default_factory=list, description="质检与缺口补题记录")
     region: str = Field(default=DEFAULT_REGION, description="目标地区考风标签")
     track: str = Field(default=TRACK_SCHOOL_SYNC, description="出题赛道：school_sync | olympiad_english")
+    personalized_checklist: list[str] = Field(default_factory=list, description="结合学生 L2 长期画像生成的英语交卷前自查清单")
+    applied_memory_facts: list[str] = Field(default_factory=list, description="本次英语出题已注入的 L2 学习画像摘要")
 
 
 class _DraftEnglishQuestion(BaseModel):
@@ -331,6 +334,7 @@ class EnglishQuestionGenerator:
         kb_dir: str | Path | None = DEFAULT_K12_KB_DIR,
         exemplar_bank: ExemplarBank | None = None,
         store: "K12StudyStore | None" = None,
+        memory: LearnerMemoryManager | None = None,
     ) -> None:
         self.llm = llm
         self.tts = tts
@@ -338,6 +342,7 @@ class EnglishQuestionGenerator:
         self.kb_dir = Path(kb_dir) if kb_dir is not None else None
         self.exemplar_bank = exemplar_bank
         self.store = store
+        self.memory = memory or (LearnerMemoryManager(store, llm=llm) if store is not None else None)
         self.lesson_tutor = lesson_tutor or EnglishLessonTutor(
             kb_dir=self.kb_dir or DEFAULT_K12_KB_DIR,
             knowledge_map=self.knowledge_map,
@@ -768,6 +773,18 @@ class EnglishQuestionGenerator:
             except Exception:
                 recent_prompts = []
 
+        memory_block = ""
+        personalized_checklist: list[str] = []
+        applied_memory_facts: list[str] = []
+        if self.memory is not None and student_id:
+            try:
+                memory_block = self.memory.build_memory_prompt_block(student_id, max_items=6)
+                hints = self.memory.get_personalization_hints(student_id)
+                personalized_checklist = list(hints.get("pre_submit_checklist") or [])
+                applied_memory_facts = [f.fact_value for f in (hints.get("active_facts") or [])][:5]
+            except Exception:
+                memory_block = ""
+
         norm_diff = (difficulty or "standard").strip().lower()
         if norm_diff not in ("easy", "standard", "challenge"):
             norm_diff = "standard"
@@ -863,6 +880,12 @@ class EnglishQuestionGenerator:
                     user_parts.append(f"  样题{idx_ex}（{ex.question_type.value} · {ex.region}/{ex.track}{trap_p}）：{ex.prompt[:220]}")
             if recent_prompts:
                 user_parts.append("\n【近期已做题干（严禁重复）】：\n" + "\n".join(f"  - {p[:90]}" for p in recent_prompts[:6]))
+            if memory_block:
+                user_parts.append(
+                    "\n"
+                    + memory_block
+                    + "\n（请在不超纲前提下贴合学生兴趣偏好，并在 1~2 题里针对学生易错习惯做规范检验）"
+                )
 
             messages = [
                 {
@@ -1043,10 +1066,15 @@ class EnglishQuestionGenerator:
             for ex in rag_ctx.exemplars
         ]
 
+        en_student_md = render_english_student_paper_md(paper)
+        if personalized_checklist:
+            chk_lines = "\n".join(f"- [ ] {c}" for c in personalized_checklist)
+            en_student_md = f"{en_student_md}\n\n---\n\n> **⚠️ 交卷前专属自查清单（结合你的 L2 学习画像）**：\n{chk_lines}"
+
         return GeneratedEnglishPaperBundle(
             mode=en_mode,
             paper=paper,
-            student_markdown=render_english_student_paper_md(paper),
+            student_markdown=en_student_md,
             teacher_markdown=render_english_teacher_key_md(paper),
             allowed_knowledge_keys=allowed_keys,
             audits=audits,
@@ -1062,4 +1090,6 @@ class EnglishQuestionGenerator:
             critic_notes=critic_notes,
             region=eff_region,
             track=eff_track,
+            personalized_checklist=personalized_checklist,
+            applied_memory_facts=applied_memory_facts,
         )

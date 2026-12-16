@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Award,
+  BookOpen,
   Cloud,
   Download,
   Flame,
@@ -21,6 +22,7 @@ import { fetchAudioStats, syncAudioCloud } from "@/shared/api/tts";
 import { fetchDueVocab, seedUnitVocab } from "@/shared/api/vocab";
 import { useSystemInfo } from "@/shared/hooks/useSystemInfo";
 import { useProfileStore } from "@/shared/stores/useProfileStore";
+import { EnglishGradedReaderPanel } from "./EnglishGradedReaderPanel";
 import { VocabDictationCard } from "./VocabDictationCard";
 
 const QUIZ_MODES = [
@@ -35,7 +37,7 @@ export function VocabPage() {
   const { studentId, grade, semester } = useProfileStore();
   const { data: info } = useSystemInfo();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"vocab" | "speaking">("vocab");
+  const [activeTab, setActiveTab] = useState<"vocab" | "reader" | "speaking">("vocab");
   const [quizMode, setQuizMode] = useState("auto");
   const [unitHint, setUnitHint] = useState("Unit 1");
   const [seeding, setSeeding] = useState(false);
@@ -106,6 +108,14 @@ export function VocabPage() {
           </Button>
           <Button
             size="sm"
+            variant={activeTab === "reader" ? "amber" : "outline"}
+            onClick={() => setActiveTab("reader")}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            错词定制分级伴读
+          </Button>
+          <Button
+            size="sm"
             variant={activeTab === "speaking" ? "teal" : "outline"}
             onClick={() => setActiveTab("speaking")}
           >
@@ -136,6 +146,13 @@ export function VocabPage() {
 
       {activeTab === "speaking" ? (
         <EnglishSpeakingStudio
+          studentId={studentId}
+          grade={grade}
+          semester={semester}
+          ttsLive={ttsLive}
+        />
+      ) : activeTab === "reader" ? (
+        <EnglishGradedReaderPanel
           studentId={studentId}
           grade={grade}
           semester={semester}

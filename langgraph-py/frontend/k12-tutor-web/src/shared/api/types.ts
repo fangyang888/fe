@@ -498,6 +498,8 @@ export interface GenerateExamResponse {
   fallback_reason?: string;
   source_mistake_count?: number;
   exemplars_used?: ExemplarUsedSummary[];
+  personalized_checklist?: string[];
+  applied_memory_facts?: string[];
   kb_references_used?: string[];
   blueprint_summary?: string;
   critic_notes?: string[];
@@ -886,6 +888,8 @@ export interface AskTutorReply {
   detected_knowledge_keys: string[];
   verified_calculations: { expr: string; exact_str: string }[];
   evidence_docs: ChatEvidenceDoc[];
+  graph_relations?: string[];
+  retrieval_mode?: string;
   suggested_followups: string[];
   used_facts: LearnerFact[];
   new_facts_captured: LearnerFact[];
@@ -923,6 +927,17 @@ export interface PhotoGradeResponse {
   new_facts_count: number;
 }
 
+export interface LabQAReport {
+  static_ok: boolean;
+  browser_checked: boolean;
+  browser_ok: boolean;
+  console_errors: string[];
+  slider_mutated_dom: boolean | null;
+  svg_overlap_warnings: string[];
+  visual_review_passed: boolean | null;
+  summary: string;
+}
+
 export interface InteractiveLabArtifact {
   knowledge_key: string;
   title: string;
@@ -931,6 +946,8 @@ export interface InteractiveLabArtifact {
   html: string;
   source: string;
   verified: boolean;
+  supports_dual_mode?: boolean;
+  qa_report?: LabQAReport | null;
   review_notes: string[];
   cached: boolean;
   updated_at: string;
@@ -977,6 +994,7 @@ export interface RoleplayScenario {
 export interface RoleplayTurnReply {
   session_id: string;
   scenario_id: string;
+  scenario_title?: string;
   turn_index: number;
   max_turns: number;
   completed: boolean;
@@ -987,13 +1005,40 @@ export interface RoleplayTurnReply {
   audio_url?: string;
   grammar_tip_cn: string;
   praise_cn: string;
+  transcribed_student_reply?: string;
+  synced_weak_words?: string[];
   suggested_replies: string[];
   gamification?: GamificationProfile;
 }
 
+export interface GradedStorySentence {
+  en: string;
+  cn: string;
+}
+
+export interface StoryWordGlossary {
+  word: string;
+  meaning_cn: string;
+  phonics_segments: PhonicsSegment[];
+  memory_method: string;
+  memory_hook: string;
+  in_vocab_book: boolean;
+}
+
+export interface GradedStoryPack {
+  story_id: string;
+  title: string;
+  grade_label: string;
+  theme: string;
+  target_words: string[];
+  sentences: GradedStorySentence[];
+  glossary: Record<string, StoryWordGlossary>;
+  source: string;
+}
+
 export interface ClassroomMessage {
   msg_id: string;
-  speaker_id: "owl_teacher" | "xiaomihu" | "student" | string;
+  speaker_id: "owl_teacher" | "xiaomihu" | "xueba_peer" | "student" | string;
   speaker_name: string;
   mood: "happy" | "explain" | "confused" | "lightbulb" | "cheer" | string;
   text: string;
@@ -1012,6 +1057,12 @@ export interface ClassroomTurnResult {
   round_count: number;
   misconception_board: string;
   correct_key_idea: string;
+  knowledge_keys?: string[];
+  unit_title?: string;
+  section_title?: string;
+  stage_lab_key?: string;
+  transcribed_explanation?: string;
+  auto_play_queue?: boolean;
   messages: ClassroomMessage[];
   quick_help_chips: string[];
   gamification?: GamificationProfile;

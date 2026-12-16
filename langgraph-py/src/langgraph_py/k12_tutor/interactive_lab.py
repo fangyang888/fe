@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import base64
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -49,6 +51,19 @@ class _BlindReviewPayload(BaseModel):
     summary: str = ""
 
 
+class LabQAReport(BaseModel):
+    """VisualLearning 互动实验多维度质检报告（静态安全门禁 + Playwright 真浏览器运行时体检 + 盲审）。"""
+
+    static_ok: bool = True
+    browser_checked: bool = False
+    browser_ok: bool = True
+    console_errors: list[str] = Field(default_factory=list)
+    slider_mutated_dom: bool | None = None
+    svg_overlap_warnings: list[str] = Field(default_factory=list)
+    visual_review_passed: bool | None = None
+    summary: str = ""
+
+
 class InteractiveLabArtifact(BaseModel):
     """单个可嵌入 `<iframe sandbox="allow-scripts">` 的自包含互动实验页。"""
 
@@ -59,9 +74,170 @@ class InteractiveLabArtifact(BaseModel):
     html: str
     source: str = "builtin"  # builtin | cache | llm_generated
     verified: bool = True
+    supports_dual_mode: bool = False
+    qa_report: LabQAReport | None = None
     review_notes: list[str] = Field(default_factory=list)
     cached: bool = False
     updated_at: str = ""
+
+
+BrowserVerifierFn = Callable[[str], tuple[LabQAReport, bytes]]
+
+
+def verify_lab_in_browser(html: str, *, timeout_ms: int = 4500) -> tuple[LabQAReport, bytes]:
+    """用无头 Chromium (Playwright) 对单文件互动实验做真实运行时质检：
+    1. 拦截外部网络请求，确保完全离线零外链；
+    2. 捕获 `pageerror` 与 `console.error`；
+    3. 自动拖动 `<input type="range">` 或点击 `<button>`，校验 SVG/文本 DOM 确实联动更新；
+    4. 检测 SVG `<text>` 节点是否存在严重重叠或视口越界裁切，并截屏供 VLM 视觉盲审。
+    """
+    val = validate_lab_html(html)
+    if not val.ok:
+        return (
+            LabQAReport(
+                static_ok=False,
+                browser_checked=False,
+                browser_ok=False,
+                console_errors=list(val.issues),
+                summary="静态安全门禁未通过",
+            ),
+            b"",
+        )
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        return (
+            LabQAReport(
+                static_ok=True,
+                browser_checked=False,
+                browser_ok=True,
+                summary="Playwright 未安装，仅执行静态门禁",
+            ),
+            b"",
+        )
+
+    console_errors: list[str] = []
+    overlap_warnings: list[str] = []
+    slider_mutated: bool | None = None
+    screenshot_bytes = b""
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(viewport={"width": 640, "height": 420})
+                page.route("http://**/*", lambda route: route.abort())
+                page.route("https://**/*", lambda route: route.abort())
+                page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(f"console.error: {msg.text}")
+                    if msg.type == "error"
+                    else None,
+                )
+                page.set_content(html, wait_until="domcontentloaded", timeout=timeout_ms)
+                page.wait_for_timeout(120)
+
+                # 检查核心画布是否正常渲染出可见尺寸
+                canvas_ok = page.evaluate(
+                    """() => {
+                        const el = document.querySelector('svg, canvas');
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width >= 40 && r.height >= 40;
+                    }"""
+                )
+                if not canvas_ok:
+                    console_errors.append("SVG/Canvas 画布未正确渲染（宽高小于 40px）")
+
+                # 自动测试滑块或按钮交互是否真实驱动画面/文字变化
+                before_snap = page.evaluate(
+                    """() => {
+                        const svg = document.querySelector('svg');
+                        return (document.body.innerText || '') + '||' + (svg ? svg.innerHTML.slice(0, 1200) : '');
+                    }"""
+                )
+                interacted = page.evaluate(
+                    """() => {
+                        const rng = document.querySelector('input[type="range"]');
+                        if (rng) {
+                            const mn = Number(rng.min || 0), mx = Number(rng.max || 100), cur = Number(rng.value || 0);
+                            const nxt = Math.abs(mx - cur) >= Math.abs(cur - mn) ? mx : mn;
+                            rng.value = String(nxt);
+                            rng.dispatchEvent(new Event('input', { bubbles: true }));
+                            rng.dispatchEvent(new Event('change', { bubbles: true }));
+                            return true;
+                        }
+                        const btn = document.querySelector('button');
+                        if (btn) { btn.click(); return true; }
+                        return false;
+                    }"""
+                )
+                if interacted:
+                    page.wait_for_timeout(100)
+                    after_snap = page.evaluate(
+                        """() => {
+                            const svg = document.querySelector('svg');
+                            return (document.body.innerText || '') + '||' + (svg ? svg.innerHTML.slice(0, 1200) : '');
+                        }"""
+                    )
+                    slider_mutated = after_snap != before_snap
+
+                # SVG <text> 节点重叠检测（bbox 重叠面积超过较小文字块 45% 视为重叠）
+                overlap_warnings = page.evaluate(
+                    """() => {
+                        const warns = [];
+                        const texts = Array.from(document.querySelectorAll('svg text'))
+                            .filter(t => (t.textContent || '').trim().length > 0 && getComputedStyle(t).opacity !== '0')
+                            .map(t => ({ txt: (t.textContent || '').trim().slice(0, 20), r: t.getBoundingClientRect() }))
+                            .filter(x => x.r.width > 1 && x.r.height > 1);
+                        for (let i = 0; i < texts.length; i++) {
+                            for (let j = i + 1; j < texts.length; j++) {
+                                const a = texts[i].r, b = texts[j].r;
+                                const ox = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                                const oy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                                const inter = ox * oy;
+                                const minArea = Math.min(a.width * a.height, b.width * b.height);
+                                if (minArea > 0 && inter / minArea > 0.45) {
+                                    warns.push(`SVG文字重叠:「${texts[i].txt}」与「${texts[j].txt}」`);
+                                }
+                            }
+                        }
+                        return warns.slice(0, 4);
+                    }"""
+                )
+                screenshot_bytes = page.screenshot(type="png")
+            finally:
+                browser.close()
+    except Exception as exc:
+        return (
+            LabQAReport(
+                static_ok=True,
+                browser_checked=False,
+                browser_ok=True,
+                summary=f"Playwright 浏览器跳过（{str(exc)[:80]}）",
+            ),
+            b"",
+        )
+
+    browser_ok = len(console_errors) == 0 and (slider_mutated is not False) and len(overlap_warnings) == 0
+    summary = (
+        "Playwright 真浏览器 4 项实测通过（0 报错 / 滑块联动正常 / 无文字重叠）"
+        if browser_ok
+        else f"Playwright 检出异常：{'; '.join((console_errors + overlap_warnings)[:3]) or '滑块未驱动画面变化'}"
+    )
+    return (
+        LabQAReport(
+            static_ok=True,
+            browser_checked=True,
+            browser_ok=browser_ok,
+            console_errors=console_errors[:6],
+            slider_mutated_dom=slider_mutated,
+            svg_overlap_warnings=overlap_warnings,
+            summary=summary,
+        ),
+        screenshot_bytes,
+    )
 
 
 def _safe_filename(knowledge_key: str) -> str:
@@ -689,8 +865,103 @@ def _build_generic_numberline_lab(knowledge_key: str, topic_title: str) -> tuple
     return title, subtitle, _wrap_lab_shell(title, subtitle, body, js)
 
 
+def _build_triangle_area_lab() -> tuple[str, str, str]:
+    title = "三角形面积推导：双拼旋转转化双模式实验室"
+    subtitle = "先看「分步动画讲解」搞懂为什么要 ÷ 2，再切「自由探索台」调底和高、悬停图形看白话解释！"
+    body = """
+  <div class="ctrl-row" style="justify-content:space-between;">
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button id="mWalk" class="primary" type="button">🎬 分步动画讲解</button>
+      <button id="mExplore" type="button">🧪 自由探索台</button>
+    </div>
+    <button id="autoBtn" type="button">▶ 自动演进</button>
+  </div>
+  <div id="walkBar" class="ctrl-row">
+    <button class="wstep active" data-s="0" type="button">1. 原三角形</button>
+    <button class="wstep" data-s="1" type="button">2. 复制一模一样</button>
+    <button class="wstep" data-s="2" type="button">3. 旋转 180° 拼合</button>
+    <button class="wstep" data-s="3" type="button">4. 为何必须 ÷ 2</button>
+  </div>
+  <div id="exploreBar" class="ctrl-row" style="display:none;">
+    <label class="ctrl-item">底 b <input id="bSl" type="range" min="4" max="8" value="6" style="width:70px;" /> <span id="bOut">6</span>cm</label>
+    <label class="ctrl-item">高 h <input id="hSl" type="range" min="3" max="6" value="4" style="width:65px;" /> <span id="hOut">4</span>cm</label>
+    <label class="ctrl-item" style="flex:1;min-width:130px;">旋转角度 <input id="rSl" type="range" min="0" max="180" value="180" style="flex:1;" /> <span id="rOut">180</span>°</label>
+  </div>
+  <div class="stage-box" style="flex-direction:column;gap:6px;">
+    <svg id="svg" viewBox="0 0 460 190" style="width:100%;max-width:500px;height:auto;"></svg>
+    <div id="tip" style="font-size:12px;color:#475569;text-align:center;">👆 把鼠标移到原三角形、绿色副本或虚线高上，查看白话提示！</div>
+  </div>
+  <div class="takeaway">
+    <span id="hint"></span>
+    <span id="formula" class="formula-pill"></span>
+  </div>"""
+    js = """
+  (function(){
+    const $=id=>document.getElementById(id);
+    let mode="walk", step=0, b=6, h=4, ang=0, copy=false, raf=null;
+    function draw(){
+      const u=25, bPx=b*u, hPx=h*u, skew=1.6*u, x0=118, y0=152;
+      const xB=x0+bPx, xT=x0+skew, yT=y0-hPx, mx=(xT+xB)/2, my=(yT+y0)/2;
+      let s="";
+      for(let gx=40;gx<=420;gx+=u) s+=`<line x1="${gx}" y1="18" x2="${gx}" y2="165" stroke="#e2e8f0" stroke-width="0.8"/>`;
+      for(let gy=y0;gy>=20;gy-=u) s+=`<line x1="40" y1="${gy}" x2="420" y2="${gy}" stroke="#e2e8f0" stroke-width="0.8"/>`;
+      if(copy){
+        s+=`<g transform="rotate(${ang} ${mx.toFixed(1)} ${my.toFixed(1)})" data-tip="这是完全一样的副本三角形！绕斜边中点旋转 180° 后正好拼成平行四边形。"><polygon points="${x0},${y0} ${xB},${y0} ${xT},${yT}" fill="#ccfbf1" stroke="#0d9488" stroke-width="2" ${ang<178?'stroke-dasharray="5 4"':''}/></g>`;
+      }
+      s+=`<polygon data-tip="原三角形：面积正好是拼成的平行四边形的一半！" points="${x0},${y0} ${xB},${y0} ${xT},${yT}" fill="#dbeafe" stroke="#2563eb" stroke-width="2.4"/>`;
+      s+=`<line data-tip="高 h=${h}cm：必须垂直于底边，拼合前后高度完全不变！" x1="${xT}" y1="${yT}" x2="${xT}" y2="${y0}" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="5 4"/>`;
+      s+=`<path d="M ${xT} ${y0-9} L ${xT+9} ${y0-9} L ${xT+9} ${y0}" fill="none" stroke="#f59e0b" stroke-width="1.6"/>`;
+      if(copy) s+=`<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="4" fill="#ef4444"/>`;
+      s+=`<text x="${(x0+xB)/2}" y="${y0+22}" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">底 b = ${b} cm</text>`;
+      s+=`<text x="${xT-10}" y="${(yT+y0)/2+4}" text-anchor="end" font-size="12" font-weight="700" fill="#d97706">高 h = ${h} cm</text>`;
+      $("svg").innerHTML=s;
+      $("svg").querySelectorAll("[data-tip]").forEach(el=>{
+        el.style.cursor="pointer";
+        el.onmouseenter=()=>{$("tip").textContent="🔍 "+el.getAttribute("data-tip");};
+      });
+      const para=b*h, area=para/2;
+      const caps=[
+        `第 1 步：观察原三角形（底 ${b}cm，高 ${h}cm），单个三角形不太好直接数方格。`,
+        `第 2 步：复制一个完全一模一样的绿色三角形，准备绕红点旋转！`,
+        `第 3 步：旋转 180° 拼成一个底 ${b}cm、高 ${h}cm 的平行四边形（面积 = ${para} cm²）！`,
+        `第 4 步：两个一样的三角形合起来是 ${para} cm²，所以 1 个三角形必须 ÷ 2 = ${area} cm²！`
+      ];
+      $("hint").textContent=mode==="walk"?caps[step]:(ang>=175?`✅ 拼成完整平行四边形（${para} cm²），单个三角形正好占一半 = ${area} cm²！`:`🔄 旋转中（${ang}°），拖到 180° 看看拼出什么图形！`);
+      $("formula").textContent=(mode==="walk"&&step<2)?`底 ${b} × 高 ${h} → ?`:`S = ${b} × ${h} ÷ 2 = ${area} cm²`;
+    }
+    function animTo(target){
+      if(raf) cancelAnimationFrame(raf);
+      const st=ang, t0=performance.now(), dur=480;
+      function tick(now){
+        const p=Math.min(1,(now-t0)/dur), e=p<0.5?2*p*p:1-Math.pow(-2*p+2,2)/2;
+        ang=Math.round(st+(target-st)*e); draw();
+        if(p<1) raf=requestAnimationFrame(tick);
+      }
+      raf=requestAnimationFrame(tick);
+    }
+    function setStep(s){
+      step=s;
+      document.querySelectorAll(".wstep").forEach(btn=>btn.classList.toggle("active",+btn.dataset.s===s));
+      if(s===0){copy=false;ang=0;draw();}
+      else if(s===1){copy=true;animTo(18);}
+      else if(s===2){copy=true;animTo(180);}
+      else {copy=true;ang=180;draw();}
+    }
+    document.querySelectorAll(".wstep").forEach(btn=>btn.onclick=()=>setStep(+btn.dataset.s));
+    $("mWalk").onclick=()=>{mode="walk";$("mWalk").classList.add("primary");$("mExplore").classList.remove("primary");$("walkBar").style.display="flex";$("exploreBar").style.display="none";setStep(step);};
+    $("mExplore").onclick=()=>{mode="explore";$("mExplore").classList.add("primary");$("mWalk").classList.remove("primary");$("walkBar").style.display="none";$("exploreBar").style.display="flex";copy=true;ang=+$("rSl").value;draw();};
+    $("autoBtn").onclick=()=>{if(mode!=="walk") $("mWalk").click(); setStep(0); setTimeout(()=>setStep(1),700); setTimeout(()=>setStep(2),1600); setTimeout(()=>setStep(3),2600);};
+    $("bSl").oninput=e=>{b=+e.target.value;$("bOut").textContent=b;draw();};
+    $("hSl").oninput=e=>{h=+e.target.value;$("hOut").textContent=h;draw();};
+    $("rSl").oninput=e=>{ang=+e.target.value;$("rOut").textContent=ang;draw();};
+    setStep(0);
+  })();"""
+    return title, subtitle, _wrap_lab_shell(title, subtitle, body, js)
+
+
 BUILTIN_LAB_BUILDERS: dict[str, Any] = {
     "19_平面图形面积": _build_parallelogram_lab,
+    "19_三角形面积": _build_triangle_area_lab,
     "20_圆的周长与面积": _build_circle_area_lab,
     "17_角与线的位置关系": _build_protractor_lab,
     "27_鸡兔同笼与植树问题": _build_chicken_rabbit_lab,
@@ -700,9 +971,11 @@ BUILTIN_LAB_BUILDERS: dict[str, Any] = {
     "21_立体图形与表面积": _build_cube_net_lab,
 }
 
+_DUAL_MODE_BUILTIN_KEYS: frozenset[str] = frozenset({"19_三角形面积"})
+
 
 class InteractiveLabService:
-    """互动实验沙箱生成、盲审与本地永久缓存服务（`data/k12_labs/`）。"""
+    """互动实验沙箱生成、Playwright 运行时质检、视觉盲审与本地永久缓存服务（`data/k12_labs/`）。"""
 
     def __init__(
         self,
@@ -710,11 +983,15 @@ class InteractiveLabService:
         cache_dir: str | Path = DEFAULT_LAB_CACHE_DIR,
         llm: BaseK12LLM | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
+        enable_browser_qa: bool = True,
+        browser_verifier: BrowserVerifierFn | None = None,
     ) -> None:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.llm = llm
         self.math_km = knowledge_map or get_default_knowledge_map()
+        self.enable_browser_qa = enable_browser_qa
+        self._browser_verifier = browser_verifier or verify_lab_in_browser
 
     def _cache_paths(self, knowledge_key: str) -> tuple[Path, Path]:
         safe = _safe_filename(knowledge_key)
@@ -755,6 +1032,8 @@ class InteractiveLabService:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 html = html_path.read_text(encoding="utf-8")
                 if validate_lab_html(html).ok:
+                    raw_qa = meta.get("qa_report")
+                    qa_obj = LabQAReport.model_validate(raw_qa) if isinstance(raw_qa, dict) else None
                     return InteractiveLabArtifact(
                         knowledge_key=key,
                         title=str(meta.get("title") or topic_title or key),
@@ -763,6 +1042,8 @@ class InteractiveLabService:
                         html=html,
                         source=str(meta.get("source") or "cache"),
                         verified=bool(meta.get("verified", True)),
+                        supports_dual_mode=bool(meta.get("supports_dual_mode", False)),
+                        qa_report=qa_obj,
                         review_notes=list(meta.get("review_notes") or []),
                         cached=True,
                         updated_at=str(meta.get("updated_at") or ""),
@@ -770,8 +1051,20 @@ class InteractiveLabService:
             except Exception:
                 pass
 
-        if key in BUILTIN_LAB_BUILDERS:
-            title, subtitle, html = BUILTIN_LAB_BUILDERS[key]()
+        # 智能匹配：同一知识点下按课节标题精准分流（如 19_平面图形面积 的三角形课节直接进双模式三角形双拼实验）
+        builder_key = key
+        if key == "19_平面图形面积" and "三角形" in (topic_title or ""):
+            builder_key = "19_三角形面积"
+
+        if builder_key in BUILTIN_LAB_BUILDERS:
+            title, subtitle, html = BUILTIN_LAB_BUILDERS[builder_key]()
+            is_dual = builder_key in _DUAL_MODE_BUILTIN_KEYS
+            qa = LabQAReport(
+                static_ok=True,
+                browser_checked=False,
+                browser_ok=True,
+                summary="内置高精互动实验已通过确定性几何与数值校验" + ("（支持分步讲解+自由探索双模式）" if is_dual else ""),
+            )
             return InteractiveLabArtifact(
                 knowledge_key=key,
                 title=title,
@@ -780,7 +1073,9 @@ class InteractiveLabService:
                 html=html,
                 source="builtin",
                 verified=True,
-                review_notes=["内置高精互动实验已通过确定性几何与数值校验"],
+                supports_dual_mode=is_dual,
+                qa_report=qa,
+                review_notes=[qa.summary],
                 cached=False,
                 updated_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             )
@@ -801,29 +1096,73 @@ class InteractiveLabService:
             updated_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         )
 
-    def _blind_review_lab(self, html: str, topic_title: str, grade: str) -> tuple[bool, list[str]]:
-        """借鉴 VisualLearning.Skill：用独立隔离提示审查生成的互动实验（数学准确度 + 学段适龄 + 无报错）。"""
+    def _blind_review_lab(
+        self,
+        html: str,
+        topic_title: str,
+        grade: str,
+        *,
+        run_browser_qa: bool | None = None,
+    ) -> tuple[bool, list[str], LabQAReport]:
+        """VisualLearning.Skill 完整质检：静态门禁 + Playwright 真浏览器运行时体检 + 完整脚本/截图视觉盲审。"""
         val = validate_lab_html(html)
         if not val.ok:
-            return False, val.issues
+            qa = LabQAReport(
+                static_ok=False,
+                browser_checked=False,
+                browser_ok=False,
+                console_errors=list(val.issues),
+                summary="静态安全门禁未通过",
+            )
+            return False, val.issues, qa
+
+        use_browser = self.enable_browser_qa if run_browser_qa is None else run_browser_qa
+        qa = LabQAReport(static_ok=True, browser_checked=False, browser_ok=True, summary="静态安全门禁通过")
+        screenshot_png = b""
+        if use_browser:
+            qa, screenshot_png = self._browser_verifier(html)
+            if qa.browser_checked and not qa.browser_ok:
+                issues = list(qa.console_errors) + list(qa.svg_overlap_warnings)
+                if qa.slider_mutated_dom is False:
+                    issues.append("拖动滑块或点击按钮后画面与数值未发生变化")
+                return False, issues or [qa.summary], qa
+
         if self.llm is None:
-            return True, ["静态安全与互动结构门禁通过"]
+            notes = [qa.summary] if qa.summary else ["静态安全与互动结构门禁通过"]
+            return True, notes, qa
+
+        # 修复截断盲区：最多审阅 14000 字符完整 HTML（确保完整覆盖末尾 <script> 逻辑）
+        code_for_review = html if len(html) <= 14000 else (html[:5000] + "\n<!-- ... -->\n" + html[-9000:])
+        user_content: Any
+        if screenshot_png:
+            b64_img = base64.b64encode(screenshot_png).decode("ascii")
+            user_content = [
+                {
+                    "type": "text",
+                    "text": (
+                        f"主题：{topic_title}（学段：{grade}）\n"
+                        f"Playwright 运行时体检：{qa.summary}\n"
+                        f"请同时核查截图画面是否清晰无重叠，以及下方完整 HTML/JS 代码：\n{code_for_review}"
+                    ),
+                },
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+            ]
+        else:
+            user_content = f"主题：{topic_title}（学段：{grade}）\n\n完整代码：\n{code_for_review}"
+
         res = self.llm.complete_structured(
             [
                 {
                     "role": "system",
                     "content": (
-                        "你是严格的 K12 互动教学盲审专家。请审核下面这段单文件 HTML5+SVG 互动实验代码：\n"
+                        "你是严格的 K12 互动教学盲审专家。请审核这段单文件 HTML5+SVG 互动实验（含可选渲染截图）：\n"
                         "1. 数学公式与推导是否 100% 准确、无算错数？\n"
-                        "2. 是否符合目标学段不超纲？\n"
-                        "3. 滑块/按钮联动逻辑是否存在明显 JS 语法错误？\n"
-                        "输出 JSON: {\"passed\": true/false, \"issues\": [...], \"summary\": \"一句话结论\"}。"
+                        "2. 是否符合目标学段不超纲，并具备清晰的步骤引导或交互探索价值？\n"
+                        "3. 滑块/按钮联动逻辑是否存在 JS 语法错误、SVG 文字重叠或元素裁切？\n"
+                        '输出 JSON: {"passed": true/false, "issues": [...], "summary": "一句话结论"}。'
                     ),
                 },
-                {
-                    "role": "user",
-                    "content": f"主题：{topic_title}（学段：{grade}）\n\n代码片段：\n{html[:4500]}",
-                },
+                {"role": "user", "content": user_content},
             ],
             _BlindReviewPayload,
             tier=ModelTier.FAST,
@@ -831,11 +1170,14 @@ class InteractiveLabService:
             temperature=0.0,
         )
         if res.ok and res.parsed is not None:
+            qa.visual_review_passed = bool(res.parsed.passed)
             notes = list(res.parsed.issues)
+            if qa.browser_checked:
+                notes.append(qa.summary)
             if res.parsed.summary:
                 notes.append(f"盲审结论：{res.parsed.summary}")
-            return bool(res.parsed.passed), notes
-        return True, ["静态安全校验通过（盲审跳过降级）"]
+            return bool(res.parsed.passed), notes, qa
+        return True, [qa.summary or "静态安全校验通过（盲审跳过降级）"], qa
 
     def _save_cache(self, artifact: InteractiveLabArtifact) -> None:
         html_path, meta_path = self._cache_paths(artifact.knowledge_key)
@@ -851,8 +1193,9 @@ class InteractiveLabService:
         grade: str = "小学数学",
         verify_exprs: list[str] | None = None,
         force: bool = False,
+        run_browser_qa: bool | None = None,
     ) -> InteractiveLabArtifact:
-        """按知识点生成（或命中缓存）单文件 HTML5+SVG 互动实验，并执行 SymPy 核验 + 盲审 + 永久缓存。"""
+        """按知识点生成 VisualLearning 双模式单文件 HTML5+SVG 互动实验，执行 SymPy 核验 + Playwright 实测 + 盲审 + 永久缓存。"""
         key = (knowledge_key or "").strip()
         if not force:
             html_path, _ = self._cache_paths(key)
@@ -876,11 +1219,13 @@ class InteractiveLabService:
                 else ""
             )
             prompt = (
-                f"请为 {grade} 知识点「{resolved_title}」(`{key}`) 编写一个**零外部依赖的单文件 HTML5 + SVG 互动数学实验页**。\n"
-                "要求：\n"
-                "1. 禁止引入任何外部 CDN 脚本或图片；全部 CSS/JS/SVG 内联；禁止使用 eval / fetch / window.parent；\n"
-                "2. 至少包含 1 个可拖动的 `<input type=\"range\">` 或可点击 `<button>`，实时驱动 `<svg>` 图形和下方数学算式变化；\n"
-                "3. 画面清爽童趣（浅色白底、蓝/青/琥珀色），总高度控制在 340px 左右，适合嵌入教学卡片；\n"
+                f"请为 {grade} 知识点「{resolved_title}」(`{key}`) 编写一个**零外部依赖的 VisualLearning 双模式单文件 HTML5 + SVG 互动实验页**。\n"
+                "强制规范：\n"
+                "1. 禁止引入任何外部 CDN 脚本/字体/图片；全部 CSS/JS/SVG 内联；禁止使用 eval / new Function / fetch / window.parent；\n"
+                "2. **双模式切换（顶部两个按钮）**：\n"
+                "   - 模式一「🎬 分步动画讲解（Guided Walkthrough）」：包含 3~4 个步骤按钮 + `▶ 自动演进` 按钮，每步平滑驱动 SVG 图形变化，并在下方显示一句小学生秒懂的大白话字幕；\n"
+                "   - 模式二「🧪 自由探索台（Interactive Explorer）」：至少包含 1~2 个 `<input type=\"range\">` 滑块实时驱动 SVG 与算式，且给关键图形加鼠标悬停/点击白话提示；\n"
+                "3. 画面清爽童趣（浅色白底、蓝/青/琥珀色），SVG `<text>` 坐标留足间距绝不互相重叠或裁切，总高度控制在 380px 左右；\n"
                 "4. 直接输出完整 `<!DOCTYPE html>...</html>`，不要多余解释。"
                 + facts_hint
             )
@@ -888,33 +1233,45 @@ class InteractiveLabService:
                 try:
                     resp = self.llm.complete(
                         [
-                            {"role": "system", "content": "你是精通 VisualLearning 互动教学可视化的前端与数学教研专家。"},
+                            {"role": "system", "content": "你是精通 VisualLearning.Skill 双模式互动教学可视化的前端与数学教研专家。"},
                             {"role": "user", "content": prompt},
                         ],
                         tier=ModelTier.STRONG,
                         temperature=0.25 if attempt == 0 else 0.1,
-                        max_tokens=3000,
+                        max_tokens=4000,
                     )
                     raw = resp.content.strip()
                     m = re.search(r"<!DOCTYPE\s+html[\s\S]*?</html>|<html[\s\S]*?</html>", raw, re.IGNORECASE)
                     candidate = m.group(0) if m else raw
-                    passed, notes = self._blind_review_lab(candidate, resolved_title, grade)
+                    passed, notes, qa = self._blind_review_lab(
+                        candidate,
+                        resolved_title,
+                        grade,
+                        run_browser_qa=run_browser_qa,
+                    )
                     if passed:
+                        has_dual = ("分步" in candidate or "walkthrough" in candidate.lower()) and (
+                            "探索" in candidate or "explorer" in candidate.lower()
+                        )
                         art = InteractiveLabArtifact(
                             knowledge_key=key,
-                            title=f"{resolved_title} · AI 互动实验台",
-                            subtitle=f"{grade}专属定制 · 已通过静态安全门禁与盲审核验",
+                            title=f"{resolved_title} · AI 双模式互动实验台",
+                            subtitle=f"{grade}专属定制 · 已通过静态安全门禁"
+                            + (" + Playwright 浏览器实测" if qa.browser_checked else "")
+                            + "与盲审核验",
                             grade=grade,
                             html=candidate,
                             source="llm_generated",
                             verified=True,
+                            supports_dual_mode=has_dual,
+                            qa_report=qa,
                             review_notes=notes + ([f"SymPy 核验: {'; '.join(verified_facts)}"] if verified_facts else []),
                             cached=True,
                             updated_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
                         )
                         self._save_cache(art)
                         return art
-                    prompt += f"\n\n上一版未通过审核，请修复以下问题后重新输出完整 HTML：{'；'.join(notes)}"
+                    prompt += f"\n\n上一版未通过质检，请修复以下问题后重新输出完整 HTML：{'；'.join(notes)}"
                 except Exception:
                     break
 

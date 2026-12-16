@@ -60,10 +60,14 @@ export function EnglishSpeakingStudio({
 
   // Part B: Roleplay state
   const [selectedScenario, setSelectedScenario] = useState("hello_friends");
+  const [dynamicUnitHint, setDynamicUnitHint] = useState("Unit 1");
   const [rpTurn, setRpTurn] = useState<RoleplayTurnReply | null>(null);
   const [rpLog, setRpLog] = useState<RoleplayLogItem[]>([]);
   const [rpInput, setRpInput] = useState("");
   const [rpLoading, setRpLoading] = useState(false);
+  const [rpRecording, setRpRecording] = useState(false);
+  const rpRecRef = useRef<MediaRecorder | null>(null);
+  const rpChunksRef = useRef<Blob[]>([]);
 
   const scenariosQuery = useQuery({
     queryKey: ["roleplay-scenarios"],
@@ -126,7 +130,10 @@ export function EnglishSpeakingStudio({
     }
   };
 
-  const handleStartRoleplay = async (scenarioId = selectedScenario) => {
+  const handleStartRoleplay = async (
+    scenarioId = selectedScenario,
+    unitHintOverride?: string
+  ) => {
     setSelectedScenario(scenarioId);
     setRpLoading(true);
     try {
@@ -135,6 +142,7 @@ export function EnglishSpeakingStudio({
         scenario_id: scenarioId,
         grade,
         semester,
+        unit_hint: unitHintOverride,
         synthesize_audio: ttsLive,
       });
       setRpTurn(res);
@@ -146,6 +154,7 @@ export function EnglishSpeakingStudio({
           cn: res.ai_reply_cn,
         },
       ]);
+      void playSpeech(res.ai_reply_en, { voice: "kid_girl", rate: 0.95, ttsLive });
     } catch (err) {
       toast.error(`开启情景对话失败：${(err as Error).message}`);
     } finally {
@@ -153,33 +162,62 @@ export function EnglishSpeakingStudio({
     }
   };
 
-  const handleSendRoleplay = async (overrideReply?: string) => {
+  const handleSendRoleplay = async (opts?: {
+    overrideReply?: string;
+    audioBase64?: string;
+    audioFormat?: string;
+  }) => {
     if (!rpTurn) return;
-    const text = (overrideReply ?? rpInput).trim();
-    if (!text) return;
+    const text = (opts?.overrideReply ?? rpInput).trim();
+    const audioB64 = opts?.audioBase64 || "";
+    if (!text && !audioB64) return;
     setRpLoading(true);
-    setRpLog((prev) => [...prev, { role: "student", speaker: "我", en: text }]);
-    setRpInput("");
+    const optimisticIdx = rpLog.length;
+    setRpLog((prev) => [
+      ...prev,
+      {
+        role: "student",
+        speaker: audioB64 ? "🎙️ 我（语音）" : "我",
+        en: text || "🎙️ 正在听写你的英语回复...",
+      },
+    ]);
+    if (!audioB64) setRpInput("");
     try {
       const next = await submitRoleplayTurn({
         session_id: rpTurn.session_id,
         student_id: studentId,
         scenario_id: rpTurn.scenario_id,
-        student_reply: text,
+        student_reply: text || undefined,
+        audio_base64: audioB64 || undefined,
+        audio_format: opts?.audioFormat,
         synthesize_audio: ttsLive,
       });
       setRpTurn(next);
-      setRpLog((prev) => [
-        ...prev,
-        {
-          role: "ai",
-          speaker: next.ai_speaker,
-          en: next.ai_reply_en,
-          cn: next.ai_reply_cn,
-          tip: next.grammar_tip_cn || next.praise_cn,
-        },
-      ]);
+      setRpLog((prev) => {
+        const patched = prev.map((it, idx) =>
+          idx === optimisticIdx && next.transcribed_student_reply
+            ? { ...it, en: next.transcribed_student_reply }
+            : it
+        );
+        return [
+          ...patched,
+          {
+            role: "ai",
+            speaker: next.ai_speaker,
+            en: next.ai_reply_en,
+            cn: next.ai_reply_cn,
+            tip: next.grammar_tip_cn || next.praise_cn,
+          },
+        ];
+      });
+      void playSpeech(next.ai_reply_en, { voice: "kid_girl", rate: 0.95, ttsLive });
       queryClient.invalidateQueries({ queryKey: ["system-info"] });
+      if (next.synced_weak_words && next.synced_weak_words.length > 0) {
+        queryClient.invalidateQueries({ queryKey: ["vocab-due"] });
+        toast.info(
+          `📒 已自动将发音待加固词「${next.synced_weak_words.join("、")}」加入 SM-2 单词本！`
+        );
+      }
       if (next.completed) {
         toast.success("🎭 情景对话通关！获得 +20 XP & ⭐⭐");
       }
@@ -187,6 +225,48 @@ export function EnglishSpeakingStudio({
       toast.error(`对话发送失败：${(err as Error).message}`);
     } finally {
       setRpLoading(false);
+    }
+  };
+
+  const toggleRoleplayRecording = async () => {
+    if (rpRecording && rpRecRef.current) {
+      rpRecRef.current.stop();
+      setRpRecording(false);
+      return;
+    }
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      toast.info("当前浏览器不支持麦克风录制，可直接输入或点选参考句子回复！");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      rpChunksRef.current = [];
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) rpChunksRef.current.push(e.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(rpChunksRef.current, {
+          type: rec.mimeType || "audio/webm",
+        });
+        const reader = new FileReader();
+        reader.onload = () => {
+          void handleSendRoleplay({
+            audioBase64: String(reader.result || ""),
+            audioFormat: "webm",
+          });
+        };
+        reader.readAsDataURL(blob);
+      };
+      rec.start();
+      rpRecRef.current = rec;
+      setRpRecording(true);
+    } catch {
+      toast.error("无法访问麦克风，请检查浏览器权限。");
     }
   };
 
@@ -318,6 +398,31 @@ export function EnglishSpeakingStudio({
           </CardTitle>
         </CardHeader>
         <CardContent className="pt-4 space-y-3">
+          {/* Dynamic unit scenario generator */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-teal-200/80 bg-teal-50/40 px-2.5 py-2">
+            <span className="text-[11px] font-bold text-teal-800">
+              📘 按当前教材单元动态生成：
+            </span>
+            <Input
+              value={dynamicUnitHint}
+              onChange={(e) => setDynamicUnitHint(e.target.value)}
+              placeholder="如 Unit 3 / Weather"
+              className="h-7 w-36 bg-white text-xs"
+            />
+            <Button
+              size="sm"
+              variant="teal"
+              className="h-7 text-[11px]"
+              disabled={rpLoading}
+              onClick={() =>
+                handleStartRoleplay("dynamic_unit", dynamicUnitHint.trim() || "Unit 1")
+              }
+            >
+              <Sparkles className="h-3 w-3" />
+              动态开启本单元情景
+            </Button>
+          </div>
+
           <div className="flex flex-wrap gap-1.5">
             {scenarios.map((sc) => (
               <button
@@ -395,7 +500,7 @@ export function EnglishSpeakingStudio({
                       key={s}
                       type="button"
                       disabled={rpLoading}
-                      onClick={() => handleSendRoleplay(s)}
+                      onClick={() => handleSendRoleplay({ overrideReply: s })}
                       className="rounded-full border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 cursor-pointer"
                     >
                       💬 {s}
@@ -405,15 +510,32 @@ export function EnglishSpeakingStudio({
               )}
 
               {!rpTurn.completed ? (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant={rpRecording ? "destructive" : "amber"}
+                    disabled={rpLoading}
+                    onClick={toggleRoleplayRecording}
+                    title="点击录音开口说英语，系统自动识别并把待加固词同步进 SM-2 单词本"
+                  >
+                    {rpRecording ? (
+                      <>
+                        <Square className="h-3.5 w-3.5" /> 停止并发送
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="h-3.5 w-3.5" /> 语音回复
+                      </>
+                    )}
+                  </Button>
                   <Input
                     value={rpInput}
                     onChange={(e) => setRpInput(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") handleSendRoleplay();
                     }}
-                    placeholder="用英语回复小伙伴，或点上方句子模仿..."
-                    className="flex-1 text-xs"
+                    placeholder="或用键盘输入英语回复、点击上方参考句子..."
+                    className="flex-1 min-w-[160px] text-xs"
                   />
                   <Button
                     size="sm"

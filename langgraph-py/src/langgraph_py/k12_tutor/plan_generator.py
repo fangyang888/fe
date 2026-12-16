@@ -18,6 +18,7 @@ from .english_knowledge_map import (
     get_default_english_knowledge_map,
 )
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map
+from .learner_memory import LearnerMemoryManager
 from .llm import BaseK12LLM, ModelTier
 from .schemas import DailyTask, K12MistakeType, MistakeRecord, StudentMastery, StudyPlan
 from .store import K12StudyStore
@@ -88,11 +89,13 @@ class StudyPlanGenerator:
         llm: BaseK12LLM | None = None,
         knowledge_map: PrimaryMathKnowledgeMap | None = None,
         english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
+        memory: LearnerMemoryManager | None = None,
     ) -> None:
         self.store = store
         self.llm = llm
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
         self.english_knowledge_map = english_knowledge_map or get_default_english_knowledge_map()
+        self.memory = memory or LearnerMemoryManager(store, llm=llm)
 
     def generate_plan(
         self,
@@ -249,6 +252,18 @@ class StudyPlanGenerator:
             dominant_profile=dominant_profile,
             due_mistakes=due_mistakes,
         )
+
+        # 融合 L2 长期学习画像（兴趣类比 + 活跃易错习惯专项自查）
+        mem_hints = self.memory.get_personalization_hints(student_id)
+        if mem_hints.get("interests"):
+            interest_str = "、".join(mem_hints["interests"][:3])
+            diagnosis += f"（已结合孩子的兴趣画像「{interest_str}」优先设计生活类比与激励方式）"
+            parent_guidance.append(
+                f"【兴趣激励加分】孩子对「{interest_str}」兴趣浓厚，在家讲例题或打卡奖励时可多用相关小故事类比，更容易主动投入！"
+            )
+        if mem_hints.get("pre_submit_checklist"):
+            top_chk = mem_hints["pre_submit_checklist"][0]
+            parent_guidance.append(f"【L2 长期画像重点盯防】{top_chk}。")
 
         # 若配置了 LLM，可用 FAST 档做一句话润色（保持结构与拓扑顺序 100% 不变）
         if self.llm is not None:
@@ -565,6 +580,13 @@ class StudyPlanGenerator:
             "【第 2 分钟 · 角色配音互动】打开今日 PEP 课文对话，点击“隐藏一个角色”，家长点播一句、孩子脱口接下一句，把英语变成亲子小游戏！",
             "【第 3 分钟 · 三查口令收尾】检查连词成句或写话时只问一句：“句首大写了吗？人名和 I 大写了吗？句尾标点加上了吗？”",
         ]
+        mem_hints = self.memory.get_personalization_hints(student_id)
+        if mem_hints.get("interests"):
+            interest_str = "、".join(mem_hints["interests"][:3])
+            diagnosis += f"（已结合孩子兴趣偏好「{interest_str}」推荐趣味伴读与对话话题）"
+            parent_guidance.append(
+                f"【兴趣延展】可用「{interest_str}」主题开启英语定制分级伴读或情景对话，让孩子在熟悉话题里轻松复现本周生词！"
+            )
 
         plan = StudyPlan(
             plan_id=f"en_plan_{uuid.uuid4().hex[:10]}",

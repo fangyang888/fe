@@ -24,6 +24,7 @@ from .english_knowledge_map import (
 from .english_lesson_tutor import EnglishLessonTutor
 from .english_question_gen import EnglishQuestionGenMode, EnglishQuestionGenerator
 from .knowledge_map import PrimaryMathKnowledgeMap, get_default_knowledge_map
+from .learner_memory import LearnerMemoryManager
 from .lesson_tutor import HintResponse, LessonTutor
 from .llm import BaseK12LLM, ModelTier
 from .paper_grader import DEFAULT_K12_KB_DIR, K12PaperGrader
@@ -172,9 +173,11 @@ class MistakeCoach:
         english_knowledge_map: PrimaryEnglishKnowledgeMap | None = None,
         english_tutor: EnglishLessonTutor | None = None,
         english_question_gen: EnglishQuestionGenerator | None = None,
+        memory: LearnerMemoryManager | None = None,
     ) -> None:
         self.store = store
         self.llm = llm
+        self.memory = memory or LearnerMemoryManager(store, llm=llm)
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
         self.english_knowledge_map = english_knowledge_map or get_default_english_knowledge_map()
         self.tutor = tutor or LessonTutor(kb_dir=kb_dir, llm=llm, store=store, knowledge_map=self.knowledge_map)
@@ -354,9 +357,11 @@ class MistakeCoach:
         """根据错题知识点与错因，提炼 1 句朗朗上口的避坑口诀。"""
         if self.llm is not None:
             orig_prompt = mistake.question_snapshot.get("prompt", "")
+            mem_block = self.memory.build_memory_prompt_block(mistake.student_id, max_items=4)
             sys_prompt = (
                 f"你是温和的{grade}数学老师。学生刚订正了一道错题，请提炼 1 句简短押韵、容易记住的"
                 "个人避坑口诀（不超过 45 字）。只输出纯 JSON：`{\"pitfall_note\": \"...\"}`。"
+                + (f"\n{mem_block}" if mem_block else "")
             )
             usr_prompt = (
                 f"知识点：{mistake.knowledge_key}\n"
@@ -449,12 +454,27 @@ class MistakeCoach:
                 now=now,
             )
             eff = updated or mistake
+            # 变式题独立通关后，自动衰减对应易错习惯置信度（L1→L2 演化闭环）
+            decayed = self.memory.record_positive_practice(
+                mistake.student_id,
+                knowledge_key=mistake.knowledge_key,
+                mistake_type=mistake.mistake_type,
+                had_unit=bool(variant_question.require_unit),
+                simplified_ok="/" in (student_answer or ""),
+                now=now,
+            )
+            decay_note = (
+                f"\n- **长期画像进化**：该类易错习惯风险已随本次通关自动下调（更新 {len(decayed)} 条 L2 记忆）。"
+                if decayed
+                else ""
+            )
             summary = (
                 f"### 🎉 三步消错通关！（`{eff.knowledge_key}`）\n"
                 f"- **变式题**：{variant_question.prompt}\n"
                 f"- **你的作答**：`{student_answer}`（✅ {grading.awarded_score:g}/{grading.max_score:g} 满分）\n"
                 f"- **专属避坑口诀**：> {eff.pitfall_note or '细心审题，规范作答！'}\n"
                 f"- **遗忘曲线排期**：状态已更新为 `MASTERED`（复测阶段 `stage={eff.review_stage}`），下次巩固复测时间：`{eff.next_review_at}`。"
+                + decay_note
             )
             return VariantVerifyOutcome(
                 mistake=eff,

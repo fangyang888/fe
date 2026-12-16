@@ -534,6 +534,21 @@ export function ExamPage() {
             )}
 
             {examData &&
+              examData.personalized_checklist &&
+              examData.personalized_checklist.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950 space-y-1.5">
+                  <div className="font-extrabold flex items-center gap-1.5 text-amber-900">
+                    <span>🧠 结合你的 L2 长期画像 · 交卷前专属自查清单</span>
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11.5px] text-amber-900/90">
+                    {examData.personalized_checklist.map((tip, i) => (
+                      <li key={i}>{tip}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+            {examData &&
               (examData.blueprint_summary ||
                 (examData.exemplars_used && examData.exemplars_used.length > 0) ||
                 (examData.kb_references_used && examData.kb_references_used.length > 0)) && (

@@ -50,7 +50,7 @@ from .auth import (
     K12AuthManager,
     K12SecurityConfig,
 )
-from .classroom_live import LiveClassroomService, export_lesson_standalone_html
+from .classroom_live import LiveClassroomService, export_lesson_pptx, export_lesson_standalone_html
 from .english_knowledge_map import (
     PRIMARY_ENGLISH_TOPICS,
     PrimaryEnglishKnowledgeMap,
@@ -434,6 +434,7 @@ def _quota_group_for_path(path: str, method: str) -> str | None:
         "/api/lab/generate",
         "/api/classroom/turn",
         "/api/english/roleplay/turn",
+        "/api/english/reader/story",
         "/api/exam/generate",
     ):
         return "llm"
@@ -636,6 +637,7 @@ def create_k12_web_app(
         if exemplar_bank is not None
         else ExemplarBank(kb_dir=resolved_kb_dir, math_knowledge_map=km, english_knowledge_map=ekm)
     )
+    memory_mgr = LearnerMemoryManager(active_store, llm=resolved_llm)
     paper_ingestor = PastPaperIngestor(active_exemplar_bank, llm=resolved_exam_llm)
     qgen = QuestionGenerator(
         llm=resolved_exam_llm,
@@ -643,6 +645,7 @@ def create_k12_web_app(
         kb_dir=resolved_kb_dir,
         exemplar_bank=active_exemplar_bank,
         store=active_store,
+        memory=memory_mgr,
     )
     en_qgen = EnglishQuestionGenerator(
         llm=resolved_exam_llm,
@@ -652,8 +655,15 @@ def create_k12_web_app(
         kb_dir=resolved_kb_dir,
         exemplar_bank=active_exemplar_bank,
         store=active_store,
+        memory=memory_mgr,
     )
-    vocab_trainer = VocabTrainer(store=active_store, lesson_tutor=en_tutor, tts=active_tts)
+    vocab_trainer = VocabTrainer(
+        store=active_store,
+        lesson_tutor=en_tutor,
+        tts=active_tts,
+        llm=resolved_llm,
+        memory=memory_mgr,
+    )
     grader = K12PaperGrader(
         kb_dir=resolved_kb_dir,
         llm=resolved_exam_llm,
@@ -673,6 +683,7 @@ def create_k12_web_app(
         english_knowledge_map=ekm,
         english_tutor=en_tutor,
         english_question_gen=en_qgen,
+        memory=memory_mgr,
     )
     expander = KnowledgeExpander(
         kb_dir=resolved_kb_dir,
@@ -685,6 +696,7 @@ def create_k12_web_app(
         llm=resolved_llm,
         knowledge_map=km,
         english_knowledge_map=ekm,
+        memory=memory_mgr,
     )
     storyboard_gen = StoryboardGenerator(
         kb_dir=resolved_kb_dir,
@@ -700,7 +712,6 @@ def create_k12_web_app(
     video_jobs: dict[str, dict[str, Any]] = {}
     video_jobs_lock = threading.Lock()
 
-    memory_mgr = LearnerMemoryManager(active_store, llm=resolved_llm)
     photo_grader = PhotoPaperGrader(
         grader=grader,
         llm=resolved_exam_llm,
@@ -727,6 +738,7 @@ def create_k12_web_app(
         llm=resolved_llm,
         tts=active_tts,
         english_km=ekm,
+        lesson_tutor=en_tutor,
     )
     classroom_svc = LiveClassroomService(
         store=active_store,
@@ -1156,6 +1168,8 @@ def create_k12_web_app(
                     "critic_notes": en_bundle.critic_notes,
                     "region": en_bundle.region,
                     "track": en_bundle.track,
+                    "personalized_checklist": en_bundle.personalized_checklist,
+                    "applied_memory_facts": en_bundle.applied_memory_facts,
                 }
             )
 
@@ -1207,6 +1221,8 @@ def create_k12_web_app(
                 "critic_notes": bundle.critic_notes,
                 "region": bundle.region,
                 "track": bundle.track,
+                "personalized_checklist": bundle.personalized_checklist,
+                "applied_memory_facts": bundle.applied_memory_facts,
             }
         )
 
@@ -1931,6 +1947,50 @@ def create_k12_web_app(
         payload = get_english_memory_kit(knowledge_keys=keys, words=words)
         return JSONResponse(payload)
 
+    async def api_english_reader_story(request: Request) -> JSONResponse:
+        body = await request.json()
+        student_id = _resolve_student_id(request, body.get("student_id"))
+        raw_words = body.get("custom_words")
+        custom_words = [str(w) for w in raw_words] if isinstance(raw_words, list) else None
+        pack = await _run_sync(
+            vocab_trainer.generate_graded_story,
+            student_id=student_id,
+            grade=body.get("grade") or 3,
+            semester=str(body.get("semester") or "上册"),
+            unit_hint=str(body.get("unit_hint") or ""),
+            custom_words=custom_words,
+            max_sentences=int(body.get("max_sentences") or 5),
+        )
+        return JSONResponse(pack.model_dump(mode="json"))
+
+    async def api_english_reader_lookup(request: Request) -> JSONResponse:
+        student_id = _resolve_student_id(request, request.query_params.get("student_id"))
+        word = (request.query_params.get("word") or "").strip()
+        if not word:
+            return JSONResponse({"error": "word 不能为空"}, status_code=400)
+        info = await _run_sync(
+            vocab_trainer.lookup_story_word,
+            student_id=student_id,
+            word=word,
+            meaning_cn=(request.query_params.get("meaning_cn") or "").strip(),
+        )
+        return JSONResponse(info.model_dump(mode="json"))
+
+    async def api_vocab_quick_add(request: Request) -> JSONResponse:
+        body = await request.json()
+        student_id = _resolve_student_id(request, body.get("student_id"))
+        word = str(body.get("word") or "").strip()
+        if not word:
+            return JSONResponse({"error": "word 不能为空"}, status_code=400)
+        rec = await _run_sync(
+            vocab_trainer.quick_add_word,
+            student_id=student_id,
+            word=word,
+            meaning_cn=str(body.get("meaning_cn") or ""),
+            unit_key=str(body.get("unit_key") or "graded_reader"),
+        )
+        return JSONResponse({"record": rec.model_dump(mode="json")})
+
     # ------------------------------------------------------------------
     # 第一梯队 + 第二梯队新增 API：L2 画像 / 拍照批改 / 随时问老师 / 互动实验 / 口语陪练 / 费曼课堂
     # ------------------------------------------------------------------
@@ -2131,6 +2191,7 @@ def create_k12_web_app(
             scenario_id=str(body.get("scenario_id") or "hello_friends"),
             grade=body.get("grade") or 3,
             semester=str(body.get("semester") or "上册"),
+            unit_hint=str(body.get("unit_hint") or ""),
             synthesize_audio=bool(body.get("synthesize_audio", False)),
         )
         data = turn.model_dump(mode="json")
@@ -2140,14 +2201,17 @@ def create_k12_web_app(
     async def api_roleplay_turn(request: Request) -> JSONResponse:
         body = await request.json()
         student_reply = str(body.get("student_reply") or "").strip()
-        if not student_reply:
-            return JSONResponse({"error": "student_reply 不能为空"}, status_code=400)
+        audio_base64 = str(body.get("audio_base64") or "").strip()
+        if not student_reply and not audio_base64:
+            return JSONResponse({"error": "student_reply 与 audio_base64 不能同时为空"}, status_code=400)
         student_id = _resolve_student_id(request, body.get("student_id"))
         turn = await _run_sync(
             speaking_coach.submit_roleplay_turn,
             session_id=str(body.get("session_id") or "").strip(),
             student_id=student_id,
             student_reply=student_reply,
+            audio_base64=audio_base64,
+            audio_format=str(body.get("audio_format") or "webm"),
             scenario_id=str(body.get("scenario_id") or "hello_friends"),
             synthesize_audio=bool(body.get("synthesize_audio", False)),
         )
@@ -2176,8 +2240,9 @@ def create_k12_web_app(
         body = await request.json()
         session_id = str(body.get("session_id") or "").strip()
         explanation = str(body.get("explanation") or "").strip()
-        if not session_id or not explanation:
-            return JSONResponse({"error": "session_id 与 explanation 不能为空"}, status_code=400)
+        audio_base64 = str(body.get("audio_base64") or "").strip()
+        if not session_id or (not explanation and not audio_base64):
+            return JSONResponse({"error": "session_id 不能为空，且需提供文字或语音讲解"}, status_code=400)
         student_id = _resolve_student_id(request, body.get("student_id"))
         try:
             res = await _run_sync(
@@ -2185,6 +2250,8 @@ def create_k12_web_app(
                 session_id=session_id,
                 student_id=student_id,
                 explanation=explanation,
+                audio_base64=audio_base64,
+                audio_format=str(body.get("audio_format") or "webm"),
                 synthesize_audio=bool(body.get("synthesize_audio", False)),
             )
         except ValueError as exc:
@@ -2193,6 +2260,63 @@ def create_k12_web_app(
         for m in data["messages"]:
             m["audio_url"] = f"/api/audio/{m['audio_cache_key']}" if m.get("audio_cache_key") else ""
         return JSONResponse(data)
+
+    async def api_lesson_export_pptx(request: Request) -> Response:
+        body = await request.json()
+        subject = str(body.get("subject") or "数学")
+        student_id = _resolve_student_id(request, body.get("student_id"))
+        grade = body.get("grade") or 3
+        semester = str(body.get("semester") or "上册")
+        lesson_id = str(body.get("lesson_id") or "").strip() or None
+
+        def _build_pptx() -> bytes:
+            if _is_en_subj(subject):
+                pack = en_tutor.teach_lesson(
+                    student_id=student_id,
+                    lesson_or_id=lesson_id,
+                    grade=grade,
+                    semester=semester,
+                    synthesize_audio=False,
+                )
+                title = f"{pack.lesson.unit_title} · {pack.lesson.section_title}"
+                core_pts = [f"{w.word}（{w.meaning_cn}）：{w.example_sentence}" for w in pack.step2_word_cards[:6]]
+                return export_lesson_pptx(
+                    title=title,
+                    subject="英语",
+                    grade_label=f"{pack.lesson.grade}{pack.lesson.semester}",
+                    core_points=core_pts,
+                    misconception=pack.mistake_case,
+                    correct_fix=pack.mistake_fix,
+                    quiz_prompts=[q.prompt for q in pack.step5_micro_quiz[:4]],
+                    memory_chant=pack.memory_chant,
+                    markdown_body=pack.to_markdown(show_answers=False),
+                )
+            pack = tutor.teach_lesson(
+                student_id=student_id,
+                lesson_id=lesson_id,
+                grade=grade,
+                semester=semester,
+            )
+            title = f"{pack.lesson.unit_title} · {pack.lesson.section_title}"
+            core_pts = [f"{c.title}：{c.summary}" for c in pack.core_points[:6]]
+            return export_lesson_pptx(
+                title=title,
+                subject="数学",
+                grade_label=f"{pack.lesson.grade}{pack.lesson.semester}",
+                core_points=core_pts,
+                misconception=pack.mistake_case,
+                correct_fix=pack.mistake_fix,
+                quiz_prompts=[q.question for q in pack.step4_micro_quiz[:4]],
+                memory_chant=pack.step5_memory_chant,
+                markdown_body=pack.to_markdown(show_answers=False),
+            )
+
+        pptx_bytes = await _run_sync(_build_pptx)
+        return Response(
+            content=pptx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            headers={"Content-Disposition": 'attachment; filename="k12_lesson_slides.pptx"'},
+        )
 
     async def api_lesson_export_html(request: Request) -> Response:
         body = await request.json()
@@ -2677,6 +2801,9 @@ def create_k12_web_app(
         Route("/api/english/vocab/seed", api_vocab_seed, methods=["POST"]),
         Route("/api/english/vocab/due", api_vocab_due, methods=["GET"]),
         Route("/api/english/vocab/review", api_vocab_review, methods=["POST"]),
+        Route("/api/english/vocab/quick_add", api_vocab_quick_add, methods=["POST"]),
+        Route("/api/english/reader/story", api_english_reader_story, methods=["POST"]),
+        Route("/api/english/reader/lookup", api_english_reader_lookup, methods=["GET"]),
         Route("/api/english/memory_kit", api_english_memory_kit, methods=["GET"]),
         # 第一梯队 + 第二梯队新增路由
         Route("/api/memory/facts", api_memory_facts_list, methods=["GET"]),
@@ -2698,6 +2825,7 @@ def create_k12_web_app(
         Route("/api/classroom/start", api_classroom_start, methods=["POST"]),
         Route("/api/classroom/turn", api_classroom_turn, methods=["POST"]),
         Route("/api/lesson/export_html", api_lesson_export_html, methods=["POST"]),
+        Route("/api/lesson/export_pptx", api_lesson_export_pptx, methods=["POST"]),
         # 生产级运维、观测与鉴权路由
         Route("/api/health", api_health, methods=["GET"]),
         Route("/api/llm/stats", api_llm_stats, methods=["GET"]),

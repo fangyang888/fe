@@ -35,7 +35,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 import uvicorn
 
@@ -309,6 +309,8 @@ def create_dev_kb_web_app(
     repo_map_dir: str | Path | None = None,
     wiki_dir: str | Path | None = None,
     wiki_llm_fn: Any = None,
+    ui_components_dir: str | Path | None = None,
+    ui_vision_client: Any = None,
 ) -> Starlette:
     """构建 dev_kb 局域网演示 Chat Web 应用（Starlette ASGI）。"""
     resolved_dir = Path(storage_dir)
@@ -326,6 +328,10 @@ def create_dev_kb_web_app(
         extra_agent_kwargs["gitlab_client"] = gitlab_client
     if wiki_dir is not None and "wiki_dir" not in extra_agent_kwargs:
         extra_agent_kwargs["wiki_dir"] = wiki_dir
+    if ui_components_dir is not None and "ui_components_dir" not in extra_agent_kwargs:
+        extra_agent_kwargs["ui_components_dir"] = ui_components_dir
+    if ui_vision_client is not None and "ui_vision_client" not in extra_agent_kwargs:
+        extra_agent_kwargs["ui_vision_client"] = ui_vision_client
 
     def _gitlab_status() -> tuple[bool, list[str]]:
         try:
@@ -343,6 +349,15 @@ def create_dev_kb_web_app(
             from langgraph_py.llm_wiki import WikiStore
 
             return WikiStore(wiki_dir=wiki_dir)
+        except ImportError:
+            return None
+
+    def _get_ui_store() -> Any | None:
+        try:
+            from langgraph_py.ui_components import ComponentCatalogStore
+
+            target = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+            return ComponentCatalogStore(root_dir=target)
         except ImportError:
             return None
 
@@ -398,6 +413,17 @@ def create_dev_kb_web_app(
         wiki_store = _get_wiki_store()
         wiki_enabled = wiki_store is not None
         wiki_page_count = len(wiki_store.list_pages()) if wiki_store is not None else 0
+        ui_store = _get_ui_store()
+        ui_components_enabled = ui_store is not None
+        ui_component_count = 0
+        ui_components_updated_at = ""
+        if ui_store is not None:
+            try:
+                cat = ui_store.load_catalog()
+                ui_component_count = len(cat.components)
+                ui_components_updated_at = cat.updated_at if cat.components else ""
+            except Exception:
+                pass
         return JSONResponse(
             {
                 "storage_dir": str(resolved_dir.resolve()),
@@ -410,6 +436,9 @@ def create_dev_kb_web_app(
                 "gitlab_projects": gitlab_projects,
                 "wiki_enabled": wiki_enabled,
                 "wiki_page_count": wiki_page_count,
+                "ui_components_enabled": ui_components_enabled,
+                "ui_component_count": ui_component_count,
+                "ui_components_updated_at": ui_components_updated_at,
             }
         )
 
@@ -912,6 +941,238 @@ def create_dev_kb_web_app(
         except Exception as exc:
             return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
+    async def api_ui_catalog(_request: Request) -> JSONResponse:
+        ui_store = _get_ui_store()
+        if ui_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
+        catalog = await asyncio.to_thread(ui_store.load_catalog)
+        items = []
+        for c in catalog.components:
+            reps = c.representative_screenshots(limit=2)
+            items.append(
+                {
+                    "component_id": c.component_id,
+                    "section": c.section,
+                    "section_label": c.section_label,
+                    "category": c.category,
+                    "slug": c.slug,
+                    "name": c.name,
+                    "display_title": c.display_title,
+                    "package_name": c.package_name,
+                    "import_statement": c.import_statement,
+                    "doc_url": c.doc_url,
+                    "overview": c.overview,
+                    "visual_summary": c.visual_summary,
+                    "ui_synonyms": c.ui_synonyms,
+                    "is_overlay": c.is_overlay,
+                    "props_count": len(c.props),
+                    "demos_count": len(c.demos),
+                    "screenshots_count": len(c.screenshots),
+                    "preview_urls": [f"/api/ui-components/asset/{s.rel_path}" for s in reps],
+                }
+            )
+        return JSONResponse(
+            {
+                "base_url": catalog.base_url,
+                "sections": catalog.sections,
+                "updated_at": catalog.updated_at,
+                "vision_model": catalog.vision_model,
+                "total_components": len(items),
+                "components": items,
+            }
+        )
+
+    async def api_ui_component_detail(request: Request) -> JSONResponse:
+        ui_store = _get_ui_store()
+        if ui_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
+        comp_ref = request.path_params["component_id"].strip()
+        catalog = await asyncio.to_thread(ui_store.load_catalog)
+        spec = catalog.get(comp_ref)
+        if spec is None:
+            return JSONResponse({"error": f"未找到组件: {comp_ref}"}, status_code=404)
+        from langgraph_py.ui_components import render_component_markdown
+
+        return JSONResponse(
+            {
+                "component": spec.model_dump(),
+                "markdown": render_component_markdown(spec),
+                "screenshot_urls": [
+                    {
+                        "screenshot_id": s.screenshot_id,
+                        "kind": s.kind,
+                        "label": s.label,
+                        "url": f"/api/ui-components/asset/{s.rel_path}",
+                    }
+                    for s in spec.screenshots
+                ],
+            }
+        )
+
+    async def api_ui_asset(request: Request) -> FileResponse | JSONResponse:
+        ui_store = _get_ui_store()
+        if ui_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
+        rel_path = request.path_params["asset_path"].strip()
+        abs_path = ui_store.resolve_asset_path(rel_path)
+        if abs_path is None:
+            return JSONResponse({"error": "资源不存在或路径非法"}, status_code=404)
+        return FileResponse(abs_path, headers={"Cache-Control": "public, max-age=3600"})
+
+    async def api_ui_sync(request: Request) -> JSONResponse:
+        ui_store = _get_ui_store()
+        if ui_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except Exception:
+            body = {}
+        sections = body.get("sections") or ["react-components", "react-my"]
+        if isinstance(sections, str):
+            sections = [s.strip() for s in sections.replace("，", ",").split(",") if s.strip()]
+        enable_vision = bool(body.get("enable_vision_caption", True))
+
+        def _do_ui_sync() -> dict[str, Any]:
+            from langgraph_py.ui_components import DEFAULT_UI_COMPONENTS_KB_ID, crawl_component_site
+
+            lock_warn = {"msg": ""}
+
+            def _index_md(md_path: Path) -> None:
+                if lock_warn["msg"]:
+                    return
+                try:
+                    with manager.acquire() as dev_kb:
+                        dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
+                except Exception as exc:
+                    if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
+                        lock_warn["msg"] = "组件文档与截图已更新，但本地 Milvus 锁被其他服务占用，暂未写入向量索引。"
+                    else:
+                        raise
+
+            rep = crawl_component_site(
+                store=ui_store,
+                sections=sections,
+                enable_vision_caption=enable_vision,
+                on_markdown_written=_index_md,
+            )
+            return {
+                **rep.model_dump(),
+                "summary": rep.summary(),
+                "warning": lock_warn["msg"],
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_ui_sync)
+            return JSONResponse(data)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    async def api_ui_match(request: Request) -> JSONResponse:
+        ui_store = _get_ui_store()
+        if ui_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
+
+        image_bytes: bytes | None = None
+        image_base64: str | None = None
+        user_hint = ""
+        max_regions = 10
+        verify_visual = True
+        thread_id = ""
+
+        content_type = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            up = form.get("image")
+            if up is not None and hasattr(up, "read"):
+                image_bytes = await up.read()  # type: ignore[assignment]
+            user_hint = str(form.get("user_hint") or "").strip()
+            thread_id = _sanitize_thread_id(form.get("thread_id")) if form.get("thread_id") else ""
+            try:
+                max_regions = int(form.get("max_regions") or 10)
+            except Exception:
+                max_regions = 10
+            verify_visual = str(form.get("verify_visual") or "true").lower() not in ("0", "false", "no")
+        else:
+            try:
+                body = await request.json()
+            except Exception:
+                return JSONResponse({"error": "请求体必须是合法 JSON 或 multipart/form-data"}, status_code=400)
+            image_base64 = str(body.get("image_base64") or "").strip() or None
+            user_hint = str(body.get("user_hint") or "").strip()
+            thread_id = _sanitize_thread_id(body.get("thread_id")) if body.get("thread_id") else ""
+            try:
+                max_regions = int(body.get("max_regions") or 10)
+            except Exception:
+                max_regions = 10
+            verify_visual = bool(body.get("verify_visual", True))
+
+        if not image_bytes and not image_base64:
+            return JSONResponse({"error": "请上传或粘贴原型截图（image / image_base64）"}, status_code=400)
+
+        def _do_match() -> dict[str, Any]:
+            from langgraph_py.ui_components import DEFAULT_UI_COMPONENTS_KB_ID, match_prototype_image
+
+            def _kb_search(query: str, top_k: int) -> list[str]:
+                try:
+                    with manager.acquire() as dev_kb:
+                        res = dev_kb.search(
+                            query=query,
+                            kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
+                            top_k=top_k,
+                            search_mode="hybrid",
+                        )
+                    cids: list[str] = []
+                    for hit in res.hits:
+                        src = Path(str(hit.source_id or "")).stem
+                        cid = src.replace("__", "/") if "__" in src else src
+                        if cid and cid not in cids:
+                            cids.append(cid)
+                    return cids
+                except Exception:
+                    return []
+
+            report = match_prototype_image(
+                image_bytes=image_bytes,
+                image_base64=image_base64,
+                store=ui_store,
+                user_hint=user_hint,
+                max_regions=max_regions,
+                verify_visual=verify_visual,
+                kb_search_fn=_kb_search,
+                vision_client=ui_vision_client,
+            )
+            md = report.to_markdown(asset_url_prefix="/api/ui-components/asset")
+            if thread_id:
+                user_q = f"[原型图组件识别]{' ' + user_hint if user_hint else ''}"
+                summary_label = (
+                    f"🧩 原型图识别完成（检测 {report.total_regions} 区域 · "
+                    f"可直接复用 {report.direct_reuse_count} · 微调复用 {report.reuse_with_customization_count} · "
+                    f"自研 {report.custom_build_count}）"
+                )
+                try:
+                    memory_store.append_rag_turn(
+                        thread_id=thread_id,
+                        question=user_q,
+                        answer=md,
+                        sources=[],
+                        tool_summary=summary_label,
+                    )
+                except Exception:
+                    pass
+            return {
+                "report": report.model_dump(),
+                "markdown": md,
+                "asset_prefix": "/api/ui-components/asset",
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_match)
+            return JSONResponse(data)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/info", api_info, methods=["GET"]),
@@ -922,6 +1183,11 @@ def create_dev_kb_web_app(
         Route("/api/wiki/page/{page_path:path}", api_wiki_page, methods=["GET"]),
         Route("/api/wiki/distill", api_wiki_distill, methods=["POST"]),
         Route("/api/wiki/lint", api_wiki_lint, methods=["POST"]),
+        Route("/api/ui-components/catalog", api_ui_catalog, methods=["GET"]),
+        Route("/api/ui-components/component/{component_id:path}", api_ui_component_detail, methods=["GET"]),
+        Route("/api/ui-components/asset/{asset_path:path}", api_ui_asset, methods=["GET"]),
+        Route("/api/ui-components/sync", api_ui_sync, methods=["POST"]),
+        Route("/api/ui-components/match", api_ui_match, methods=["POST"]),
         Route("/api/threads/{thread_id}", api_get_thread, methods=["GET"]),
         Route("/api/threads/{thread_id}", api_delete_thread, methods=["DELETE"]),
         Route("/api/chat/stream", api_chat_stream, methods=["POST"]),

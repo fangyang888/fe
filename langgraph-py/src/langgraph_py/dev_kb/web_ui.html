@@ -495,6 +495,164 @@
       display: flex;
       justify-content: space-between;
     }
+    .composer.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .upload-btn {
+      padding: 7px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.15s;
+    }
+    .upload-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .proto-preview-bar {
+      max-width: 900px;
+      margin: 0 auto 8px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid #bfdbfe;
+      background: #eff6ff;
+      font-size: 12px;
+    }
+    .proto-preview-bar.show { display: flex; }
+    .proto-preview-bar img {
+      width: 44px;
+      height: 44px;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+    }
+    .proto-user-img {
+      max-width: 240px;
+      max-height: 280px;
+      border-radius: 8px;
+      display: block;
+      margin-bottom: 6px;
+      border: 1px solid rgba(255,255,255,0.28);
+      cursor: zoom-in;
+    }
+
+    /* Prototype component match report cards */
+    .match-kpi-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 10px 0 14px;
+    }
+    .match-kpi {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 6px 11px;
+      font-size: 12px;
+    }
+    .match-kpi strong { font-size: 14px; margin-left: 4px; }
+    .region-card {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 14px;
+      margin: 10px 0;
+      background: #fafcff;
+    }
+    .region-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .region-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+    .reuse-badge {
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .reuse-badge.direct_reuse { background: #dcfce7; color: #166534; }
+    .reuse-badge.reuse_with_customization { background: #fef3c7; color: #92400e; }
+    .reuse-badge.custom_build { background: #f1f5f9; color: #475569; }
+    .visual-compare {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 8px 0;
+    }
+    .visual-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      padding: 6px;
+      max-width: 210px;
+    }
+    .visual-box-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .visual-box img {
+      display: block;
+      max-width: 196px;
+      max-height: 150px;
+      object-fit: contain;
+      border-radius: 4px;
+      cursor: zoom-in;
+      background: #f8fafc;
+    }
+    .comp-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .comp-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      background: #fafcff;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .comp-card:hover { border-color: var(--accent); box-shadow: 0 3px 10px rgba(37,99,235,0.08); }
+    .comp-thumb {
+      width: 100%;
+      height: 110px;
+      object-fit: contain;
+      background: #f8fafc;
+      border-radius: 6px;
+      border: 1px solid #eef2f7;
+      margin-bottom: 7px;
+    }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.78);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 80;
+      padding: 20px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 92vw;
+      max-height: 90vh;
+      border-radius: 10px;
+      background: #fff;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+    }
 
     /* Drawer modal for source document preview */
     .modal-backdrop {
@@ -587,6 +745,10 @@
           <button class="btn" id="wikiBrowseBtn" style="flex:1;" onclick="openWikiBrowser()">📖 浏览 Wiki</button>
           <button class="btn" id="wikiLintBtn" style="padding:8px 10px;" title="体检 Wiki（断链 / 孤儿页 / 重复 / 超期）" onclick="runWikiLint()">🩺 巡检</button>
         </div>
+        <div id="uiCompActionRow" style="display:none;gap:6px;">
+          <button class="btn" id="uiCompBrowseBtn" style="flex:1;" onclick="openUiComponentBrowser()">🧩 组件库 (0)</button>
+          <button class="btn" id="uiCompSyncBtn" style="padding:8px 10px;" title="从组件文档站重新抓取 React Mobile + React MY 示例截图与 Props" onclick="syncUiComponents()">↻ 抓取</button>
+        </div>
       </div>
     </aside>
 
@@ -619,21 +781,39 @@
               <div class="quick-card-tag">前端学习库</div>
               <div class="quick-card-q">知识库里关于 JavaScript 闭包或异步事件循环的核心知识点有哪些？</div>
             </div>
+            <div class="quick-card" onclick="document.getElementById('protoFileInput').click()">
+              <div class="quick-card-tag">🧩 原型图组件识别</div>
+              <div class="quick-card-q">点击上传或直接 Ctrl+V 粘贴移动端原型图，自动核验可复用组件与 Props</div>
+            </div>
           </div>
         </div>
       </section>
 
       <footer class="composer-wrap">
-        <div class="composer">
-          <textarea id="input" rows="1" placeholder="输入你想查的协议名、参数、报错或技术问题..." onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+        <div class="proto-preview-bar" id="protoPreviewBar">
+          <img id="protoPreviewImg" alt="原型预览" />
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:600;color:var(--text);" id="protoPreviewName">已附加原型截图</div>
+            <div style="color:var(--text-muted);font-size:11.5px;">可直接发送全页识别，或在下方补充关注重点（如「重点看底部弹窗和按钮」）</div>
+          </div>
+          <button class="btn" style="padding:4px 9px;font-size:12px;" onclick="clearAttachedPrototype()">✕ 移除</button>
+        </div>
+        <div class="composer" id="composerBox">
+          <input type="file" id="protoFileInput" accept="image/png,image/jpeg,image/webp" style="display:none;" onchange="handleProtoFileSelect(event)" />
+          <button class="upload-btn" id="protoUploadBtn" title="上传原型截图进行组件复用识别（也支持 Ctrl+V 直接粘贴图片）" onclick="document.getElementById('protoFileInput').click()">🖼️ 原型图</button>
+          <textarea id="input" rows="1" placeholder="输入问题，或直接 Ctrl+V 粘贴/上传原型截图识别可复用组件..." onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
           <button class="send-btn" id="sendBtn" onclick="sendMessage()">发送</button>
         </div>
         <div class="composer-tip">
-          <span>Enter 发送 · Shift+Enter 换行</span>
+          <span>Enter 发送 · Shift+Enter 换行 · 支持 Ctrl+V 粘贴或拖拽原型图</span>
           <span id="lanHint">局域网免登录直连</span>
         </div>
       </footer>
     </main>
+  </div>
+
+  <div class="lightbox" id="imgLightbox" onclick="closeLightbox()">
+    <img id="imgLightboxSrc" alt="放大预览" />
   </div>
 
   <div class="modal-backdrop" id="docModal" onclick="if(event.target===this) closeDrawer()">
@@ -658,6 +838,10 @@
     let isBusy = false;
     let currentThreadId = '';
     let wikiEnabled = false;
+    let uiComponentsEnabled = false;
+    let attachedProtoDataUrl = '';
+    let attachedProtoName = '';
+    let cachedUiCatalog = [];
 
     function generateThreadId() {
       try {
@@ -1062,6 +1246,18 @@
           }
         }
 
+        const uiRow = document.getElementById('uiCompActionRow');
+        const uiBtn = document.getElementById('uiCompBrowseBtn');
+        uiComponentsEnabled = Boolean(data.ui_components_enabled);
+        if (uiRow && uiBtn) {
+          if (uiComponentsEnabled) {
+            uiRow.style.display = 'flex';
+            uiBtn.textContent = `🧩 组件库 (${Number(data.ui_component_count || 0)})`;
+          } else {
+            uiRow.style.display = 'none';
+          }
+        }
+
         const chipsEl = document.getElementById('kbChips');
         const kbs = [{ kb_id: '', label: '全部研发库' }, ...data.kbs.map(k => ({ kb_id: k.kb_id, label: `${k.kb_id} (${k.file_count})` }))];
         chipsEl.innerHTML = kbs.map(k =>
@@ -1243,15 +1439,353 @@
       document.getElementById('docModal').classList.remove('open');
     }
 
+    function openLightbox(src) {
+      if (!src) return;
+      document.getElementById('imgLightboxSrc').src = src;
+      document.getElementById('imgLightbox').classList.add('open');
+    }
+
+    function closeLightbox() {
+      document.getElementById('imgLightbox').classList.remove('open');
+    }
+
+    function attachPrototypeDataUrl(dataUrl, name) {
+      attachedProtoDataUrl = dataUrl;
+      attachedProtoName = name || '粘贴的原型截图.png';
+      document.getElementById('protoPreviewImg').src = dataUrl;
+      document.getElementById('protoPreviewName').textContent = `🖼️ ${attachedProtoName}`;
+      document.getElementById('protoPreviewBar').classList.add('show');
+      document.getElementById('input').focus();
+    }
+
+    function clearAttachedPrototype() {
+      attachedProtoDataUrl = '';
+      attachedProtoName = '';
+      document.getElementById('protoFileInput').value = '';
+      document.getElementById('protoPreviewBar').classList.remove('show');
+    }
+
+    function readImageFile(file) {
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        showToast('请选择 PNG / JPG / WebP 格式的原型截图', 3000);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          attachPrototypeDataUrl(reader.result, file.name || '原型截图.png');
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function handleProtoFileSelect(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      if (file) readImageFile(file);
+    }
+
+    document.addEventListener('paste', (ev) => {
+      const items = (ev.clipboardData && ev.clipboardData.items) || [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            readImageFile(file);
+            showToast('🖼️ 已从剪贴板粘贴原型截图，按 Enter 立即识别组件', 3000);
+            break;
+          }
+        }
+      }
+    });
+
+    (function bindDragDrop() {
+      const box = document.getElementById('composerBox');
+      if (!box) return;
+      box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('dragover'); });
+      box.addEventListener('dragleave', () => box.classList.remove('dragover'));
+      box.addEventListener('drop', (e) => {
+        e.preventDefault();
+        box.classList.remove('dragover');
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) readImageFile(file);
+      });
+    })();
+
+    function renderPrototypeMatchHtml(report, assetPrefix) {
+      const reusable = (report.direct_reuse_count || 0) + (report.reuse_with_customization_count || 0);
+      const total = report.total_regions || 0;
+      const ratio = total ? Math.round((reusable / total) * 100) + '%' : '0%';
+      const badgeText = {
+        direct_reuse: '✅ 可直接复用',
+        reuse_with_customization: '🛠️ 微调可复用',
+        custom_build: '🧱 建议自研',
+      };
+
+      let html = `
+        <h3 style="margin-top:0;">🧩 原型图组件复用识别报告</h3>
+        <div class="match-kpi-row">
+          <div class="match-kpi">检测区域<strong>${total}</strong></div>
+          <div class="match-kpi" style="border-color:#bbf7d0;background:#f0fdf4;">可直接复用<strong>${report.direct_reuse_count || 0}</strong></div>
+          <div class="match-kpi" style="border-color:#fde68a;background:#fffbeb;">微调复用<strong>${report.reuse_with_customization_count || 0}</strong></div>
+          <div class="match-kpi">建议自研<strong>${report.custom_build_count || 0}</strong></div>
+          <div class="match-kpi" style="border-color:#bfdbfe;background:#eff6ff;">可复用率<strong>${ratio}</strong></div>
+        </div>
+      `;
+
+      if (report.warnings && report.warnings.length) {
+        html += `<blockquote>⚠️ ${escapeHtml(report.warnings.join('；'))}</blockquote>`;
+      }
+
+      const matches = Array.isArray(report.matches) ? report.matches : [];
+      if (!matches.length) {
+        return html + '<p style="color:var(--text-muted);">未在原型图中识别到可分析的 UI 区域。</p>';
+      }
+
+      for (const m of matches) {
+        const reg = m.region || {};
+        const dec = m.reuse_decision || 'custom_build';
+        const cropUrl = reg.crop_rel_path ? `${assetPrefix}/${reg.crop_rel_path}` : '';
+        const refShots = Array.isArray(m.matched_screenshots) ? m.matched_screenshots : [];
+        const compLink = m.matched_component_id
+          ? `<button class="source-chip" style="padding:3px 9px;font-size:12px;" onclick="openUiComponentDetail('${escapeHtml(m.matched_component_id)}')">📦 ${escapeHtml(m.matched_component_name || m.matched_component_id)} · ${escapeHtml(m.package_name || '')}</button>` +
+            (m.doc_url ? ` <a href="${escapeHtml(m.doc_url)}" target="_blank" rel="noopener" style="font-size:12px;color:var(--accent);text-decoration:none;margin-left:6px;">在线文档 ↗</a>` : '')
+          : '';
+
+        let visualHtml = '';
+        if (cropUrl || refShots.length) {
+          visualHtml = '<div class="visual-compare">';
+          if (cropUrl) {
+            visualHtml += `<div class="visual-box"><div class="visual-box-label">原型区域裁剪（${escapeHtml(reg.region_id || '')}）</div><img src="${escapeHtml(cropUrl)}" onclick="openLightbox(this.src)" /></div>`;
+          }
+          for (const rel of refShots.slice(0, 2)) {
+            const url = `${assetPrefix}/${rel}`;
+            visualHtml += `<div class="visual-box"><div class="visual-box-label">组件库示例图</div><img src="${escapeHtml(url)}" onclick="openLightbox(this.src)" /></div>`;
+          }
+          visualHtml += '</div>';
+        }
+
+        let propsHtml = '';
+        if (Array.isArray(m.recommended_props) && m.recommended_props.length) {
+          const rows = m.recommended_props.map(p => {
+            const flag = p.verified_in_docs ? '✅ 已核验' : '⚠️ 透传';
+            return `<tr><td><code>${escapeHtml(p.prop)}</code></td><td><code>${escapeHtml(p.value)}</code></td><td>${escapeHtml(p.reason || '')}</td><td>${flag}</td></tr>`;
+          }).join('');
+          propsHtml = `<div class="md-table-wrap"><table><thead><tr><th>Prop</th><th>建议值</th><th>说明</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        }
+
+        let codeHtml = '';
+        if (m.jsx_snippet) {
+          codeHtml = `<div class="code-wrap"><div class="code-head"><span>tsx</span><button class="copy-btn" onclick="copyCode(this)">复制</button></div><pre><code>${escapeHtml(m.jsx_snippet)}</code></pre></div>`;
+        }
+
+        html += `
+          <div class="region-card">
+            <div class="region-card-head">
+              <div class="region-title">${escapeHtml(reg.region_id || '')} · ${escapeHtml(reg.name || '')}</div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span class="reuse-badge ${escapeHtml(dec)}">${badgeText[dec] || escapeHtml(dec)}</span>
+                <span style="font-size:11px;color:var(--text-muted);">置信度 ${escapeHtml(m.confidence || 'medium')}</span>
+              </div>
+            </div>
+            ${compLink ? `<div style="margin-bottom:6px;">${compLink}</div>` : ''}
+            ${reg.visible_text ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">原型文案：${escapeHtml(reg.visible_text)}</div>` : ''}
+            ${m.visual_match_reason ? `<div style="font-size:12.5px;margin-bottom:4px;"><strong>核验依据：</strong>${escapeHtml(m.visual_match_reason)}</div>` : ''}
+            ${m.customization_notes ? `<div style="font-size:12px;color:#92400e;margin-bottom:4px;"><strong>微调说明：</strong>${escapeHtml(m.customization_notes)}</div>` : ''}
+            ${visualHtml}
+            ${propsHtml}
+            ${codeHtml}
+          </div>
+        `;
+      }
+      return html;
+    }
+
+    async function syncUiComponents() {
+      const btn = document.getElementById('uiCompSyncBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳';
+      }
+      showToast('🧩 正在从组件文档站抓取 React Mobile + React MY 文档、截图与视觉描述，请稍候...', 6000);
+      try {
+        const res = await fetch('/api/ui-components/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sections: ['react-components', 'react-my'], enable_vision_caption: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '同步组件库失败');
+        if (data.warning) {
+          showToast(`⚠️ ${data.warning}`, 5500);
+        } else {
+          showToast(`✅ 组件库同步完成：${data.crawled_count} 个组件 · ${data.screenshot_count} 张截图`, 5000);
+        }
+        await loadInfo();
+      } catch (e) {
+        showToast('❌ ' + e.message, 5000);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '↻ 抓取';
+        }
+      }
+    }
+
+    function renderUiGallery(filterText = '', sectionFilter = '') {
+      const q = (filterText || '').trim().toLowerCase();
+      const filtered = cachedUiCatalog.filter(c => {
+        if (sectionFilter && c.section !== sectionFilter) return false;
+        if (!q) return true;
+        const blob = `${c.component_id} ${c.display_title} ${c.name} ${c.category} ${c.overview} ${c.visual_summary} ${(c.ui_synonyms || []).join(' ')}`.toLowerCase();
+        return blob.includes(q);
+      });
+      if (!filtered.length) {
+        return '<p style="color:var(--text-muted);">未匹配到组件，可清空搜索词或点击侧边栏「↻ 抓取」同步组件站。</p>';
+      }
+      return '<div class="comp-gallery">' + filtered.map(c => {
+        const thumb = c.preview_urls && c.preview_urls[0]
+          ? `<img class="comp-thumb" src="${escapeHtml(c.preview_urls[0])}" loading="lazy" />`
+          : '<div class="comp-thumb" style="display:grid;place-items:center;color:var(--text-muted);font-size:12px;">暂无截图</div>';
+        const tag = c.is_overlay ? ' · 浮层' : '';
+        return `<div class="comp-card" onclick="openUiComponentDetail('${escapeHtml(c.component_id)}')">
+          ${thumb}
+          <div style="font-weight:700;font-size:13px;">${escapeHtml(c.display_title)}</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(c.section_label)} / ${escapeHtml(c.category || 'General')}${tag} · ${c.props_count} Props · ${c.screenshots_count} 图</div>
+          <div style="font-size:11.5px;color:#475569;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(c.visual_summary || c.overview || '')}</div>
+        </div>`;
+      }).join('') + '</div>';
+    }
+
+    async function openUiComponentBrowser() {
+      document.getElementById('docModal').classList.add('open');
+      document.getElementById('drawerTitle').textContent = '🧩 公司 React UI 组件库';
+      document.getElementById('drawerMeta').textContent = '加载中...';
+      document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在读取组件目录与示例缩略图...</p>';
+      try {
+        const res = await fetch('/api/ui-components/catalog');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '读取组件库失败');
+        cachedUiCatalog = Array.isArray(data.components) ? data.components : [];
+        document.getElementById('drawerMeta').textContent =
+          `共 ${data.total_components} 个组件 · 更新于 ${data.updated_at || '未同步'}`;
+        document.getElementById('drawerBody').innerHTML = `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <input id="uiCompSearchInput" placeholder="搜索组件名 / 视觉特征 / 别名（如 弹窗、按钮、导航）..." style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" oninput="filterUiGallery()" />
+            <select id="uiCompSectionSel" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" onchange="filterUiGallery()">
+              <option value="">全部板块</option>
+              <option value="react-components">React Mobile</option>
+              <option value="react-my">React MY</option>
+            </select>
+          </div>
+          <div id="uiCompGalleryWrap">${renderUiGallery()}</div>
+        `;
+      } catch (e) {
+        document.getElementById('drawerBody').innerHTML = `<p style="color:#dc2626;">${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    function filterUiGallery() {
+      const q = (document.getElementById('uiCompSearchInput')?.value || '');
+      const sec = (document.getElementById('uiCompSectionSel')?.value || '');
+      const wrap = document.getElementById('uiCompGalleryWrap');
+      if (wrap) wrap.innerHTML = renderUiGallery(q, sec);
+    }
+
+    async function openUiComponentDetail(componentId) {
+      document.getElementById('docModal').classList.add('open');
+      document.getElementById('drawerTitle').textContent = `🧩 ${componentId}`;
+      document.getElementById('drawerMeta').textContent = '加载组件详情...';
+      document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在读取组件示例图与 Props 表格...</p>';
+      try {
+        const res = await fetch('/api/ui-components/component/' + encodeURIComponent(componentId));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '未找到组件');
+        const c = data.component || {};
+        document.getElementById('drawerTitle').textContent = `🧩 ${c.display_title || componentId}`;
+        document.getElementById('drawerMeta').textContent =
+          `${c.package_name || ''} · ${c.section_label || ''} / ${c.category || ''} · ${(c.props || []).length} Props`;
+        const nav = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <button class="btn" onclick="openUiComponentBrowser()">← 返回组件库</button>
+          ${c.doc_url ? `<a class="btn" style="text-decoration:none;display:inline-flex;align-items:center;" href="${escapeHtml(c.doc_url)}" target="_blank" rel="noopener">打开在线文档 ↗</a>` : ''}
+        </div>`;
+        const shots = Array.isArray(data.screenshot_urls) ? data.screenshot_urls : [];
+        let shotsHtml = '';
+        if (shots.length) {
+          shotsHtml = `<div class="visual-compare" style="margin-bottom:14px;">` +
+            shots.map(s => `<div class="visual-box"><div class="visual-box-label">${escapeHtml(s.label || s.screenshot_id)}</div><img src="${escapeHtml(s.url)}" onclick="openLightbox(this.src)" /></div>`).join('') +
+            `</div>`;
+        }
+        document.getElementById('drawerBody').innerHTML = nav + shotsHtml + renderMarkdown(data.markdown || '');
+      } catch (e) {
+        document.getElementById('drawerBody').innerHTML = `<p style="color:#dc2626;">${escapeHtml(e.message)}</p>`;
+      }
+    }
+
     function scrollBottom() {
       const box = document.getElementById('messages');
       box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendPrototypeMatch(dataUrl, protoName, userHint) {
+      document.getElementById('emptyState').style.display = 'none';
+      clearAttachedPrototype();
+      const input = document.getElementById('input');
+      input.value = '';
+      autoResize(input);
+      isBusy = true;
+      document.getElementById('sendBtn').disabled = true;
+
+      const box = document.getElementById('messages');
+      const userRow = document.createElement('div');
+      userRow.className = 'msg-row user';
+      const labelHtml = userHint ? `<div>${escapeHtml(userHint)}</div>` : `<div style="font-size:12px;opacity:.9;">请识别此原型图中的可复用组件及 Props 配置</div>`;
+      userRow.innerHTML = `<div class="bubble"><img class="proto-user-img" src="${escapeHtml(dataUrl)}" onclick="openLightbox(this.src)" />${labelHtml}</div>`;
+      box.appendChild(userRow);
+
+      const aiRow = appendAiRow('🧩 正在拆解原型区域、召回候选组件并进行示例图视觉核验（约 10~25 秒）...');
+      const traceEl = aiRow.querySelector('.tool-trace');
+      const mdEl = aiRow.querySelector('.md');
+      traceEl.style.display = 'flex';
+      traceEl.innerHTML = '<span class="tool-pill">🖼️ Step 1~3：VLM 拆区裁剪 → 混合召回 → 图对图核验 & Props 校验...</span>';
+      scrollBottom();
+
+      try {
+        const resp = await fetch('/api/ui-components/match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            image_base64: dataUrl,
+            user_hint: userHint,
+            thread_id: currentThreadId,
+            verify_visual: true,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+
+        const rep = data.report || {};
+        traceEl.innerHTML = `<span class="tool-pill done">🧩 原型识别完成（${rep.total_regions || 0} 区域 · 直接复用 ${rep.direct_reuse_count || 0} · 微调 ${rep.reuse_with_customization_count || 0} · 自研 ${rep.custom_build_count || 0}）</span>`;
+        mdEl.innerHTML = renderPrototypeMatchHtml(rep, data.asset_prefix || '/api/ui-components/asset');
+        attachDistillAction(aiRow, `[原型图识别] ${userHint || protoName}`, data.markdown || '', []);
+        scrollBottom();
+      } catch (e) {
+        traceEl.innerHTML = '<span class="tool-pill">❌ 原型识别中断</span>';
+        mdEl.innerHTML = `<p style="color:#dc2626;">❌ 原型图组件识别失败：${escapeHtml(e.message)}</p>`;
+      } finally {
+        isBusy = false;
+        document.getElementById('sendBtn').disabled = false;
+        input.focus();
+      }
     }
 
     async function sendMessage() {
       if (isBusy) return;
       const input = document.getElementById('input');
       const question = input.value.trim();
+      if (attachedProtoDataUrl) {
+        await sendPrototypeMatch(attachedProtoDataUrl, attachedProtoName, question);
+        return;
+      }
       if (!question) return;
 
       document.getElementById('emptyState').style.display = 'none';

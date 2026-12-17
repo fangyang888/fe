@@ -94,6 +94,9 @@ def create_dev_kb_tools(
     gitlab_client: Any = None,
     include_wiki_tools: bool = True,
     wiki_dir: str | Path | None = None,
+    include_ui_component_tools: bool = True,
+    ui_components_dir: str | Path | None = None,
+    ui_vision_client: Any = None,
 ) -> list[BaseTool]:
     """创建绑定到 `data/dev_kb_data/` 的 5 个标准 LangGraph Agent 工具。
 
@@ -311,6 +314,68 @@ def create_dev_kb_tools(
         except ImportError:
             pass
 
+    # 可选松耦合挂载独立包 `ui_components` 的组件库检索与原型图视觉识别工具
+    if include_ui_component_tools:
+        try:
+            from langgraph_py.ui_components import (
+                DEFAULT_UI_COMPONENTS_KB_ID,
+                create_ui_component_langchain_tools,
+            )
+
+            resolved_ui_dir = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+
+            def _search_ui_kb_agent(query: str, top_k: int) -> list[str]:
+                with tool_lock:
+                    try:
+                        if kb_acquire is not None:
+                            with kb_acquire() as dev_kb:
+                                res = dev_kb.search(
+                                    query=query,
+                                    kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
+                                    top_k=top_k,
+                                    search_mode="hybrid",
+                                )
+                        else:
+                            with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
+                                res = dev_kb.search(
+                                    query=query,
+                                    kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
+                                    top_k=top_k,
+                                    search_mode="hybrid",
+                                )
+                        cids: list[str] = []
+                        for hit in res.hits:
+                            src = Path(str(hit.source_id or "")).stem
+                            cid = src.replace("__", "/") if "__" in src else src
+                            if cid and cid not in cids:
+                                cids.append(cid)
+                        return cids
+                    except Exception:
+                        return []
+
+            def _index_ui_file_agent(md_path: Path) -> None:
+                with tool_lock:
+                    try:
+                        if kb_acquire is not None:
+                            with kb_acquire() as dev_kb:
+                                dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
+                        else:
+                            with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
+                                dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
+                    except Exception:
+                        pass
+
+            tools.extend(
+                create_ui_component_langchain_tools(
+                    root_dir=resolved_ui_dir,
+                    kb_search_fn=_search_ui_kb_agent,
+                    on_markdown_written=_index_ui_file_agent,
+                    vision_client=ui_vision_client,
+                )
+            )
+        except ImportError:
+            pass
+
     return tools
 
 
@@ -344,6 +409,9 @@ def build_dev_kb_agent(
     gitlab_client: Any = None,
     include_wiki_tools: bool = True,
     wiki_dir: str | Path | None = None,
+    include_ui_component_tools: bool = True,
+    ui_components_dir: str | Path | None = None,
+    ui_vision_client: Any = None,
 ) -> Any:
     """构建并编译 `dev_kb` 专属 LangGraph Agent（CompiledStateGraph）。
 
@@ -363,6 +431,9 @@ def build_dev_kb_agent(
         gitlab_client=gitlab_client,
         include_wiki_tools=include_wiki_tools,
         wiki_dir=wiki_dir,
+        include_ui_component_tools=include_ui_component_tools,
+        ui_components_dir=ui_components_dir,
+        ui_vision_client=ui_vision_client,
     )
 
     chat_model = llm or ChatOpenAI(

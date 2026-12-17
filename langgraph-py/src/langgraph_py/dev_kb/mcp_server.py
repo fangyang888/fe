@@ -161,6 +161,9 @@ def create_dev_kb_mcp_server(
     gitlab_client: Any = None,
     include_wiki_tools: bool = True,
     wiki_dir: str | Path | None = None,
+    include_ui_component_tools: bool = True,
+    ui_components_dir: str | Path | None = None,
+    ui_vision_client: Any = None,
 ) -> FastMCP:
     """构建绑定到指定 `dev_kb_data` 目录的 FastMCP 实例。"""
     resolved_dir = Path(storage_dir)
@@ -357,6 +360,52 @@ def create_dev_kb_mcp_server(
                     pass
 
             register_wiki_mcp_tools(mcp, wiki_dir=wiki_dir, on_saved=_index_wiki_file)
+        except ImportError:
+            pass
+
+    # 可选松耦合挂载独立包 `ui_components` 的组件库检索与原型图视觉识别工具；同步时写入 ui_components 分库
+    if include_ui_component_tools:
+        try:
+            from langgraph_py.ui_components import (
+                DEFAULT_UI_COMPONENTS_KB_ID,
+                register_ui_component_mcp_tools,
+            )
+
+            resolved_ui_dir = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+
+            def _search_ui_kb(query: str, top_k: int) -> list[str]:
+                try:
+                    with manager.acquire() as dev_kb:
+                        res = dev_kb.search(
+                            query=query,
+                            kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
+                            top_k=top_k,
+                            search_mode="hybrid",
+                        )
+                    cids: list[str] = []
+                    for hit in res.hits:
+                        src = Path(str(hit.source_id or "")).stem
+                        cid = src.replace("__", "/") if "__" in src else src
+                        if cid and cid not in cids:
+                            cids.append(cid)
+                    return cids
+                except Exception:
+                    return []
+
+            def _index_ui_markdown(md_path: Path) -> None:
+                try:
+                    with manager.acquire() as dev_kb:
+                        dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
+                except Exception:
+                    pass
+
+            register_ui_component_mcp_tools(
+                mcp,
+                root_dir=resolved_ui_dir,
+                kb_search_fn=_search_ui_kb,
+                on_markdown_written=_index_ui_markdown,
+                vision_client=ui_vision_client,
+            )
         except ImportError:
             pass
 

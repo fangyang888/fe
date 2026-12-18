@@ -90,3 +90,116 @@
   .azo-vector-ranking { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .azo-vector-picks strong { min-width: 0; flex: 1; }
 }
+
+.azo-cross-panel h2 { margin: 8px 0 0; font-size: clamp(20px, 3vw, 26px); }
+.azo-cross-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 18px;
+}
+.azo-cross-card {
+  padding: 20px;
+  border-radius: 16px;
+  border: 1px solid #3c6c60;
+  background: linear-gradient(145deg, #102622, #0d161b);
+  min-width: 0;
+}
+.azo-cross-card.is-a3 {
+  border-color: #465d85;
+  background: linear-gradient(145deg, #132033, #0d151d);
+}
+.azo-cross-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.azo-cross-head h2 { margin: 6px 0 6px; font-size: 22px; }
+.azo-cross-sub { margin: 0; font-size: 12px; line-height: 1.65; color: #a7bac0; }
+.azo-cross-kpi {
+  flex-shrink: 0;
+  text-align: right;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(113, 225, 193, .28);
+  background: rgba(9, 15, 20, .55);
+}
+.azo-cross-kpi small { display: block; font-size: 11px; color: #9cb5b0; }
+.azo-cross-kpi strong { display: block; font-size: 24px; color: #75dfc1; font-variant-numeric: tabular-nums; }
+.azo-cross-card.is-a3 .azo-cross-kpi strong { color: #9dc8ff; }
+.azo-cross-kpi em { font-style: normal; font-size: 11px; color: #b5c6cb; }
+.azo-cross-picks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.azo-cross-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 8px;
+  border: 1px solid #3c5d54;
+  border-radius: 14px;
+  background: rgba(16, 36, 32, .65);
+}
+.azo-cross-card.is-a3 .azo-cross-pick {
+  border-color: #3e5576;
+  background: rgba(19, 32, 51, .65);
+}
+.azo-cross-pick.is-mid {
+  border-color: #f3c669;
+  background: linear-gradient(145deg, rgba(77, 57, 20, .62), rgba(24, 34, 38, .85));
+  box-shadow: inset 0 0 0 1px rgba(243, 198, 105, .25);
+}
+.azo-cross-pick small { font-size: 11px; color: #a6bec1; margin-bottom: 4px; }
+.azo-cross-pick.is-mid small { color: #ffd98a; font-weight: 700; }
+.azo-cross-pick strong { font-size: 32px; line-height: 1.15; color: #dff8ef; }
+.azo-cross-pick.is-mid strong { color: #ffebc0; }
+.azo-cross-pick strong span { font-size: 12px; margin-left: 2px; color: #9cbab2; font-weight: 500; }
+.azo-pos-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+.azo-pos-strip > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #2b3a40;
+  background: rgba(9, 13, 16, .55);
+}
+.azo-pos-strip > span.is-highlight {
+  border-color: #b48f42;
+  background: rgba(54, 42, 16, .45);
+}
+.azo-pos-strip small { font-size: 11px; color: #96a8b0; }
+.azo-pos-strip > span.is-highlight small { color: #ffd98a; font-weight: 700; }
+.azo-pos-strip b { font-size: 15px; color: #e6f0f3; font-variant-numeric: tabular-nums; }
+.azo-pos-strip em { font-style: normal; font-size: 11px; color: #8c9fa7; font-variant-numeric: tabular-nums; }
+.azo-cross-streaks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid rgba(115, 160, 150, .25);
+}
+.azo-cross-streaks dt { font-size: 11px; color: #9db4b2; }
+.azo-cross-streaks dd { margin: 4px 0 0; font-size: 16px; font-weight: 700; color: #c7f2e3; font-variant-numeric: tabular-nums; }
+.azo-cross-stat.is-a6 { border-color: #3c6c60; background: #0f221e; }
+.azo-cross-stat.is-a3 { border-color: #465d85; background: #111c2b; }
+.azo-overall-grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.azo-cross-cell { color: #a5e3cf; font-weight: 600; white-space: nowrap; }
+.azo-cross-cell .is-mid { color: #ffd98a; font-weight: 800; }
+.azo-cross-cell .is-hit-fail { color: #ff808e; text-decoration: underline; }
+@media(max-width:1000px) {
+  .azo-cross-grid, .azo-overall-grid-6 { grid-template-columns: minmax(0, 1fr); }
+}
+@media(max-width:600px) {
+  .azo-cross-streaks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

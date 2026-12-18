@@ -13,6 +13,59 @@ export const ZODIAC_VECTOR_FEEDBACK_WINDOW = 60;
 export const ZODIAC_VECTOR_SHORT_HALF_LIFE = 60;
 export const ZODIAC_VECTOR_TRIAL_START = 325;
 
+export const ZODIAC_CROSS_MODELS = {
+  a6: {
+    key: 'a6',
+    label: '向量 A6 · 三窗秩共识',
+    neighbors: 64,
+    minimumNeighbors: 24,
+    spacing: 3,
+    temperature: 0.2,
+    priorStrength: 24,
+    aggregation: 'borda',
+  },
+  a3: {
+    key: 'a3',
+    label: '向量 A3 · 大近邻 K96',
+    neighbors: 96,
+    minimumNeighbors: 24,
+    spacing: 3,
+    temperature: 0.2,
+    priorStrength: 24,
+    aggregation: 'mean',
+  },
+} as const;
+export type CrossVectorZodiacKey = keyof typeof ZODIAC_CROSS_MODELS;
+
+export type CrossYearSlotDraw = {
+  year: number;
+  No: number;
+  specialNumber: number;
+  regularNumbers: number[];
+};
+
+export type CrossVectorNeighbor = {
+  year: number;
+  No: number;
+  alignedZodiac: Zodiac;
+  similarity: number;
+  weight: number;
+};
+
+export type CrossVectorZodiacPrediction = {
+  selected: Zodiac[];
+  scores: {zodiac: Zodiac; score: number; rankSum?: number; isFiveBall: boolean}[];
+  windows: (WindowSettings & {neighborCount: number; nearest: CrossVectorNeighbor[]})[];
+  libraryCount: number;
+};
+
+export type CrossVectorZodiacEntry = {
+  a6: CrossVectorZodiacPrediction;
+  a3: CrossVectorZodiacPrediction;
+  results: Record<CrossVectorZodiacKey, boolean | null>;
+  positionResults: Record<CrossVectorZodiacKey, (boolean | null)[]>;
+};
+
 export type VectorZodiacDraw = {No: number; zodiac: Zodiac; specialNumber: number; regularNumbers: number[] | null};
 export type VectorZodiacScheme = 'learning' | 'short';
 const SCHEMES: VectorZodiacScheme[] = ['learning', 'short'];
@@ -174,4 +227,256 @@ export function buildVectorZodiacDecisions(draws: VectorZodiacDraw[], through: n
     }
   }
   return decisions;
+}
+
+const slotBallCount = (slot: number) => (slot === 0 ? 5 : 4);
+const slotPrior = (slot: number) => slotBallCount(slot) / 49;
+const isAdjacentIssue = (prev: {year: number; No: number}, next: {year: number; No: number}) =>
+  (next.year === prev.year && next.No === prev.No + 1) || (next.year === prev.year + 1 && next.No === 1);
+
+function buildCrossYearContext(
+  draws: CrossYearSlotDraw[],
+  endIndexExclusive: number,
+  targetIssue: {year: number; No: number},
+  {lookback, shortWindow}: WindowSettings,
+): Float64Array | null {
+  if (endIndexExclusive < lookback) return null;
+  const regShort = Array<number>(ZODIAC_COUNT).fill(0);
+  const regLong = Array<number>(ZODIAC_COUNT).fill(0);
+  const spShort = Array<number>(ZODIAC_COUNT).fill(0);
+  const spLong = Array<number>(ZODIAC_COUNT).fill(0);
+  const regGap = Array<number>(ZODIAC_COUNT).fill(lookback);
+  const spGap = Array<number>(ZODIAC_COUNT).fill(lookback);
+
+  let expectedNext = targetIssue;
+  for (let lag = 0; lag < lookback; lag++) {
+    const draw = draws[endIndexExclusive - 1 - lag];
+    if (!draw || !isAdjacentIssue(draw, expectedNext)) return null;
+    expectedNext = draw;
+    for (let k = 0; k < draw.regularNumbers.length; k++) {
+      const slot = slotFor(draw.regularNumbers[k]);
+      regLong[slot]++;
+      if (lag < shortWindow) regShort[slot]++;
+      if (lag < regGap[slot]) regGap[slot] = lag;
+    }
+    const special = slotFor(draw.specialNumber);
+    spLong[special]++;
+    if (lag < shortWindow) spShort[special]++;
+    if (lag < spGap[special]) spGap[special] = lag;
+  }
+
+  for (let slot = 0; slot < ZODIAC_COUNT; slot++) {
+    const balls = slotBallCount(slot);
+    regShort[slot] /= balls;
+    regLong[slot] /= balls;
+    spShort[slot] /= balls;
+    spLong[slot] /= balls;
+  }
+
+  const raw = [regShort, regLong, spShort, spLong, regGap.map(Math.log1p), spGap.map(Math.log1p)].flatMap(centeredUnit);
+  const norm = Math.hypot(...raw);
+  if (!norm) return null;
+  const out = new Float64Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw[i] / norm;
+  return out;
+}
+
+type CrossWindowSlice = {
+  window: WindowSettings;
+  probs: number[];
+  neighborCount: number;
+  nearest: {year: number; No: number; slot: number; similarity: number; weight: number}[];
+};
+
+function scoreCrossNeighbors(
+  chosen: {year: number; No: number; slot: number; similarity: number}[],
+  window: WindowSettings,
+  temperature: number,
+  priorStrength: number,
+): CrossWindowSlice {
+  const weights = chosen.map(row => Math.exp((row.similarity - chosen[0].similarity) / temperature));
+  const mass = weights.reduce((sum, w) => sum + w, 0);
+  const scaled = weights.map(w => (w * chosen.length) / mass);
+  const scores = Array.from({length: ZODIAC_COUNT}, (_, slot) => priorStrength * slotPrior(slot));
+  for (let i = 0; i < chosen.length; i++) scores[chosen[i].slot] += scaled[i];
+  const denom = chosen.length + priorStrength;
+  return {
+    window,
+    probs: scores.map(v => v / denom),
+    neighborCount: chosen.length,
+    nearest: chosen.slice(0, 5).map((row, i) => ({...row, weight: scaled[i]})),
+  };
+}
+
+function finalizeCrossPrediction(
+  slices: CrossWindowSlice[],
+  mapping: number,
+  aggregation: 'borda' | 'mean',
+  libraryCount: number,
+): CrossVectorZodiacPrediction {
+  const meanProbs = Array<number>(ZODIAC_COUNT).fill(0);
+  const bordaSums = Array<number>(ZODIAC_COUNT).fill(0);
+  for (const slice of slices) {
+    for (let slot = 0; slot < ZODIAC_COUNT; slot++) meanProbs[slot] += slice.probs[slot] / slices.length;
+    const ordered = Array.from({length: ZODIAC_COUNT}, (_, s) => s).sort((a, b) => slice.probs[a] - slice.probs[b] || a - b);
+    ordered.forEach((slot, rank) => {bordaSums[slot] += rank;});
+  }
+
+  const slotOrder = Array.from({length: ZODIAC_COUNT}, (_, s) => s).sort((a, b) => {
+    const fiveDiff = (a === 0 ? 1 : 0) - (b === 0 ? 1 : 0);
+    if (fiveDiff !== 0) return fiveDiff;
+    if (aggregation === 'borda') {
+      const rankDiff = bordaSums[a] - bordaSums[b];
+      if (rankDiff !== 0) return rankDiff;
+      return a - b;
+    }
+    const probDiff = meanProbs[a] - meanProbs[b];
+    if (Math.abs(probDiff) > 1e-12) return probDiff;
+    return a - b;
+  });
+
+  const scores = slotOrder.map(slot => ({
+    zodiac: zodiacAtSlot(mapping, slot),
+    score: meanProbs[slot],
+    ...(aggregation === 'borda' ? {rankSum: bordaSums[slot]} : {}),
+    isFiveBall: slot === 0,
+  }));
+
+  return {
+    selected: scores.slice(0, 3).map(row => row.zodiac),
+    scores,
+    windows: slices.map(slice => ({
+      lookback: slice.window.lookback,
+      shortWindow: slice.window.shortWindow,
+      neighborCount: slice.neighborCount,
+      nearest: slice.nearest.map(row => ({
+        year: row.year,
+        No: row.No,
+        alignedZodiac: zodiacAtSlot(mapping, row.slot),
+        similarity: row.similarity,
+        weight: row.weight,
+      })),
+    })),
+    libraryCount,
+  };
+}
+
+export function buildCrossYearVectorZodiacs(
+  crossDraws: CrossYearSlotDraw[],
+  yearDraws: VectorZodiacDraw[],
+  targetYear: number,
+  targets: number[],
+): Map<number, CrossVectorZodiacEntry> {
+  const result = new Map<number, CrossVectorZodiacEntry>();
+  if (crossDraws.length === 0 || targets.length === 0) return result;
+
+  const yearByNo = new Map(yearDraws.map(d => [d.No, d]));
+  const crossIndexByKey = new Map<string, number>();
+  for (let i = 0; i < crossDraws.length; i++) {
+    crossIndexByKey.set(`${crossDraws[i].year}-${crossDraws[i].No}`, i);
+  }
+
+  // Precompute normalized slot context vectors for every historical draw in each window.
+  const windowLibraries = ZODIAC_VECTOR_WINDOWS.map(window =>
+    crossDraws.map((draw, idx) => ({
+      idx,
+      year: draw.year,
+      No: draw.No,
+      slot: slotFor(draw.specialNumber),
+      vector: buildCrossYearContext(crossDraws, idx, draw, window),
+    })),
+  );
+
+  const maxNeighbors = Math.max(ZODIAC_CROSS_MODELS.a6.neighbors, ZODIAC_CROSS_MODELS.a3.neighbors);
+  const spacing = ZODIAC_CROSS_MODELS.a6.spacing;
+  const minNeighbors = ZODIAC_CROSS_MODELS.a6.minimumNeighbors;
+
+  for (const targetNo of targets) {
+    const prevDraw = yearByNo.get(targetNo - 1);
+    if (!prevDraw) continue;
+    const prevCrossIdx = crossIndexByKey.get(`${targetYear}-${targetNo - 1}`);
+    if (prevCrossIdx === undefined) continue;
+    const endExclusive = prevCrossIdx + 1;
+    const targetIssue = {year: targetYear, No: targetNo};
+    const mapping = zodiacMapping(prevDraw.specialNumber, prevDraw.zodiac);
+
+    const a6Slices: CrossWindowSlice[] = [];
+    const a3Slices: CrossWindowSlice[] = [];
+    let libraryCount = 0;
+
+    for (let wi = 0; wi < ZODIAC_VECTOR_WINDOWS.length; wi++) {
+      const window = ZODIAC_VECTOR_WINDOWS[wi];
+      const ctx = buildCrossYearContext(crossDraws, endExclusive, targetIssue, window);
+      if (!ctx) continue;
+
+      const lib = windowLibraries[wi];
+      const maxCandidateIdx = endExclusive - window.lookback - 1;
+      const candidates: {idx: number; year: number; No: number; slot: number; similarity: number}[] = [];
+      for (let j = window.lookback; j <= maxCandidateIdx; j++) {
+        const entry = lib[j];
+        if (!entry.vector) continue;
+        let sim = 0;
+        for (let d = 0; d < ctx.length; d++) sim += entry.vector[d] * ctx[d];
+        candidates.push({idx: entry.idx, year: entry.year, No: entry.No, slot: entry.slot, similarity: sim});
+      }
+      if (candidates.length < minNeighbors) continue;
+      libraryCount = Math.max(libraryCount, candidates.length);
+
+      candidates.sort((a, b) => b.similarity - a.similarity || b.idx - a.idx);
+      const chosen: typeof candidates = [];
+      for (let p = 0; p < candidates.length; p++) {
+        const cand = candidates[p];
+        let separated = true;
+        for (let q = 0; q < chosen.length; q++) {
+          if (Math.abs(chosen[q].idx - cand.idx) < spacing) {
+            separated = false;
+            break;
+          }
+        }
+        if (separated) {
+          chosen.push(cand);
+          if (chosen.length === maxNeighbors) break;
+        }
+      }
+      if (chosen.length < minNeighbors) continue;
+
+      a6Slices.push(
+        scoreCrossNeighbors(
+          chosen.slice(0, ZODIAC_CROSS_MODELS.a6.neighbors),
+          window,
+          ZODIAC_CROSS_MODELS.a6.temperature,
+          ZODIAC_CROSS_MODELS.a6.priorStrength,
+        ),
+      );
+      a3Slices.push(
+        scoreCrossNeighbors(
+          chosen.slice(0, ZODIAC_CROSS_MODELS.a3.neighbors),
+          window,
+          ZODIAC_CROSS_MODELS.a3.temperature,
+          ZODIAC_CROSS_MODELS.a3.priorStrength,
+        ),
+      );
+    }
+
+    if (a6Slices.length === 0 || a3Slices.length === 0) continue;
+
+    const a6 = finalizeCrossPrediction(a6Slices, mapping, 'borda', libraryCount);
+    const a3 = finalizeCrossPrediction(a3Slices, mapping, 'mean', libraryCount);
+    const actual = yearByNo.get(targetNo) ?? null;
+
+    result.set(targetNo, {
+      a6,
+      a3,
+      results: {
+        a6: actual ? !a6.selected.includes(actual.zodiac) : null,
+        a3: actual ? !a3.selected.includes(actual.zodiac) : null,
+      },
+      positionResults: {
+        a6: a6.selected.map(z => (actual ? z !== actual.zodiac : null)),
+        a3: a3.selected.map(z => (actual ? z !== actual.zodiac : null)),
+      },
+    });
+  }
+
+  return result;
 }

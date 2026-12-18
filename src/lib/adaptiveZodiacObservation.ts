@@ -1,7 +1,21 @@
 import {ZODIACS, isZodiac} from './zodiacLabels';
 import type {Zodiac} from './zodiacLabels';
-import {buildVectorZodiacDecisions, zodiacForNumber, zodiacMapping, ZODIAC_VECTOR_SWITCH_WINDOW, ZODIAC_VECTOR_TRIAL_START} from './vectorZodiacObservation';
-import type {VectorZodiacDecision, VectorZodiacDraw, VectorZodiacPrediction} from './vectorZodiacObservation';
+import {
+  buildCrossYearVectorZodiacs,
+  buildVectorZodiacDecisions,
+  zodiacForNumber,
+  zodiacMapping,
+  ZODIAC_VECTOR_SWITCH_WINDOW,
+  ZODIAC_VECTOR_TRIAL_START,
+} from './vectorZodiacObservation';
+import type {
+  CrossVectorZodiacEntry,
+  CrossVectorZodiacKey,
+  CrossYearSlotDraw,
+  VectorZodiacDecision,
+  VectorZodiacDraw,
+  VectorZodiacPrediction,
+} from './vectorZodiacObservation';
 import {summarizeMissStreaks} from './likely32Tracker';
 
 export {ZODIACS};
@@ -46,6 +60,9 @@ export type ZodiacObservationRow = {
   vector: VectorZodiacPrediction | null;
   vectorDecision: VectorZodiacDecision | null;
   vectorSuccess: boolean | null;
+  crossVector: CrossVectorZodiacEntry | null;
+  a6Success: boolean | null;
+  a3Success: boolean | null;
   modelResults: Record<ZodiacModel, { twoSuccess: boolean | null; threeSuccess: boolean | null }>;
 };
 
@@ -57,6 +74,9 @@ export type ZodiacBacktestSummary = {
   threeSuccessRate: number;
 };
 export type VectorZodiacSummary = {count: number; successCount: number; successRate: number};
+export type PositionKillStat = {count: number; successCount: number; successRate: number};
+export type CrossVectorSummary = VectorZodiacSummary & {positions: PositionKillStat[]};
+export type ZodiacMissStreak = {current: number | null; recentLongest: number | null; allLongest: number | null};
 
 function parseRegularNumbers(record: Record<string, unknown>, numberInfos: unknown, special: number, specialZodiac: Zodiac): number[] | null {
   if (!Array.isArray(numberInfos)) return null;
@@ -74,9 +94,22 @@ function parseRegularNumbers(record: Record<string, unknown>, numberInfos: unkno
   return numbers;
 }
 
+function parseCrossNumbers(record: Record<string, unknown>): {regularNumbers: number[]; specialNumber: number} | null {
+  const seen = new Set<number>();
+  const nums: number[] = [];
+  for (let i = 1; i <= 7; i++) {
+    const n = record[`n${i}`];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 49 || seen.has(n)) return null;
+    seen.add(n);
+    nums.push(n);
+  }
+  return {regularNumbers: nums.slice(0, 6), specialNumber: nums[6]};
+}
+
 function parseHistory(input: unknown) {
   if (!Array.isArray(input)) throw new Error('历史接口返回格式错误，应为记录数组');
   const buckets = new Map<number, Array<ZodiacDraw | null>>();
+  const crossBuckets = new Map<string, Array<CrossYearSlotDraw | null>>();
   let rejected = 0;
   let latestNo: number | null = null;
 
@@ -86,18 +119,34 @@ function parseHistory(input: unknown) {
       continue;
     }
     const record = value as Record<string, unknown>;
+    const year = record.year;
+    const No = record.No;
     if (
-      record.year !== YEAR ||
-      typeof record.No !== 'number' ||
-      !Number.isSafeInteger(record.No) ||
-      record.No < 1
+      typeof year !== 'number' ||
+      !Number.isSafeInteger(year) ||
+      year < 2000 ||
+      year > YEAR ||
+      typeof No !== 'number' ||
+      !Number.isSafeInteger(No) ||
+      No < 1
     ) {
       rejected += 1;
       continue;
     }
 
-    latestNo = Math.max(latestNo ?? 0, record.No);
-    const periodEntries = buckets.get(record.No) ?? [];
+    const crossKey = `${year}-${No}`;
+    const crossEntries = crossBuckets.get(crossKey) ?? [];
+    const crossParsed = parseCrossNumbers(record);
+    crossEntries.push(crossParsed ? {year, No, ...crossParsed} : null);
+    crossBuckets.set(crossKey, crossEntries);
+
+    if (year !== YEAR) {
+      if (!crossParsed) rejected += 1;
+      continue;
+    }
+
+    latestNo = Math.max(latestNo ?? 0, No);
+    const periodEntries = buckets.get(No) ?? [];
     const specialNumber = record.n7;
     const numberInfos = record.numberInfos;
     const specialInfo = Array.isArray(numberInfos) ? numberInfos[6] : null;
@@ -119,13 +168,13 @@ function parseHistory(input: unknown) {
     } else {
       periodEntries.push({
         year: YEAR,
-        No: record.No,
+        No,
         specialNumber,
         zodiac,
         regularNumbers: parseRegularNumbers(record, numberInfos, specialNumber, zodiac),
       });
     }
-    buckets.set(record.No, periodEntries);
+    buckets.set(No, periodEntries);
   }
 
   const draws: ZodiacDraw[] = [];
@@ -139,8 +188,16 @@ function parseHistory(input: unknown) {
   }
   draws.sort((a, b) => a.No - b.No);
 
+  const crossDraws: CrossYearSlotDraw[] = [];
+  for (const entries of crossBuckets.values()) {
+    if (entries.length !== 1) continue;
+    if (entries[0]) crossDraws.push(entries[0]);
+  }
+  crossDraws.sort((a, b) => a.year - b.year || a.No - b.No);
+
   return {
     draws,
+    crossDraws,
     latestNo,
     integrity: {
       rejected,
@@ -251,6 +308,50 @@ function compareVectors(rows: ZodiacObservationRow[]) {
   };
 }
 
+function summarizePositions(
+  rows: ZodiacObservationRow[],
+  picksOf: (row: ZodiacObservationRow) => Zodiac[] | null,
+): PositionKillStat[] {
+  return [0, 1, 2].map(pos => {
+    let count = 0;
+    let successCount = 0;
+    for (const row of rows) {
+      if (!row.actual) continue;
+      const picks = picksOf(row);
+      if (!picks || picks.length <= pos) continue;
+      count++;
+      if (picks[pos] !== row.actual.zodiac) successCount++;
+    }
+    return {count, successCount, successRate: count ? successCount / count : 0};
+  });
+}
+
+function summarizeCrossVector(rows: ZodiacObservationRow[], key: CrossVectorZodiacKey): CrossVectorSummary {
+  const settled = rows.filter(row => row.crossVector?.results[key] != null);
+  const successCount = settled.filter(row => row.crossVector?.results[key] === true).length;
+  return {
+    count: settled.length,
+    successCount,
+    successRate: settled.length ? successCount / settled.length : 0,
+    positions: summarizePositions(settled, row => row.crossVector?.[key].selected ?? null),
+  };
+}
+
+function buildMissStreak<T extends {year: number; No: number}>(
+  rows: T[],
+  hit: (row: T) => boolean,
+  eligible: (row: T) => boolean,
+): ZodiacMissStreak {
+  const all = summarizeMissStreaks(rows, hit, eligible);
+  const recent = summarizeMissStreaks(rows.slice(-20), hit, eligible);
+  const last = rows.at(-1);
+  return {
+    current: all.eligibleCount && last && eligible(last) ? all.current : null,
+    recentLongest: recent.eligibleCount ? recent.longest : null,
+    allLongest: all.eligibleCount ? all.longest : null,
+  };
+}
+
 export function buildAdaptiveZodiacObservation(input: unknown) {
   const history = parseHistory(input);
   const byNo = new Map(history.draws.map(draw => [draw.No, draw]));
@@ -259,6 +360,7 @@ export function buildAdaptiveZodiacObservation(input: unknown) {
   const firstTarget = Math.min(BACKTEST_START, finalTarget);
   const targets = Array.from({length: finalTarget - firstTarget + 1}, (_, index) => firstTarget + index);
   const vectorDecisions = buildVectorZodiacDecisions(history.draws, finalTarget);
+  const crossVectors = buildCrossYearVectorZodiacs(history.crossDraws, history.draws, YEAR, targets);
 
   for (const targetNo of targets) {
     const stable = targetNo >= BACKTEST_START ? modelRanking(byNo, targetNo, ZODIAC_MODELS.stable) : null;
@@ -278,6 +380,7 @@ export function buildAdaptiveZodiacObservation(input: unknown) {
     const actual = byNo.get(targetNo) ?? null;
     const vectorDecision = vectorDecisions.get(targetNo) ?? null;
     const vector = vectorDecision?.forecasts[vectorDecision.scheme] ?? null;
+    const crossVector = crossVectors.get(targetNo) ?? null;
     const previousChoice = [...rows].reverse().find(row => row.choice)?.choice ?? null;
     const result = (ranking: Zodiac[] | null, take: number) =>
       actual && ranking ? !ranking.slice(0, take).includes(actual.zodiac) : null;
@@ -296,6 +399,9 @@ export function buildAdaptiveZodiacObservation(input: unknown) {
       vector,
       vectorDecision,
       vectorSuccess: vectorDecision?.results[vectorDecision.scheme] ?? null,
+      crossVector,
+      a6Success: crossVector?.results.a6 ?? null,
+      a3Success: crossVector?.results.a3 ?? null,
       modelResults: {
         stable: {twoSuccess: result(stable, 2), threeSuccess: result(stable, 3)},
         recent: {twoSuccess: result(recent, 2), threeSuccess: result(recent, 3)},
@@ -312,35 +418,60 @@ export function buildAdaptiveZodiacObservation(input: unknown) {
   ];
   const windows = [15, 30, 54, 104].map(window => {
     const sample = settledRows.slice(-window);
-    return {window, ...summarize(sample), vector: summarizeVector(sample)};
+    return {
+      window,
+      ...summarize(sample),
+      vector: summarizeVector(sample),
+      a6: summarizeCrossVector(sample, 'a6'),
+      a3: summarizeCrossVector(sample, 'a3'),
+    };
   });
   const vectorRows = rows.slice(0, -1).map(row => ({...row, year: YEAR, No: row.targetNo}));
-  const vectorStreak = summarizeMissStreaks(vectorRows, row => row.vectorSuccess === true, row => row.vectorSuccess !== null);
-  const vectorRecentStreak = summarizeMissStreaks(vectorRows.slice(-20), row => row.vectorSuccess === true, row => row.vectorSuccess !== null);
   const paired = settledRows.filter(row => row.vectorSuccess !== null && row.threeSuccess !== null);
 
   return {
     year: YEAR,
     validCount: history.draws.length,
+    crossYearCount: history.crossDraws.length,
     latestNo: history.latestNo,
     integrity: history.integrity,
     rows,
     current: rows.at(-1) ?? null,
     total: summarize(settledRows),
+    adaptivePositions: summarizePositions(settledRows, row => (row.selected.length === 3 ? row.selected : null)),
     stableTotal: summarize(settledRows, 'stable'),
     recentTotal: summarize(settledRows, 'recent'),
     vectorTotal: summarizeVector(settledRows),
+    vectorPositions: summarizePositions(settledRows, row => row.vector?.selected ?? null),
+    a6Total: summarizeCrossVector(settledRows, 'a6'),
+    a3Total: summarizeCrossVector(settledRows, 'a3'),
     vectorComparison: compareVectors(settledRows),
     vectorRecent: compareVectors(rows.slice(0, -1).slice(-ZODIAC_VECTOR_SWITCH_WINDOW)),
     vectorTrial: compareVectors(settledRows.filter(row => row.targetNo >= ZODIAC_VECTOR_TRIAL_START)),
     vectorPaired: {count: paired.length, vectorWins: paired.filter(row => row.vectorSuccess).length,
       adaptiveWins: paired.filter(row => row.threeSuccess).length},
-    vectorStreak: {current: vectorStreak.eligibleCount && vectorRows.at(-1)?.vectorSuccess != null ? vectorStreak.current : null,
-      recentLongest: vectorRecentStreak.eligibleCount ? vectorRecentStreak.longest : null,
-      allLongest: vectorStreak.eligibleCount ? vectorStreak.longest : null},
+    vectorStreak: buildMissStreak(vectorRows, row => row.vectorSuccess === true, row => row.vectorSuccess !== null),
+    a6Streak: buildMissStreak(vectorRows, row => row.a6Success === true, row => row.a6Success !== null),
+    a6MidStreak: buildMissStreak(
+      vectorRows,
+      row => row.crossVector?.positionResults.a6[1] === true,
+      row => row.crossVector?.positionResults.a6[1] != null,
+    ),
+    a3Streak: buildMissStreak(vectorRows, row => row.a3Success === true, row => row.a3Success !== null),
+    a3MidStreak: buildMissStreak(
+      vectorRows,
+      row => row.crossVector?.positionResults.a3[1] === true,
+      row => row.crossVector?.positionResults.a3[1] != null,
+    ),
     ranges: rangeDefinitions.map(({label, min, max}) => {
       const sample = settledRows.filter(row => row.targetNo >= min && row.targetNo <= max);
-      return {label, ...summarize(sample), vector: summarizeVector(sample)};
+      return {
+        label,
+        ...summarize(sample),
+        vector: summarizeVector(sample),
+        a6: summarizeCrossVector(sample, 'a6'),
+        a3: summarizeCrossVector(sample, 'a3'),
+      };
     }),
     windows,
     settings: {lookback: LOOKBACK, switchMargin: SWITCH_MARGIN, backtestStart: BACKTEST_START},

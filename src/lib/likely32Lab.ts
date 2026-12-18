@@ -25,7 +25,7 @@ export const GROUPS = ['前两期出现', '遗漏2～5期', '遗漏6期及以上
 export type Config = {smoothWeight: number; lookback: number; prior: number};
 export const DEFAULT_CONFIG: Config = {smoothWeight: 0.5, lookback: 200, prior: 490};
 export type Draw = {year: number; No: number; numbers: number[]};
-type Features = {n: number; miss: number; ratio: number; score: number; overdue: number; group: number; bucket: number};
+export type Features = {n: number; miss: number; ratio: number; score: number; overdue: number; group: number; bucket: number};
 export type AdaptiveState = {samples: number; recentExposures: number[]; recentHits: number[]; longExposures: number[]; longHits: number[]};
 export type AdaptiveDecision = {recentShares: number[]; longShares: number[]; exposureShares: number[]; relativeRates: number[]; samples: number;
   swaps: {from: number; to: number; fromGroup: number; toGroup: number; advantage: number}[]};
@@ -74,6 +74,83 @@ export function parseLabHistory(input: unknown): Draw[] {
 
 const groupFor = (miss: number) => miss <= 1 ? 0 : miss <= 5 ? 1 : 2;
 const bucketFor = (miss: number) => miss <= 5 ? miss : miss <= 10 ? 6 : 7;
+
+export function createFeatureTracker() {
+  const appCount = new Int32Array(49);
+  const lastSeen = new Int32Array(49).fill(-1);
+  const gapSum = new Float64Array(49);
+  const gapSqSum = new Float64Array(49);
+  const repeatTotal = new Int32Array(49);
+  const repeatHit = new Int32Array(49);
+  const recent3: Uint8Array[] = [];
+  let count = 0;
+
+  return {
+    push(draw: Draw) {
+      const mask = new Uint8Array(49);
+      const nums = draw.numbers;
+      for (let k = 0; k < nums.length; k++) mask[nums[k] - 1] = 1;
+      if (count > 0) {
+        const prev = recent3[recent3.length - 1];
+        for (let i = 0; i < 49; i++) {
+          if (prev[i]) {
+            repeatTotal[i]++;
+            if (mask[i]) repeatHit[i]++;
+          }
+        }
+      }
+      for (let k = 0; k < nums.length; k++) {
+        const i = nums[k] - 1;
+        if (appCount[i] >= 1) {
+          const g = count - lastSeen[i];
+          gapSum[i] += g;
+          gapSqSum[i] += g * g;
+        }
+        lastSeen[i] = count;
+        appCount[i]++;
+      }
+      recent3.push(mask);
+      if (recent3.length > 3) recent3.shift();
+      count++;
+    },
+    snapshot(): Features[] {
+      const len = count;
+      const lastMask = recent3.length >= 1 ? recent3[recent3.length - 1] : null;
+      const prev2Mask = recent3.length >= 2 ? recent3[recent3.length - 2] : null;
+      const out = new Array<Features>(49);
+      for (let i = 0; i < 49; i++) {
+        const n = i + 1;
+        const cnt = appCount[i];
+        const miss = cnt > 0 ? len - 1 - lastSeen[i] : len;
+        const avgGap = cnt >= 2 ? gapSum[i] / (cnt - 1) : len / 7;
+        const ratio = miss / avgGap;
+        let score = 0;
+        let overdue = 0;
+        if (cnt >= 2) {
+          overdue = ratio >= 2 ? 3 : ratio >= 1.5 ? 2 : ratio >= 1.2 ? 1.2 : ratio >= 0.9 ? 0.5 : 0;
+          score += overdue;
+        }
+        if (lastMask && lastMask[i]) {
+          score += (repeatTotal[i] > 1 ? repeatHit[i] / repeatTotal[i] : 0.14) * 2.5;
+        }
+        if (prev2Mask && prev2Mask[i] && !(lastMask && lastMask[i])) score += 0.4;
+        let c3 = 0;
+        for (let r = 0; r < recent3.length; r++) c3 += recent3[r][i];
+        if (c3 >= 2) score += c3 * 0.5;
+        if (cnt >= 3) {
+          const gCount = cnt - 1;
+          const variance = Math.max(0, gapSqSum[i] / gCount - avgGap * avgGap);
+          const sd = Math.sqrt(variance);
+          const cv = avgGap > 0 ? sd / avgGap : 1;
+          if (cv < 0.5 && miss >= avgGap * 0.8 && miss <= avgGap * 1.5) score += (1 - cv) * 1.2;
+        }
+        if (lastMask && miss >= 2 && ((i > 0 && lastMask[i - 1]) || (i < 48 && lastMask[i + 1]))) score += 0.3;
+        out[i] = {n, miss, ratio, score, overdue, group: groupFor(miss), bucket: bucketFor(miss)};
+      }
+      return out;
+    },
+  };
+}
 
 export function features(history: Draw[]): Features[] {
   const hist = history.map(r => r.numbers);
@@ -198,19 +275,22 @@ export function buildLikely32Lab(input: unknown, config: Config = DEFAULT_CONFIG
   const training: Array<{exposures: number[]; bucket: number}> = [];
   const adaptiveState = createAdaptiveState(), vectorState = createVectorState();
   const vectorHistory: VectorLearningRecord[] = [];
+  const featureTracker = createFeatureTracker();
+  for (let t = 0; t < 10; t++) featureTracker.push(history[t]);
   for (let t = 10; t < history.length; t++) {
-    const past = history.slice(0, t), items = features(past);
-    const vector = vectorPrediction(past, items, [...items].sort((a, b) => b.score - a.score || a.n - b.n).map(x => x.n), vectorState);
+    const past = history.slice(0, t), items = featureTracker.snapshot();
+    const order = [...items].sort((a, b) => b.score - a.score || a.n - b.n);
+    const vector = vectorPrediction(past, items, order.map(x => x.n), vectorState);
     // Predict first, then reveal the outcome and update the training window.
     const result = predictions(past, items, config, exposures, successes, adaptiveState, vector, rolling100Prediction(past), vectorHistory);
     const actual = history[t], special = actual.numbers[6], item = items[special - 1];
-    const order = [...items].sort((a, b) => b.score - a.score || a.n - b.n);
     rows.push({year: actual.year, No: actual.No, special, miss: item.miss, group: item.group,
       originalRank: order.findIndex(x => x.n === special) + 1, originalScore: item.score, ...result,
       hits: Object.fromEntries(MODELS.map(m => [m, result.picks[m].includes(special)])) as Record<Model, boolean>});
     updateAdaptiveState(adaptiveState, items, result.picks.original, special);
     updateVectorState(vectorState, vector.context, actual, result.picks.original, result.picks.vector);
     rememberVectorSwaps(vectorHistory, actual, vector.details.swaps);
+    featureTracker.push(actual);
     const counts = Array<number>(8).fill(0);
     items.forEach(x => {counts[x.bucket]++;});
     counts.forEach((count, b) => {exposures[b] += count;});
@@ -222,8 +302,9 @@ export function buildLikely32Lab(input: unknown, config: Config = DEFAULT_CONFIG
       successes[oldest.bucket]--;
     }
   }
-  const currentItems = features(history);
-  const currentVector = vectorPrediction(history, currentItems, [...currentItems].sort((a, b) => b.score - a.score || a.n - b.n).map(x => x.n), vectorState);
+  const currentItems = featureTracker.snapshot();
+  const currentOrder = [...currentItems].sort((a, b) => b.score - a.score || a.n - b.n).map(x => x.n);
+  const currentVector = vectorPrediction(history, currentItems, currentOrder, vectorState);
   return {version: LAB_VERSION, config, historyDigest: labHistoryDigest(history), historyCount: history.length, latest: history[history.length - 1], rows,
     current: predictions(history, currentItems, config, exposures, successes, adaptiveState, currentVector, rolling100Prediction(history), vectorHistory), learnedSamples: training.length};
 }

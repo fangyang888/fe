@@ -2,6 +2,16 @@
 // Historical replay is causal; model selection on that history is not independent validation.
 export const VECTOR_VERSION = 'number-cosine-spaced-v1';
 export const MID20_NO_SPEC_RULE = {version: 'mid20-nospec-vec-miss-p05-v1', window: 20, specialPenalty: 0.5} as const;
+export const DEOVERLAP_VECTOR_RULE = {
+  version: 'deoverlap-cosine-s40-k80-v1',
+  minLag: 40,
+  spacing: 5,
+  neighbors: 80,
+  warmup: 120,
+  temperature: 0.15,
+} as const;
+export const MID15_DEOV_RULE = {version: 'mid15-nospec-deov-p075-v1', window: 15, specialPenalty: 0.75} as const;
+export const DUAL_BLEND_RULE = {version: 'dual-blend-mid20-deov-65-35-v1', midWeight: 0.65, vectorWeight: 0.35} as const;
 export const VECTOR_SWAP_WARMUP = 120;
 export const VECTOR_NEIGHBOR_WARMUP = 40;
 export const VECTOR_NEIGHBOR_SPACING = 5;
@@ -20,10 +30,12 @@ export type VectorState = {
 };
 export const createVectorState = (): VectorState => ({records: [], total: 0, square: 0, mass: 0, squaredMass: 0});
 const unit = (x: number[]) => {
-  const norm = Math.max(1e-12, Math.sqrt(x.reduce((s, n) => s + n * n, 0)));
+  let sumSq = 0;
+  for (let i = 0; i < x.length; i++) sumSq += x[i] * x[i];
+  const norm = Math.max(1e-12, Math.sqrt(sumSq));
   return x.map(n => n / norm);
 };
-export function dotProduct(a: number[], b: number[]) {
+export function dotProduct(a: ArrayLike<number>, b: ArrayLike<number>) {
   let sum = 0;
   for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
   return sum;
@@ -87,24 +99,182 @@ export function predictFromVector(context: number[], order: number[], state: Vec
   return {context, picks, guardedPicks: guardActive ? [...picks] : order.slice(0, 32), scores: score, ready: i >= VECTOR_SWAP_WARMUP, details};
 }
 
-export function mid20NoSpecPrediction(history: Draw[], items: Pick<Item, 'n' | 'miss'>[], vectorScores: number[], vectorReady: boolean) {
-  const slice = history.slice(-MID20_NO_SPEC_RULE.window);
-  const freq = Array<number>(49).fill(0);
-  const special = Array<number>(49).fill(0);
-  for (const row of slice) {
-    for (const n of row.numbers) freq[n - 1]++;
-    special[row.numbers[6] - 1]++;
+export function scoreNeighborsFromSimilarities(
+  indices: number[],
+  similarities: ArrayLike<number>,
+  specials: ArrayLike<number>,
+  maxNeighbors: number,
+  spacing: number,
+  temperature: number = VECTOR_WEIGHT_TEMPERATURE,
+  preSorted = false,
+) {
+  const ordered = preSorted ? indices : [...indices].sort((a, b) => similarities[b] - similarities[a] || b - a);
+  const chosen: number[] = [];
+  for (let p = 0; p < ordered.length; p++) {
+    const idx = ordered[p];
+    let separated = true;
+    for (let q = 0; q < chosen.length; q++) {
+      if (Math.abs(chosen[q] - idx) < spacing) {
+        separated = false;
+        break;
+      }
+    }
+    if (separated) {
+      chosen.push(idx);
+      if (chosen.length === maxNeighbors) break;
+    }
   }
-  const mean = slice.length * 7 / 49;
-  const distance = (n: number) => Math.abs(freq[n - 1] - mean) + MID20_NO_SPEC_RULE.specialPenalty * special[n - 1];
+  const scores = new Float64Array(49).fill(1);
+  if (chosen.length > 0) {
+    const topSim = similarities[chosen[0]];
+    const rawWeights = new Float64Array(chosen.length);
+    let mass = 0;
+    for (let k = 0; k < chosen.length; k++) {
+      const w = Math.exp((similarities[chosen[k]] - topSim) / temperature);
+      rawWeights[k] = w;
+      mass += w;
+    }
+    const scale = chosen.length / mass;
+    for (let k = 0; k < chosen.length; k++) {
+      scores[specials[chosen[k]] - 1] += rawWeights[k] * scale;
+    }
+  }
+  const denom = chosen.length + 49;
+  for (let n = 0; n < 49; n++) scores[n] /= denom;
+  return {scores, neighborCount: chosen.length};
+}
+
+export function rankFromVectorScores(scores: ArrayLike<number>, items: Pick<Item, 'n' | 'miss'>[]) {
   return Array.from({length: 49}, (_, i) => i + 1).sort((a, b) => {
-    const d = distance(a) - distance(b);
+    const d = scores[b - 1] - scores[a - 1];
+    if (Math.abs(d) > 1e-12) return d;
+    return items[b - 1].miss - items[a - 1].miss || a - b;
+  });
+}
+
+export function deoverlapVectorPrediction(
+  context: ArrayLike<number>,
+  items: Pick<Item, 'n' | 'miss'>[],
+  state: VectorState,
+) {
+  const i = state.records.length;
+  const maxIdx = i - DEOVERLAP_VECTOR_RULE.minLag;
+  const indices: number[] = [];
+  const similarities = new Float64Array(i);
+  const specials = new Uint8Array(i);
+  for (let idx = VECTOR_NEIGHBOR_WARMUP; idx <= maxIdx; idx++) {
+    indices.push(idx);
+    similarities[idx] = dotProduct(state.records[idx].vector, context);
+    specials[idx] = state.records[idx].special;
+  }
+  const {scores, neighborCount} = scoreNeighborsFromSimilarities(
+    indices,
+    similarities,
+    specials,
+    DEOVERLAP_VECTOR_RULE.neighbors,
+    DEOVERLAP_VECTOR_RULE.spacing,
+    DEOVERLAP_VECTOR_RULE.temperature,
+  );
+  const order = rankFromVectorScores(scores, items);
+  return {
+    order,
+    picks: order.slice(0, 32),
+    scores,
+    neighborCount,
+    ready: i >= DEOVERLAP_VECTOR_RULE.warmup,
+  };
+}
+
+export function midFreqNoSpecRanking(
+  history: Draw[],
+  items: Pick<Item, 'n' | 'miss'>[],
+  vectorScores: ArrayLike<number>,
+  vectorReady: boolean,
+  window: number,
+  specialPenalty: number,
+) {
+  const start = Math.max(0, history.length - window);
+  const length = history.length - start;
+  const freq = new Int32Array(49);
+  const special = new Int32Array(49);
+  for (let t = start; t < history.length; t++) {
+    const nums = history[t].numbers;
+    for (let k = 0; k < nums.length; k++) freq[nums[k] - 1]++;
+    special[nums[6] - 1]++;
+  }
+  const mean = (length * 7) / 49;
+  const dist = new Float64Array(49);
+  for (let n = 0; n < 49; n++) dist[n] = Math.abs(freq[n] - mean) + specialPenalty * special[n];
+  return Array.from({length: 49}, (_, i) => i + 1).sort((a, b) => {
+    const d = dist[a - 1] - dist[b - 1];
     if (Math.abs(d) > 1e-12) return d;
     if (vectorReady) {
       const vd = vectorScores[b - 1] - vectorScores[a - 1];
       if (Math.abs(vd) > 1e-12) return vd;
     }
     return items[b - 1].miss - items[a - 1].miss || a - b;
+  });
+}
+
+export function mid20NoSpecPrediction(
+  history: Draw[],
+  items: Pick<Item, 'n' | 'miss'>[],
+  vectorScores: ArrayLike<number>,
+  vectorReady: boolean,
+) {
+  return midFreqNoSpecRanking(
+    history,
+    items,
+    vectorScores,
+    vectorReady,
+    MID20_NO_SPEC_RULE.window,
+    MID20_NO_SPEC_RULE.specialPenalty,
+  ).slice(0, 32);
+}
+
+export function mid15DeovPrediction(
+  history: Draw[],
+  items: Pick<Item, 'n' | 'miss'>[],
+  deovScores: ArrayLike<number>,
+  deovReady: boolean,
+) {
+  return midFreqNoSpecRanking(
+    history,
+    items,
+    deovScores,
+    deovReady,
+    MID15_DEOV_RULE.window,
+    MID15_DEOV_RULE.specialPenalty,
+  ).slice(0, 32);
+}
+
+export function dualBlendPrediction(
+  history: Draw[],
+  items: Pick<Item, 'n' | 'miss'>[],
+  deovOrder: number[],
+  deovScores: ArrayLike<number>,
+  deovReady: boolean,
+) {
+  const midOrder = midFreqNoSpecRanking(
+    history,
+    items,
+    deovScores,
+    deovReady,
+    MID20_NO_SPEC_RULE.window,
+    MID20_NO_SPEC_RULE.specialPenalty,
+  );
+  const rankMid = new Int32Array(49);
+  const rankDeov = new Int32Array(49);
+  for (let i = 0; i < 49; i++) {
+    rankMid[midOrder[i] - 1] = i;
+    rankDeov[deovOrder[i] - 1] = i;
+  }
+  const {midWeight, vectorWeight} = DUAL_BLEND_RULE;
+  return Array.from({length: 49}, (_, i) => i + 1).sort((a, b) => {
+    const sa = midWeight * rankMid[a - 1] + vectorWeight * rankDeov[a - 1];
+    const sb = midWeight * rankMid[b - 1] + vectorWeight * rankDeov[b - 1];
+    if (Math.abs(sa - sb) > 1e-12) return sa - sb;
+    return a - b;
   }).slice(0, 32);
 }
 

@@ -118,6 +118,7 @@ import PeakShapeObservation from './PeakShapeObservation';
 import ThreePathObservation from './ThreePathObservation';
 import AdaptiveZodiacObservation from './AdaptiveZodiacObservation';
 import ColorParityObservation from './ColorParityObservation';
+import HalfHeadObservation from './HalfHeadObservation';
 import Likely32Lab from './Likely32Lab';
 import Likely32VectorTracker from './Likely32VectorTracker';
 import OnlineRiskRanking from './OnlineRiskRanking.jsx';
@@ -438,6 +439,12 @@ const routes = [
     label: '第7码波色单双排除',
     section: '杀码',
     element: <ColorParityObservation />,
+  },
+  {
+    path: '/kill/half-head-observation',
+    label: '第7码头数单双排除',
+    section: '杀码',
+    element: <HalfHeadObservation />,
   },
   {
     path: '/kill/online-risk-ranking',

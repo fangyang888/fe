@@ -622,3 +622,248 @@
     width: 100%;
   }
 }
+
+/* C6 clear dashboard additions */
+.cpo-hero-v2 {
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
+}
+
+.cpo-hero-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cpo-hero-main h2 {
+  margin: 8px 0 0;
+  font-size: clamp(22px, 3vw, 30px);
+}
+
+.cpo-rule-summary {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #b7c8d3;
+}
+
+.cpo-meta-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: #9bb0bc;
+}
+
+.cpo-meta-inline b {
+  color: #edf5f9;
+}
+
+.cpo-aside-grid div.is-accent {
+  border-color: #3d7d6c;
+  background: linear-gradient(145deg, #102923, #0e1920);
+}
+
+.cpo-aside-grid div.is-accent dd {
+  color: #79ebc7;
+  font-size: 22px;
+}
+
+.cpo-aside-grid small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #93a7b4;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpo-section-head h2 {
+  margin: 0 0 6px;
+}
+
+.cpo-rank-card.is-forbidden {
+  opacity: 0.62;
+  border-style: dashed;
+  border-color: #33404a;
+  background: #0a0f14;
+}
+
+.cpo-rank-card.is-forbidden .cpo-rank-prob {
+  color: #8ea0ad;
+}
+
+.cpo-rank-card.is-forbidden .cpo-bar-fill {
+  background: #475569;
+}
+
+.cpo-forbid-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.cpo-switch-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+.cpo-compare-tables {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.cpo-table-box {
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid #2b3842;
+  background: #0c1217;
+  min-width: 0;
+}
+
+.cpo-table-box h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: #c9d8e2;
+}
+
+.cpo-table-box table {
+  min-width: 0 !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpo-hi-rate {
+  color: #7ce6c6;
+  font-size: 14px;
+}
+
+.cpo-sub-cnt {
+  color: #8ba0ad;
+  font-size: 12px;
+}
+
+.is-emphasis-row td {
+  background: rgba(52, 211, 153, 0.08);
+}
+
+.cpo-diff-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpo-diff-pill.is-pos {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.cpo-diff-pill.is-neg {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.16);
+  border: 1px solid rgba(251, 113, 133, 0.35);
+}
+
+.cpo-diff-pill.is-flat {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.cpo-nums-cell {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cpo-ball-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.cpo-ball-group {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #2b3842;
+  background: #0c1217;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.cpo-ball-group.is-picked {
+  border-color: #4fd5b0;
+  background: #0f241f;
+}
+
+.cpo-ball-group.is-forbidden {
+  opacity: 0.65;
+  border-style: dashed;
+}
+
+.cpo-ball-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: #93a7b4;
+}
+
+.cpo-mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpo-mini-table th,
+.cpo-mini-table td {
+  padding: 4px 5px;
+  border-bottom: 1px solid #222e37;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cpo-mini-table th:first-child,
+.cpo-mini-table td:first-child {
+  text-align: left;
+}
+
+.cpo-mini-table th {
+  color: #889ca9;
+  font-weight: 600;
+}
+
+@media (max-width: 1000px) {
+  .cpo-hero-v2,
+  .cpo-compare-tables {
+    grid-template-columns: 1fr;
+  }
+  .cpo-ball-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .cpo-ball-groups {
+    grid-template-columns: 1fr;
+  }
+}

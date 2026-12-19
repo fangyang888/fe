@@ -2,33 +2,24 @@ import {summarizeMissStreaks} from './likely32Tracker';
 
 export type BallColor = '红' | '蓝' | '绿';
 export type BallParity = '单' | '双';
-export type ColorParityModelKey = 'ensemble' | 'prior';
+export type ColorParityModelKey = 'c6' | 'prior';
 
 export const COLOR_PARITY_YEAR = 2026;
-export const COLOR_PARITY_BACKTEST_START = 61;
-export const COLOR_PARITY_VECTOR_WINDOWS = [
-  {lookback: 12, shortWindow: 4},
-  {lookback: 24, shortWindow: 6},
-  {lookback: 36, shortWindow: 9},
-] as const;
-export const COLOR_PARITY_VECTOR_CONFIG = {
-  neighbors: 32,
-  minimumNeighbors: 18,
-  temperature: 0.2,
-  halfLife: 60,
-  priorWeight: 24,
-  feedbackWindow: 60,
-} as const;
-export const COLOR_PARITY_SEQ_CONFIG = {
-  lags: 5,
-  neighbors: 50,
-  marginalWindow: 80,
-  priorWeight: 18,
-} as const;
-export const COLOR_PARITY_MARKOV_PRIOR = 24;
-export const COLOR_PARITY_BAYES_WINDOW = 60;
-export const COLOR_PARITY_BAYES_PRIOR = 30;
+export const COLOR_PARITY_BACKTEST_START = 1;
 export const COLOR_PARITY_ROLLING_WINDOWS = [15, 30, 50, 100] as const;
+
+export const COLOR_PARITY_C6_CONFIG = {
+  version: 'c6-mid15-20-antihot3-no9ball-v1',
+  shortWindow: 15,
+  shortSpecPenalty: 0.75,
+  longWindow: 20,
+  longSpecPenalty: 0.5,
+  hotWindow: 3,
+  hotThreshold: 2,
+  hotPenalty: 0.6,
+  temperature: 0.45,
+  maxAllowedBalls: 8,
+} as const;
 
 export const HALF_WAVE_LABELS = ['红单', '红双', '绿单', '绿双', '蓝单', '蓝双'] as const;
 export type HalfWaveLabel = (typeof HALF_WAVE_LABELS)[number];
@@ -64,7 +55,12 @@ export type HalfWaveMeta = {
   ballCount: number;
   prior: number;
   theoreticalNotRate: number;
+  forbiddenForC6: boolean;
 };
+
+const INDEX_BY_LABEL = new Map<HalfWaveLabel, number>(
+  HALF_WAVE_LABELS.map((label, idx) => [label, idx]),
+);
 
 function buildHalfWaveMetas(): HalfWaveMeta[] {
   const buckets = new Map<HalfWaveLabel, number[]>(HALF_WAVE_LABELS.map(label => [label, []]));
@@ -85,6 +81,7 @@ function buildHalfWaveMetas(): HalfWaveMeta[] {
       ballCount,
       prior: ballCount / 49,
       theoreticalNotRate: (49 - ballCount) / 49,
+      forbiddenForC6: ballCount > COLOR_PARITY_C6_CONFIG.maxAllowedBalls,
     };
   });
 }
@@ -96,61 +93,62 @@ export const HALF_WAVE_MARGINAL_CRIT05 = 11.07;
 export const HALF_WAVE_MARKOV_DF = 25;
 export const HALF_WAVE_MARKOV_CRIT05 = 37.65;
 
+const BALL_CLASS_INDEX = Array.from({length: 49}, (_, i) => {
+  const n = i + 1;
+  return INDEX_BY_LABEL.get(halfWaveLabelOf(n, standardColorForNumber(n)!))!;
+});
+
 export const COLOR_PARITY_MODELS: Record<ColorParityModelKey, {
   key: ColorParityModelKey;
   label: string;
   shortLabel: string;
   summary: string;
 }> = {
-  ensemble: {
-    key: 'ensemble',
-    label: '多信号先验融合',
-    shortLabel: '多信号先验融合',
-    summary: '在概率层融合先验锚定(35%) + 12/24/36期余弦向量 Top-K(25%) + 5期序列相似 Top-K(20%) + 马尔可夫疲劳(10%) + 60期贝叶斯频率(10%)，动态排除 6 类半波中综合开出概率最低项。',
+  c6: {
+    key: 'c6',
+    label: 'C6 · 49码中频聚合（禁杀9码）',
+    shortLabel: 'C6 方案',
+    summary: '先对 01～49 每个号码计算近 15/20 期双窗中频偏离、特码防重与近 3 期极热惩戒，聚合到 6 类半波，仅在 7～8 码半波（绿双/红单/蓝单/蓝双）中排除开出概率最低项，强禁杀 9 码红双与绿单。',
   },
   prior: {
     key: 'prior',
-    label: '理论先验最小号池',
-    shortLabel: '理论先验最小号池',
-    summary: '无参数静态理论最优基准：固定排除 6 类半波中号码数最少的「绿双」（7 个号码：06 / 16 / 22 / 28 / 32 / 38 / 44），均匀随机下理论不开率 42/49 = 85.71%。',
+    label: '静态绿双基准（7码最小号池）',
+    shortLabel: '静态绿双',
+    summary: '无参数理论基准：固定排除号码数最少的「绿双」（7 码：06 / 16 / 22 / 28 / 32 / 38 / 44），均匀随机下理论不开率 42/49 = 85.71%。',
   },
 };
 
-export const MODEL_KEYS: ColorParityModelKey[] = ['ensemble', 'prior'];
+export const MODEL_KEYS: ColorParityModelKey[] = ['c6', 'prior'];
 
 export type ParsedColorParityDraw = {
   year: number;
   No: number;
+  numbers: number[];
   specialNumber: number;
   specialColor: BallColor;
   specialParity: BallParity;
   specialClassIdx: number;
   specialLabel: HalfWaveLabel;
-  regularNumbers: number[] | null;
-  regularClassIndices: number[] | null;
 };
 
 export type DataIntegrity = {
   rejected: number;
   duplicatePeriods: number;
   missingOrInvalidPeriods: number;
-  vectorMissingMetadata: number;
+  missingYearPeriods: number[];
 };
 
-export type VectorNeighborInfo = {
-  No: number;
-  specialNumber: number;
+export type BallC6Detail = {
+  number: number;
+  color: BallColor;
   label: HalfWaveLabel;
-  similarity: number;
-  weight: number;
-};
-
-export type VectorWindowDetail = {
-  lookback: number;
-  shortWindow: number;
-  neighborCount: number;
-  share: number;
-  nearest: VectorNeighborInfo[];
+  freq15: number;
+  spec15: number;
+  freq20: number;
+  spec20: number;
+  freq3: number;
+  distance: number;
+  openProb: number;
 };
 
 export type ClassScoreItem = {
@@ -162,6 +160,7 @@ export type ClassScoreItem = {
   openProb: number;
   excludeProb: number;
   theoreticalNotRate: number;
+  eligible: boolean;
 };
 
 export type ModelForecast = {
@@ -174,12 +173,14 @@ export type ModelForecast = {
 };
 
 export type ColorParityRow = {
+  year: number;
   targetNo: number;
   actual: ParsedColorParityDraw | null;
+  windowComplete: boolean;
   forecasts: Record<ColorParityModelKey, ModelForecast>;
   results: Record<ColorParityModelKey, boolean | null>;
-  vectorWindows: VectorWindowDetail[];
   agreed: boolean;
+  ballDetails?: BallC6Detail[];
 };
 
 export type ModelBacktestSummary = {
@@ -193,6 +194,23 @@ export type ModelStreakSummary = {
   current: number | null;
   recentLongest: number | null;
   allLongest: number | null;
+};
+
+export type YearBreakdownRow = {
+  year: number;
+  c6: ModelBacktestSummary;
+  prior: ModelBacktestSummary;
+  diffWins: number;
+  c6LongestMiss: number | null;
+  priorLongestMiss: number | null;
+};
+
+export type WindowComparisonRow = {
+  label: string;
+  c6: ModelBacktestSummary;
+  prior: ModelBacktestSummary;
+  diffWins: number;
+  c6LongestMiss: number | null;
 };
 
 export type ClassDiagnostic = HalfWaveMeta & {
@@ -220,12 +238,23 @@ export type StatisticalDiagnostics = {
 export type ColorParityObservation = {
   year: number;
   validCount: number;
+  crossYearCount: number;
   latestNo: number | null;
   integrity: DataIntegrity;
   rows: ColorParityRow[];
   current: ColorParityRow | null;
   totals: Record<ColorParityModelKey, ModelBacktestSummary>;
+  allHistoryTotals: Record<ColorParityModelKey, ModelBacktestSummary>;
   streaks: Record<ColorParityModelKey, ModelStreakSummary>;
+  allHistoryStreaks: Record<ColorParityModelKey, ModelStreakSummary>;
+  switchedStats: {
+    count: number;
+    c6Wins: number;
+    priorWins: number;
+    c6Rate: number;
+  };
+  yearBreakdowns: YearBreakdownRow[];
+  windowComparisons: WindowComparisonRow[];
   ranges: Array<{
     label: string;
     min: number;
@@ -239,9 +268,8 @@ export type ColorParityObservation = {
   diagnostics: StatisticalDiagnostics;
 };
 
-const INDEX_BY_LABEL = new Map<HalfWaveLabel, number>(
-  HALF_WAVE_LABELS.map((label, idx) => [label, idx]),
-);
+const isAdjacentIssue = (prev: {year: number; No: number}, next: {year: number; No: number}) =>
+  (next.year === prev.year && next.No === prev.No + 1) || (next.year === prev.year + 1 && next.No === 1);
 
 function parseRawNumberInfos(record: Record<string, unknown>): unknown[] | null {
   const raw = record.numberInfos ?? record.number_infos;
@@ -261,7 +289,7 @@ function classIndexOf(n: number, color: BallColor): number {
 
 function parseHistory(input: unknown) {
   if (!Array.isArray(input)) throw new Error('历史接口返回格式错误，应为记录数组');
-  const buckets = new Map<number, Array<ParsedColorParityDraw | null>>();
+  const buckets = new Map<string, Array<ParsedColorParityDraw | null>>();
   let rejected = 0;
   let latestNo: number | null = null;
 
@@ -271,102 +299,107 @@ function parseHistory(input: unknown) {
       continue;
     }
     const record = item as Record<string, unknown>;
+    const year = record.year;
+    const No = record.No;
     if (
-      record.year !== COLOR_PARITY_YEAR ||
-      typeof record.No !== 'number' ||
-      !Number.isSafeInteger(record.No) ||
-      record.No < 1
+      typeof year !== 'number' ||
+      !Number.isSafeInteger(year) ||
+      year < 2000 ||
+      year > COLOR_PARITY_YEAR ||
+      typeof No !== 'number' ||
+      !Number.isSafeInteger(No) ||
+      No < 1
     ) {
       rejected += 1;
       continue;
     }
 
-    latestNo = Math.max(latestNo ?? 0, record.No);
-    const entries = buckets.get(record.No) ?? [];
-    const specialNumber = record.n7;
+    if (year === COLOR_PARITY_YEAR) {
+      latestNo = Math.max(latestNo ?? 0, No);
+    }
+
+    const key = `${year}-${No}`;
+    const entries = buckets.get(key) ?? [];
+    const seen = new Set<number>();
+    const numbers: number[] = [];
+    let validNumbers = true;
+    for (let pos = 1; pos <= 7; pos++) {
+      const num = record[`n${pos}`];
+      if (typeof num !== 'number' || !Number.isInteger(num) || num < 1 || num > 49 || seen.has(num)) {
+        validNumbers = false;
+        break;
+      }
+      seen.add(num);
+      numbers.push(num);
+    }
+
+    if (!validNumbers) {
+      rejected += 1;
+      entries.push(null);
+      buckets.set(key, entries);
+      continue;
+    }
+
+    const specialNumber = numbers[6];
     const infos = parseRawNumberInfos(record);
     const specialInfo = infos && infos.length >= 7 && infos[6] && typeof infos[6] === 'object'
       ? infos[6] as Record<string, unknown>
       : null;
 
-    const validSpecialNumber =
-      typeof specialNumber === 'number' &&
-      Number.isInteger(specialNumber) &&
-      specialNumber >= 1 &&
-      specialNumber <= 49;
-
-    const specialColor = specialInfo && specialInfo.number === specialNumber && isBallColor(specialInfo.color)
-      ? specialInfo.color
-      : null;
-
-    if (!validSpecialNumber || !specialColor) {
-      rejected += 1;
-      entries.push(null);
-      buckets.set(record.No, entries);
-      continue;
-    }
-
-    let regularNumbers: number[] | null = [];
-    let regularClassIndices: number[] | null = [];
-    const seen = new Set<number>([specialNumber]);
-    for (let pos = 0; pos < 6; pos++) {
-      const num = record[`n${pos + 1}`];
-      const info = infos && infos[pos] && typeof infos[pos] === 'object'
-        ? infos[pos] as Record<string, unknown>
-        : null;
-      if (
-        typeof num !== 'number' ||
-        !Number.isInteger(num) ||
-        num < 1 ||
-        num > 49 ||
-        seen.has(num) ||
-        !info ||
-        info.number !== num ||
-        !isBallColor(info.color)
-      ) {
-        regularNumbers = null;
-        regularClassIndices = null;
-        break;
+    let specialColor = standardColorForNumber(specialNumber)!;
+    if (specialInfo) {
+      if (specialInfo.number !== specialNumber || !isBallColor(specialInfo.color)) {
+        rejected += 1;
+        entries.push(null);
+        buckets.set(key, entries);
+        continue;
       }
-      seen.add(num);
-      regularNumbers.push(num);
-      regularClassIndices.push(classIndexOf(num, info.color));
+      specialColor = specialInfo.color;
     }
 
     const specialClassIdx = classIndexOf(specialNumber, specialColor);
     entries.push({
-      year: COLOR_PARITY_YEAR,
-      No: record.No,
+      year,
+      No,
+      numbers,
       specialNumber,
       specialColor,
       specialParity: parityForNumber(specialNumber),
       specialClassIdx,
       specialLabel: HALF_WAVE_LABELS[specialClassIdx],
-      regularNumbers,
-      regularClassIndices,
     });
-    buckets.set(record.No, entries);
+    buckets.set(key, entries);
   }
 
-  const draws: ParsedColorParityDraw[] = [];
+  const allDraws: ParsedColorParityDraw[] = [];
   let duplicatePeriods = 0;
   for (const entries of buckets.values()) {
     if (entries.length !== 1) {
       duplicatePeriods += 1;
       continue;
     }
-    if (entries[0]) draws.push(entries[0]);
+    if (entries[0]) allDraws.push(entries[0]);
   }
-  draws.sort((a, b) => a.No - b.No);
+  allDraws.sort((a, b) => a.year - b.year || a.No - b.No);
+
+  const yearDraws = allDraws.filter(draw => draw.year === COLOR_PARITY_YEAR);
+  const yearSet = new Set(yearDraws.map(draw => draw.No));
+  const missingYearPeriods: number[] = [];
+  if (latestNo !== null) {
+    for (let no = 1; no <= latestNo; no++) {
+      if (!yearSet.has(no)) missingYearPeriods.push(no);
+    }
+  }
 
   return {
-    draws,
+    allDraws,
+    yearDraws,
     latestNo,
     integrity: {
       rejected,
       duplicatePeriods,
-      missingOrInvalidPeriods: latestNo === null ? 0 : latestNo - draws.length,
-      vectorMissingMetadata: draws.filter(draw => !draw.regularClassIndices).length,
+      missingOrInvalidPeriods: missingYearPeriods.length,
+      missingYearPeriods,
     },
   };
 }
@@ -377,7 +410,7 @@ function normalizeProbs(values: number[]): number[] {
   return values.map(v => v / sum);
 }
 
-function forecastFromProbs(probs: number[]): ModelForecast {
+function forecastFromProbs(probs: number[], restrictToMaxBalls: number | null): ModelForecast {
   const normalized = normalizeProbs(probs);
   const ranked: ClassScoreItem[] = HALF_WAVE_CLASSES.map((meta, classIdx) => ({
     classIdx,
@@ -388,9 +421,15 @@ function forecastFromProbs(probs: number[]): ModelForecast {
     openProb: normalized[classIdx],
     excludeProb: 1 - normalized[classIdx],
     theoreticalNotRate: meta.theoreticalNotRate,
+    eligible: restrictToMaxBalls === null || meta.ballCount <= restrictToMaxBalls,
   }));
 
-  ranked.sort((a, b) => a.openProb - b.openProb || a.ballCount - b.ballCount || a.classIdx - b.classIdx);
+  ranked.sort((a, b) => {
+    if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    const probDiff = a.openProb - b.openProb;
+    if (Math.abs(probDiff) > 1e-12) return probDiff;
+    return a.ballCount - b.ballCount || a.classIdx - b.classIdx;
+  });
 
   return {
     pickIdx: ranked[0].classIdx,
@@ -402,257 +441,106 @@ function forecastFromProbs(probs: number[]): ModelForecast {
   };
 }
 
-function centeredUnit(block: number[]): number[] {
-  const mean = block.reduce((acc, v) => acc + v, 0) / block.length;
-  const centered = block.map(v => v - mean);
-  const norm = Math.hypot(...centered);
-  return norm > 0 ? centered.map(v => v / norm) : centered;
+function isWindowContiguous(windowDraws: ParsedColorParityDraw[], target: {year: number; No: number}): boolean {
+  if (windowDraws.length < COLOR_PARITY_C6_CONFIG.longWindow) return false;
+  let next = target;
+  for (let i = windowDraws.length - 1; i >= 0; i--) {
+    if (!isAdjacentIssue(windowDraws[i], next)) return false;
+    next = windowDraws[i];
+  }
+  return true;
 }
 
-function dotProduct(a: number[], b: number[]): number {
-  let sum = 0;
-  for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
-  return sum;
-}
+export function computeC6Forecast(
+  recentDraws: ParsedColorParityDraw[],
+  includeBallDetails = false,
+): {forecast: ModelForecast; ballDetails?: BallC6Detail[]} {
+  const {shortWindow, shortSpecPenalty, longWindow, longSpecPenalty, hotWindow, hotThreshold, hotPenalty, temperature, maxAllowedBalls} =
+    COLOR_PARITY_C6_CONFIG;
 
-function buildContextVector(
-  byNo: Map<number, ParsedColorParityDraw>,
-  targetNo: number,
-  lookback: number,
-  shortWindow: number,
-): number[] | null {
-  const classCount = HALF_WAVE_CLASSES.length;
-  const regShort = Array<number>(classCount).fill(0);
-  const regLong = Array<number>(classCount).fill(0);
-  const spShort = Array<number>(classCount).fill(0);
-  const spLong = Array<number>(classCount).fill(0);
-  const regGap = Array<number>(classCount).fill(lookback);
-  const spGap = Array<number>(classCount).fill(lookback);
-
-  for (let lag = 0; lag < lookback; lag++) {
-    const draw = byNo.get(targetNo - 1 - lag);
-    if (!draw || !draw.regularClassIndices) return null;
-    for (const cIdx of draw.regularClassIndices) {
-      regLong[cIdx] += 1;
-      if (lag < shortWindow) regShort[cIdx] += 1;
-      if (lag < regGap[cIdx]) regGap[cIdx] = lag;
-    }
-    const sIdx = draw.specialClassIdx;
-    spLong[sIdx] += 1;
-    if (lag < shortWindow) spShort[sIdx] += 1;
-    if (lag < spGap[sIdx]) spGap[sIdx] = lag;
+  const slice = recentDraws.slice(-longWindow);
+  if (slice.length === 0) {
+    return {forecast: forecastFromProbs(HALF_WAVE_CLASSES.map(c => c.prior), maxAllowedBalls)};
   }
 
-  const vector = [
-    regShort,
-    regLong,
-    spShort,
-    spLong,
-    regGap.map(Math.log1p),
-    spGap.map(Math.log1p),
-  ].flatMap(centeredUnit);
-  const norm = Math.hypot(...vector);
-  return norm > 0 ? vector.map(v => v / norm) : null;
-}
+  const len20 = slice.length;
+  const len15 = Math.min(shortWindow, len20);
+  const start15 = len20 - len15;
+  const start3 = Math.max(0, len20 - hotWindow);
 
-type WindowRawForecast = {
-  lookback: number;
-  shortWindow: number;
-  neighborCount: number;
-  probs: number[];
-  nearest: VectorNeighborInfo[];
-};
+  const f15 = new Int32Array(49);
+  const s15 = new Int32Array(49);
+  const f20 = new Int32Array(49);
+  const s20 = new Int32Array(49);
+  const f3 = new Int32Array(49);
 
-function precomputeVectorWindows(
-  draws: ParsedColorParityDraw[],
-  byNo: Map<number, ParsedColorParityDraw>,
-  firstTarget: number,
-  finalTarget: number,
-) {
-  const {neighbors, minimumNeighbors, temperature, halfLife, priorWeight} = COLOR_PARITY_VECTOR_CONFIG;
-  const priors = HALF_WAVE_CLASSES.map(c => c.prior);
-
-  return COLOR_PARITY_VECTOR_WINDOWS.map(({lookback, shortWindow}) => {
-    const library: Array<{draw: ParsedColorParityDraw; vector: number[]}> = [];
-    for (const draw of draws) {
-      const vector = buildContextVector(byNo, draw.No, lookback, shortWindow);
-      if (vector) library.push({draw, vector});
+  for (let i = 0; i < len20; i++) {
+    const draw = slice[i];
+    const in15 = i >= start15;
+    const in3 = i >= start3;
+    for (let k = 0; k < 7; k++) {
+      const idx = draw.numbers[k] - 1;
+      f20[idx]++;
+      if (in15) f15[idx]++;
+      if (in3) f3[idx]++;
     }
+    const spIdx = draw.specialNumber - 1;
+    s20[spIdx]++;
+    if (in15) s15[spIdx]++;
+  }
 
-    const byTarget = new Map<number, WindowRawForecast>();
-    for (let targetNo = firstTarget; targetNo <= finalTarget; targetNo++) {
-      const context = buildContextVector(byNo, targetNo, lookback, shortWindow);
-      if (!context) continue;
+  const mean15 = (len15 * 7) / 49;
+  const mean20 = (len20 * 7) / 49;
+  const distances = new Float64Array(49);
+  const logits = new Float64Array(49);
+  let maxLogit = -Infinity;
 
-      const matched = library
-        .filter(({draw}) => draw.No < targetNo - lookback)
-        .map(({draw, vector}) => ({
-          draw,
-          similarity: dotProduct(vector, context),
-        }))
-        .sort((a, b) => b.similarity - a.similarity || b.draw.No - a.draw.No)
-        .slice(0, neighbors);
+  for (let i = 0; i < 49; i++) {
+    const dist =
+      0.5 * (Math.abs(f15[i] - mean15) + shortSpecPenalty * s15[i]) +
+      0.5 * (Math.abs(f20[i] - mean20) + longSpecPenalty * s20[i]) +
+      (f3[i] >= hotThreshold ? hotPenalty : 0);
+    distances[i] = dist;
+    const logit = -temperature * dist;
+    logits[i] = logit;
+    if (logit > maxLogit) maxLogit = logit;
+  }
 
-      if (matched.length < minimumNeighbors) continue;
+  const ballProbs = new Float64Array(49);
+  let mass = 0;
+  for (let i = 0; i < 49; i++) {
+    const weight = Math.exp(logits[i] - maxLogit);
+    ballProbs[i] = weight;
+    mass += weight;
+  }
 
-      const rawWeights = matched.map(row => {
-        const recencyPenalty = (Math.LN2 * (targetNo - row.draw.No)) / halfLife;
-        return Math.exp((row.similarity - matched[0].similarity) / temperature - recencyPenalty);
-      });
-      const weightSum = rawWeights.reduce((acc, w) => acc + w, 0);
-      const scaledWeights = rawWeights.map(w => (w * matched.length) / weightSum);
+  const classProbs = Array<number>(HALF_WAVE_CLASSES.length).fill(0);
+  for (let i = 0; i < 49; i++) {
+    ballProbs[i] /= mass;
+    classProbs[BALL_CLASS_INDEX[i]] += ballProbs[i];
+  }
 
-      const scores = priors.map(p => p * priorWeight);
-      for (let i = 0; i < matched.length; i++) {
-        scores[matched[i].draw.specialClassIdx] += scaledWeights[i];
-      }
-      const probs = scores.map(s => s / (matched.length + priorWeight));
+  const forecast = forecastFromProbs(classProbs, maxAllowedBalls);
+  if (!includeBallDetails) return {forecast};
 
-      byTarget.set(targetNo, {
-        lookback,
-        shortWindow,
-        neighborCount: matched.length,
-        probs,
-        nearest: matched.slice(0, 5).map((row, idx) => ({
-          No: row.draw.No,
-          specialNumber: row.draw.specialNumber,
-          label: row.draw.specialLabel,
-          similarity: row.similarity,
-          weight: scaledWeights[idx],
-        })),
-      });
-    }
-    return byTarget;
+  const ballDetails: BallC6Detail[] = Array.from({length: 49}, (_, i) => {
+    const number = i + 1;
+    const color = standardColorForNumber(number)!;
+    return {
+      number,
+      color,
+      label: halfWaveLabelOf(number, color),
+      freq15: f15[i],
+      spec15: s15[i],
+      freq20: f20[i],
+      spec20: s20[i],
+      freq3: f3[i],
+      distance: distances[i],
+      openProb: ballProbs[i],
+    };
   });
-}
 
-function computeWindowShares(count: number, feedback: number[][]): number[] {
-  if (feedback.length === 0) return Array<number>(count).fill(1 / count);
-  const recent = feedback.slice(-COLOR_PARITY_VECTOR_CONFIG.feedbackWindow);
-  const means = Array.from({length: count}, (_, idx) =>
-    recent.reduce((sum, row) => sum + row[idx], 0) / recent.length,
-  );
-  const peak = Math.max(...means);
-  const expScores = means.map(v => Math.exp(6 * (v - peak)));
-  const mass = expScores.reduce((acc, v) => acc + v, 0);
-  return expScores.map(w => 0.5 / count + (0.5 * w) / mass);
-}
-
-function computeSeqTopKProbs(
-  byNo: Map<number, ParsedColorParityDraw>,
-  targetNo: number,
-): number[] | null {
-  const {lags, neighbors, marginalWindow, priorWeight} = COLOR_PARITY_SEQ_CONFIG;
-  const classCount = HALF_WAVE_CLASSES.length;
-  const currentSeq: number[] = [];
-  for (let lag = 1; lag <= lags; lag++) {
-    const draw = byNo.get(targetNo - lag);
-    if (!draw) return null;
-    currentSeq.push(draw.specialClassIdx);
-  }
-
-  const candidates: Array<{target: ParsedColorParityDraw; distance: number}> = [];
-  for (let candNo = lags + 1; candNo < targetNo; candNo++) {
-    const target = byNo.get(candNo);
-    if (!target) continue;
-    let distance = 0;
-    let complete = true;
-    for (let lag = 1; lag <= lags; lag++) {
-      const hist = byNo.get(candNo - lag);
-      if (!hist) {
-        complete = false;
-        break;
-      }
-      if (hist.specialClassIdx !== currentSeq[lag - 1]) {
-        distance += 0.7 ** (lag - 1);
-      }
-    }
-    if (complete) candidates.push({target, distance});
-  }
-
-  if (candidates.length < 15) return null;
-  candidates.sort((a, b) => a.distance - b.distance || a.target.No - b.target.No);
-  const selected = candidates.slice(0, neighbors);
-
-  const condCounts = Array<number>(classCount).fill(0);
-  for (const row of selected) condCounts[row.target.specialClassIdx] += 1;
-
-  const margStart = Math.max(1, targetNo - marginalWindow);
-  const margCounts = Array<number>(classCount).fill(0);
-  let margTotal = 0;
-  for (let no = margStart; no < targetNo; no++) {
-    const draw = byNo.get(no);
-    if (!draw) continue;
-    margCounts[draw.specialClassIdx] += 1;
-    margTotal += 1;
-  }
-  if (margTotal === 0) return null;
-
-  const raw = HALF_WAVE_CLASSES.map((meta, idx) => {
-    const cond = (condCounts[idx] + priorWeight * meta.prior) / (selected.length + priorWeight);
-    const marg = (margCounts[idx] + priorWeight * meta.prior) / (margTotal + priorWeight);
-    return (cond / marg) * meta.prior;
-  });
-  return normalizeProbs(raw);
-}
-
-function computeMarkovPatternProbs(
-  byNo: Map<number, ParsedColorParityDraw>,
-  targetNo: number,
-): number[] | null {
-  const prev = byNo.get(targetNo - 1);
-  if (!prev) return null;
-  const prev2 = byNo.get(targetNo - 2);
-  const classCount = HALF_WAVE_CLASSES.length;
-
-  const transCounts = Array<number>(classCount).fill(0);
-  let transTotal = 0;
-  for (let no = 2; no < targetNo; no++) {
-    const from = byNo.get(no - 1);
-    const to = byNo.get(no);
-    if (!from || !to) continue;
-    if (from.specialClassIdx === prev.specialClassIdx) {
-      transCounts[to.specialClassIdx] += 1;
-      transTotal += 1;
-    }
-  }
-
-  const prevAllCounts = Array<number>(classCount).fill(0);
-  prevAllCounts[prev.specialClassIdx] += 1;
-  if (prev.regularClassIndices) {
-    for (const cIdx of prev.regularClassIndices) prevAllCounts[cIdx] += 1;
-  }
-
-  const raw = HALF_WAVE_CLASSES.map((meta, idx) => {
-    const base = (transCounts[idx] + COLOR_PARITY_MARKOV_PRIOR * meta.prior) / (transTotal + COLOR_PARITY_MARKOV_PRIOR);
-    let fatigue = 1.0;
-    if (prev2 && prev2.specialClassIdx === idx && prev.specialClassIdx === idx) {
-      fatigue *= 0.92;
-    }
-    if (prevAllCounts[idx] >= 3) {
-      fatigue *= 0.90;
-    }
-    return base * fatigue;
-  });
-  return normalizeProbs(raw);
-}
-
-function computeBayesFreqProbs(
-  byNo: Map<number, ParsedColorParityDraw>,
-  targetNo: number,
-): number[] {
-  const start = Math.max(1, targetNo - COLOR_PARITY_BAYES_WINDOW);
-  const counts = Array<number>(HALF_WAVE_CLASSES.length).fill(0);
-  let total = 0;
-  for (let no = start; no < targetNo; no++) {
-    const draw = byNo.get(no);
-    if (!draw) continue;
-    counts[draw.specialClassIdx] += 1;
-    total += 1;
-  }
-  return HALF_WAVE_CLASSES.map((meta, idx) =>
-    (counts[idx] + COLOR_PARITY_BAYES_PRIOR * meta.prior) / (total + COLOR_PARITY_BAYES_PRIOR),
-  );
+  return {forecast, ballDetails};
 }
 
 function summarizeModel(rows: ColorParityRow[], model: ColorParityModelKey): ModelBacktestSummary {
@@ -668,9 +556,36 @@ function summarizeModel(rows: ColorParityRow[], model: ColorParityModelKey): Mod
 
 function summarizeAllModels(rows: ColorParityRow[]): Record<ColorParityModelKey, ModelBacktestSummary> {
   return {
-    ensemble: summarizeModel(rows, 'ensemble'),
+    c6: summarizeModel(rows, 'c6'),
     prior: summarizeModel(rows, 'prior'),
   };
+}
+
+function computeStreaks(rows: ColorParityRow[]): Record<ColorParityModelKey, ModelStreakSummary> {
+  const settled = rows.filter(row => row.actual !== null);
+  const streakRows = settled.map(row => ({...row, No: row.targetNo}));
+  return Object.fromEntries(
+    MODEL_KEYS.map(model => {
+      const all = summarizeMissStreaks(
+        streakRows,
+        row => row.results[model] === true,
+        row => row.results[model] !== null,
+      );
+      const recent = summarizeMissStreaks(
+        streakRows.slice(-20),
+        row => row.results[model] === true,
+        row => row.results[model] !== null,
+      );
+      return [
+        model,
+        {
+          current: all.eligibleCount && streakRows.at(-1)?.results[model] !== null ? all.current : null,
+          recentLongest: recent.eligibleCount ? recent.longest : null,
+          allLongest: all.eligibleCount ? all.longest : null,
+        },
+      ];
+    }),
+  ) as Record<ColorParityModelKey, ModelStreakSummary>;
 }
 
 function computeDiagnostics(
@@ -752,141 +667,136 @@ function computeDiagnostics(
 export function buildColorParityObservation(input: unknown): ColorParityObservation {
   const history = parseHistory(input);
   const priors = HALF_WAVE_CLASSES.map(c => c.prior);
-  const byNo = new Map(history.draws.map(draw => [draw.No, draw]));
-  const finalTarget = history.latestNo === null ? COLOR_PARITY_BACKTEST_START : history.latestNo + 1;
-  const firstTarget = Math.min(COLOR_PARITY_BACKTEST_START, finalTarget);
+  const priorForecast = forecastFromProbs(priors, null);
+  const {longWindow} = COLOR_PARITY_C6_CONFIG;
 
-  const vectorWindowMaps = precomputeVectorWindows(
-    history.draws,
-    byNo,
-    firstTarget,
-    finalTarget,
-  );
-  const vectorFeedback: number[][] = [];
-  const rows: ColorParityRow[] = [];
-
-  for (let targetNo = firstTarget; targetNo <= finalTarget; targetNo++) {
-    const priorForecast = forecastFromProbs(priors);
-
-    const activeWindows = vectorWindowMaps
-      .map(windowMap => windowMap.get(targetNo))
-      .filter((entry): entry is WindowRawForecast => Boolean(entry));
-
-    let vectorProbs: number[] | null = null;
-    let vectorWindows: VectorWindowDetail[] = [];
-    if (activeWindows.length > 0) {
-      const shares = activeWindows.length === COLOR_PARITY_VECTOR_WINDOWS.length
-        ? computeWindowShares(activeWindows.length, vectorFeedback)
-        : Array<number>(activeWindows.length).fill(1 / activeWindows.length);
-      vectorProbs = HALF_WAVE_CLASSES.map((_, idx) =>
-        activeWindows.reduce((sum, win, wi) => sum + win.probs[idx] * shares[wi], 0),
-      );
-      vectorWindows = activeWindows.map((win, wi) => ({
-        lookback: win.lookback,
-        shortWindow: win.shortWindow,
-        neighborCount: win.neighborCount,
-        share: shares[wi],
-        nearest: win.nearest,
-      }));
-    }
-
-    const seqProbs = computeSeqTopKProbs(byNo, targetNo);
-    const markovProbs = computeMarkovPatternProbs(byNo, targetNo);
-    const bayesProbs = computeBayesFreqProbs(byNo, targetNo);
-
-    const components: Array<{weight: number; probs: number[]}> = [
-      {weight: 0.35, probs: priors},
-      {weight: 0.10, probs: bayesProbs},
-    ];
-    if (vectorProbs) components.push({weight: 0.25, probs: vectorProbs});
-    if (seqProbs) components.push({weight: 0.20, probs: seqProbs});
-    if (markovProbs) components.push({weight: 0.10, probs: markovProbs});
-
-    const totalWeight = components.reduce((acc, item) => acc + item.weight, 0);
-    const ensembleProbs = HALF_WAVE_CLASSES.map((_, idx) =>
-      components.reduce((sum, item) => sum + item.probs[idx] * (item.weight / totalWeight), 0),
-    );
-
-    const ensembleForecast = forecastFromProbs(ensembleProbs);
+  const allHistoryRows: ColorParityRow[] = [];
+  for (let idx = longWindow; idx < history.allDraws.length; idx++) {
+    const actual = history.allDraws[idx];
+    const windowDraws = history.allDraws.slice(idx - longWindow, idx);
+    const windowComplete = isWindowContiguous(windowDraws, actual);
+    const {forecast: c6Forecast} = computeC6Forecast(windowDraws, false);
     const forecasts: Record<ColorParityModelKey, ModelForecast> = {
-      ensemble: ensembleForecast,
+      c6: c6Forecast,
       prior: priorForecast,
     };
-
-    const actual = byNo.get(targetNo) ?? null;
     const results: Record<ColorParityModelKey, boolean | null> = {
-      ensemble: actual ? actual.specialClassIdx !== ensembleForecast.pickIdx : null,
-      prior: actual ? actual.specialClassIdx !== priorForecast.pickIdx : null,
+      c6: windowComplete ? actual.specialClassIdx !== c6Forecast.pickIdx : null,
+      prior: windowComplete ? actual.specialClassIdx !== priorForecast.pickIdx : null,
     };
-
-    rows.push({
-      targetNo,
+    allHistoryRows.push({
+      year: actual.year,
+      targetNo: actual.No,
       actual,
+      windowComplete,
       forecasts,
       results,
-      vectorWindows,
-      agreed: ensembleForecast.pickIdx === priorForecast.pickIdx,
+      agreed: c6Forecast.pickIdx === priorForecast.pickIdx,
     });
-
-    if (actual && activeWindows.length === COLOR_PARITY_VECTOR_WINDOWS.length) {
-      vectorFeedback.push(
-        activeWindows.map(win => Math.log(Math.max(1e-6, win.probs[actual.specialClassIdx]))),
-      );
-    }
   }
 
-  const settledRows = rows.filter(row => row.actual !== null);
-  const streakRows = settledRows.map(row => ({...row, year: COLOR_PARITY_YEAR, No: row.targetNo}));
-  const streaks = Object.fromEntries(
-    MODEL_KEYS.map(model => {
-      const all = summarizeMissStreaks(
-        streakRows,
-        row => row.results[model] === true,
-        row => row.results[model] !== null,
-      );
-      const recent = summarizeMissStreaks(
-        streakRows.slice(-20),
-        row => row.results[model] === true,
-        row => row.results[model] !== null,
-      );
-      return [
-        model,
-        {
-          current: all.eligibleCount && streakRows.at(-1)?.results[model] !== null ? all.current : null,
-          recentLongest: recent.eligibleCount ? recent.longest : null,
-          allLongest: all.eligibleCount ? all.longest : null,
-        },
-      ];
-    }),
-  ) as Record<ColorParityModelKey, ModelStreakSummary>;
+  const yearRows = allHistoryRows.filter(row => row.year === COLOR_PARITY_YEAR);
+  let current: ColorParityRow | null = null;
+  if (history.latestNo !== null && history.allDraws.length >= longWindow) {
+    const targetNo = history.latestNo + 1;
+    const windowDraws = history.allDraws.slice(-longWindow);
+    const windowComplete = isWindowContiguous(windowDraws, {year: COLOR_PARITY_YEAR, No: targetNo});
+    const {forecast: c6Forecast, ballDetails} = computeC6Forecast(windowDraws, true);
+    current = {
+      year: COLOR_PARITY_YEAR,
+      targetNo,
+      actual: null,
+      windowComplete,
+      forecasts: {c6: c6Forecast, prior: priorForecast},
+      results: {c6: null, prior: null},
+      agreed: c6Forecast.pickIdx === priorForecast.pickIdx,
+      ballDetails,
+    };
+  }
 
-  const rangeDefinitions = [
-    {label: '初段回看 · 61～150期', min: 61, max: 150},
-    {label: '中段验证 · 151～230期', min: 151, max: 230},
-    {label: '近期观察 · 231期起', min: 231, max: Infinity},
+  const rows = current ? [...yearRows, current] : [...yearRows];
+  const settledYearRows = yearRows.filter(row => row.actual !== null && row.results.c6 !== null);
+  const settledAllRows = allHistoryRows.filter(row => row.actual !== null && row.results.c6 !== null);
+
+  const switchedRows = settledYearRows.filter(row => !row.agreed);
+  const switchedC6Wins = switchedRows.filter(row => row.results.c6 === true).length;
+  const switchedPriorWins = switchedRows.filter(row => row.results.prior === true).length;
+
+  const yearsPresent = [...new Set(settledAllRows.map(row => row.year))].sort((a, b) => a - b);
+  const yearBreakdowns: YearBreakdownRow[] = yearsPresent.map(yr => {
+    const sub = settledAllRows.filter(row => row.year === yr);
+    const c6 = summarizeModel(sub, 'c6');
+    const prior = summarizeModel(sub, 'prior');
+    const st = computeStreaks(sub);
+    return {
+      year: yr,
+      c6,
+      prior,
+      diffWins: c6.successCount - prior.successCount,
+      c6LongestMiss: st.c6.allLongest,
+      priorLongestMiss: st.prior.allLongest,
+    };
+  });
+
+  const makeWindowComparison = (label: string, sample: ColorParityRow[]): WindowComparisonRow => {
+    const c6 = summarizeModel(sample, 'c6');
+    const prior = summarizeModel(sample, 'prior');
+    const st = computeStreaks(sample);
+    return {
+      label,
+      c6,
+      prior,
+      diffWins: c6.successCount - prior.successCount,
+      c6LongestMiss: st.c6.allLongest,
+    };
+  };
+
+  const windowComparisons: WindowComparisonRow[] = [
+    ...COLOR_PARITY_ROLLING_WINDOWS.map(w => makeWindowComparison(`最近 ${w} 期`, settledYearRows.slice(-w))),
+    makeWindowComparison(`${COLOR_PARITY_YEAR} 全段`, settledYearRows),
+    ...(yearsPresent.length > 1
+      ? [makeWindowComparison(`跨年全历史 (${yearsPresent[0]}～${yearsPresent[yearsPresent.length - 1]})`, settledAllRows)]
+      : []),
   ];
 
+  const rangeDefinitions = [
+    {label: '初段 · 1～100期', min: 1, max: 100},
+    {label: '中段 · 101～200期', min: 101, max: 200},
+    {label: '近期 · 201期起', min: 201, max: Infinity},
+  ];
   const ranges = rangeDefinitions.map(def => ({
     ...def,
-    stats: summarizeAllModels(settledRows.filter(row => row.targetNo >= def.min && row.targetNo <= def.max)),
+    stats: summarizeAllModels(settledYearRows.filter(row => row.targetNo >= def.min && row.targetNo <= def.max)),
   }));
-
   const windows = COLOR_PARITY_ROLLING_WINDOWS.map(window => ({
     window,
-    stats: summarizeAllModels(settledRows.slice(-window)),
+    stats: summarizeAllModels(settledYearRows.slice(-window)),
   }));
+
+  const yearByNo = new Map(history.yearDraws.map(draw => [draw.No, draw]));
 
   return {
     year: COLOR_PARITY_YEAR,
-    validCount: history.draws.length,
+    validCount: history.yearDraws.length,
+    crossYearCount: history.allDraws.length,
     latestNo: history.latestNo,
     integrity: history.integrity,
     rows,
-    current: rows.at(-1) ?? null,
-    totals: summarizeAllModels(settledRows),
-    streaks,
+    current,
+    totals: summarizeAllModels(settledYearRows),
+    allHistoryTotals: summarizeAllModels(settledAllRows),
+    streaks: computeStreaks(settledYearRows),
+    allHistoryStreaks: computeStreaks(settledAllRows),
+    switchedStats: {
+      count: switchedRows.length,
+      c6Wins: switchedC6Wins,
+      priorWins: switchedPriorWins,
+      c6Rate: switchedRows.length > 0 ? switchedC6Wins / switchedRows.length : 0,
+    },
+    yearBreakdowns,
+    windowComparisons,
     ranges,
     windows,
-    diagnostics: computeDiagnostics(history.draws, byNo),
+    diagnostics: computeDiagnostics(history.yearDraws, yearByNo),
   };
 }

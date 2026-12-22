@@ -108,9 +108,10 @@ export type FusionModePicks = {
   excluded: number[]; // ordered by elimination strength (13 numbers)
   excludedTags: Record<number, FusionKillTag[]>;
   allKillNumbers: number[]; // sorted ascending deduplicated union of active kill sources
-  filteredOutDuplicates: number[]; // numbers in 36 picks overlapping with active kill sources
+  secondaryFilterNumbers: number[]; // Scheme A: anchor ∪ head (full5) or head (stat4)
+  filteredOutDuplicates: number[]; // numbers in 36 picks removed by Scheme A secondary filter
   filteredTags: Record<number, FusionKillTag[]>;
-  pureFinalPicks: number[]; // sorted ascending: picks minus allKillNumbers (0-vote pure picks)
+  pureFinalPicks: number[]; // sorted ascending: picks minus secondaryFilterNumbers (Scheme A final)
 };
 
 export type FusionPureMetricSummary = {
@@ -741,20 +742,29 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
         ...headSet,
       ]);
       const allKillNumbers = [...activeKillSet].sort((a, b) => a - b);
-      const filteredOutDuplicates = picks.filter(n => activeKillSet.has(n));
+
+      // Scheme A secondary filter: only remove leftover anchor + head overlaps (protect against zodiac/wave over-killing)
+      const secondaryFilterSet = new Set<number>([
+        ...(includeAnchorTag ? anchorSet : []),
+        ...headSet,
+      ]);
+      const secondaryFilterNumbers = [...secondaryFilterSet].sort((a, b) => a - b);
+      const filteredOutDuplicates = picks.filter(n => secondaryFilterSet.has(n));
       const filteredTags: Record<number, FusionKillTag[]> = {};
       for (const n of filteredOutDuplicates) {
-        filteredTags[n] = includeAnchorTag
-          ? tagsByBall[n]
-          : tagsByBall[n].filter(tag => tag !== 'anchor');
+        const tags: FusionKillTag[] = [];
+        if (includeAnchorTag && anchorSet.has(n)) tags.push('anchor');
+        if (headSet.has(n)) tags.push('head');
+        filteredTags[n] = tags;
       }
-      const pureFinalPicks = picks.filter(n => !activeKillSet.has(n));
+      const pureFinalPicks = picks.filter(n => !secondaryFilterSet.has(n));
 
       return {
         picks,
         excluded,
         excludedTags,
         allKillNumbers,
+        secondaryFilterNumbers,
         filteredOutDuplicates,
         filteredTags,
         pureFinalPicks,

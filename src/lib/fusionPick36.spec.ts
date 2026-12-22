@@ -50,18 +50,19 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
 
     for (const row of [...result.rows, result.current]) {
       for (const mode of ['full5', 'stat4'] as const) {
-        const {picks, excluded, allKillNumbers, filteredOutDuplicates, pureFinalPicks} = row.modes[mode];
+        const {picks, excluded, secondaryFilterNumbers, filteredOutDuplicates, pureFinalPicks} =
+          row.modes[mode];
         expect(picks).toHaveLength(36);
         expect(excluded).toHaveLength(13);
         const union = new Set([...picks, ...excluded]);
         expect(union.size).toBe(49);
         expect(Math.min(...union)).toBe(1);
         expect(Math.max(...union)).toBe(49);
-        // Filtered pure final picks + duplicates must reconstruct exact 36 picks and stay disjoint from allKillNumbers
+        // Scheme A final picks + filtered duplicates reconstruct exact 36 picks and stay disjoint from anchor+head (full5) / head (stat4)
         expect(pureFinalPicks.length + filteredOutDuplicates.length).toBe(36);
-        const killSet = new Set(allKillNumbers);
-        expect(pureFinalPicks.every(n => !killSet.has(n))).toBe(true);
-        expect(filteredOutDuplicates.every(n => killSet.has(n))).toBe(true);
+        const filterSet = new Set(secondaryFilterNumbers);
+        expect(pureFinalPicks.every(n => !filterSet.has(n))).toBe(true);
+        expect(filteredOutDuplicates.every(n => filterSet.has(n))).toBe(true);
         expect(new Set([...pureFinalPicks, ...filteredOutDuplicates]).size).toBe(36);
       }
       expect(row.mid15Picks).toHaveLength(36);

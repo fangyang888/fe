@@ -371,18 +371,21 @@ function DashboardBody({
         </aside>
       </section>
 
-      {/* 1.5 过滤重复后的最终纯净结果（36码剔除所有4路杀码源头重叠号） */}
+      {/* 1.5 方案 A 最终结果（36码二次只滤锚点 + 半头重叠号） */}
       <section className="pso-panel fp36-final-panel" aria-labelledby="fp36-final-heading">
         <div className="fp36-final-head">
           <div>
             <span className="pso-eyebrow">
-              第 {periodText(data.target)} 期 · 去重过滤最终结果 · 0 杀票纯净池
+              第 {periodText(data.target)} 期 · 方案 A 最终结果 ·{' '}
+              {mode === 'full5' ? '仅二次滤锚点 + 半头' : '仅二次滤半头'}
             </span>
             <h2 id="fp36-final-heading">
-              最终结果（过滤重复后 · 共 {currentPureFinal.length} 码）
+              最终结果（方案 A · 共 {currentPureFinal.length} 码）
             </h2>
             <p className="pso-muted">
-              将上方「推荐保留 36 码」与「4 路杀码源头全部覆盖号码（去重共 {currentAllKills.length} 码）」再次比对，剔除所有重叠号码后得到的最纯净保留集合。
+              {mode === 'full5'
+                ? '在推荐保留 36 码基础上，仅二次剔除与「5 码锚点 / H1 半头」重叠的残余号码（放过单票生肖与半波，兼顾 80%+ 胜率、2 连错上限与更高资金回报）。'
+                : '纯统计 4 路不含锚点，因此在 36 码基础上仅二次剔除与「H1 半头」重叠的残余号码。'}
             </p>
           </div>
           <button
@@ -398,7 +401,8 @@ function DashboardBody({
 
         <div className="fp36-filtered-row">
           <span>
-            从 36 码中过滤掉与 4 路杀码重复的 <b>{currentFilteredDups.length} 码</b>：
+            从 36 码中二次过滤掉与{mode === 'full5' ? '「锚点 / 半头」' : '「半头」'}重复的{' '}
+            <b>{currentFilteredDups.length} 码</b>：
           </span>
           {currentFilteredDups.length > 0 ? (
             currentFilteredDups.map(num => {
@@ -406,12 +410,14 @@ function DashboardBody({
               return (
                 <span key={num} className="fp36-dup-pill">
                   {pad2(num)}
-                  <small>({tags.map(t => TAG_LABEL[t]).join('+') || '杀'})</small>
+                  <small>({tags.map(t => TAG_LABEL[t]).join('+') || '滤'})</small>
                 </span>
               );
             })
           ) : (
-            <span className="pso-muted">本期 36 码与 4 路杀码零重叠，无需二次过滤。</span>
+            <span className="pso-muted">
+              本期 36 码与{mode === 'full5' ? '锚点 / 半头' : '半头'}零重叠，最终保留全部 36 码。
+            </span>
           )}
         </div>
 
@@ -527,7 +533,7 @@ function DashboardBody({
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
-                <span>最终纯净结果实战</span>
+                <span>方案 A 最终结果实战</span>
                 <strong>
                   {liveMode.pureCount && liveMode.pureCount > 0
                     ? pct(liveMode.pureHitRate ?? 0)
@@ -574,7 +580,7 @@ function DashboardBody({
                         <th>信号摘要</th>
                         <th>开奖特码</th>
                         <th>全 5 路 (36码)</th>
-                        <th>最终纯净</th>
+                        <th>方案 A 最终</th>
                         <th>纯统计 4 路</th>
                       </tr>
                     </thead>
@@ -1025,7 +1031,7 @@ function DashboardBody({
                 <th>半波 / 半头</th>
                 <th>排除的 13 码（红标=误杀特码）</th>
                 <th>{mode === 'full5' ? '36 码' : '4 路 36 码'}</th>
-                <th>最终纯净</th>
+                <th>方案 A 最终</th>
                 <th>对照</th>
               </tr>
             </thead>

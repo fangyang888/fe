@@ -96,6 +96,8 @@ import { DualLinearAnchorService } from './dual-linear-anchor.service';
 import { DualLinearLedgerService } from './dual-linear-ledger.service';
 import { FusionPick36Controller } from './fusion-pick36.controller';
 import { FusionPick36LedgerService } from './fusion-pick36-ledger.service';
+import { FiveNoHitController } from './five-no-hit.controller';
+import { FiveNoHitLedgerService } from './five-no-hit-ledger.service';
 
 @Module({
   imports: [HistoryModule, HistoryHkModule],
@@ -147,6 +149,7 @@ import { FusionPick36LedgerService } from './fusion-pick36-ledger.service';
     PreviousFourthController,
     DualLinearAnchorController,
     FusionPick36Controller,
+    FiveNoHitController,
   ],
   providers: [
     PredictorService,
@@ -197,6 +200,7 @@ import { FusionPick36LedgerService } from './fusion-pick36-ledger.service';
     DualLinearAnchorService,
     DualLinearLedgerService,
     FusionPick36LedgerService,
+    FiveNoHitLedgerService,
   ],
 })
 export class PredictorModule {}

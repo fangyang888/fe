@@ -6,6 +6,8 @@ logs
 /server/data/dual-linear-ledger/
 /data/fusion-pick36-ledger/
 /server/data/fusion-pick36-ledger/
+/data/five-no-hit-ledger/
+/server/data/five-no-hit-ledger/
 
 /**/node_modules
 /uploads/

@@ -456,7 +456,7 @@ const routes = [
   },
   {
     path: '/kill/five-no-hit',
-    label: '五不中（三窗自动向量）',
+    label: '五不中（双核对冲）',
     section: '杀码',
     element: <FiveNoHit />,
   },

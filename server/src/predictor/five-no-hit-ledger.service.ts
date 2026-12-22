@@ -3,30 +3,27 @@ import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import { join, resolve } from 'path';
 
-export const FIVE_NO_HIT_LEDGER_VERSION = 'five-nohit-unit56-triwin-golden3-v1';
+export const FIVE_NO_HIT_LEDGER_VERSION = 'five-nohit-dualcore-m4-u60-hedge-v1';
 
 export type FiveNoHitLedgerPeriod = { year: number; No: number };
 export type FiveNoHitLedgerDraw = FiveNoHitLedgerPeriod & { numbers: number[] };
-export type FiveNoHitLedgerViewKey = 'green' | 'all';
 export type FiveNoHitLedgerSignal = 'green' | 'neutral' | 'skip';
 
-export type FiveNoHitLedgerSignalSummary = {
+export type FiveNoHitLedgerDualPayload = {
+  groupAPicks5: number[];
+  groupAPicks6: number[];
+  groupAPicks7: number[];
+  groupBPicks5: number[];
+};
+
+export type FiveNoHitLedgerGreenPayload = {
   signal: FiveNoHitLedgerSignal;
   resonanceScore: number;
   threshold80: number | null;
   percentile: number | null;
-  tailDiff12: number;
-  tailSum12: number;
-  goldTails: number[];
-  reboundWaves: string[];
-};
-
-export type FiveNoHitLedgerPickPayload = {
   picks5: number[];
   picks6: number[];
   picks7: number[];
-  splitB5?: number[];
-  bandPicks?: [number[], number[], number[]];
 };
 
 export type FiveNoHitLedgerObservePayload = {
@@ -34,8 +31,8 @@ export type FiveNoHitLedgerObservePayload = {
   source: FiveNoHitLedgerPeriod;
   target: FiveNoHitLedgerPeriod;
   historyDigest?: string;
-  signalSummary: FiveNoHitLedgerSignalSummary;
-  unit56: FiveNoHitLedgerPickPayload;
+  dual: FiveNoHitLedgerDualPayload;
+  green: FiveNoHitLedgerGreenPayload;
 };
 
 type Snapshot = {
@@ -45,8 +42,8 @@ type Snapshot = {
   savedAt: string;
   inputHash: string;
   historyDigest: string | null;
-  signalSummary: FiveNoHitLedgerSignalSummary;
-  unit56: FiveNoHitLedgerPickPayload;
+  dual: FiveNoHitLedgerDualPayload;
+  green: FiveNoHitLedgerGreenPayload;
 };
 
 type Settlement = {
@@ -80,39 +77,39 @@ const isDistinctBalls = (arr: unknown, expectedLen: number): arr is number[] =>
   arr.every((n) => Number.isInteger(n) && n >= 1 && n <= 49) &&
   new Set(arr).size === expectedLen;
 
-const isValidSignal = (v: unknown): v is FiveNoHitLedgerSignal =>
-  v === 'green' || v === 'neutral' || v === 'skip';
-
-const isValidPickPayload = (unit56: unknown): unit56 is FiveNoHitLedgerPickPayload => {
-  if (!unit56 || typeof unit56 !== 'object') return false;
-  const { picks5, picks6, picks7, splitB5 } = unit56 as Record<string, unknown>;
+const isNestedPicks = (picks5: unknown, picks6: unknown, picks7: unknown): boolean => {
   if (!isDistinctBalls(picks5, 5) || !isDistinctBalls(picks6, 6) || !isDistinctBalls(picks7, 7)) {
     return false;
   }
   const s6 = new Set(picks6);
   const s7 = new Set(picks7);
-  if (!picks5.every((n) => s6.has(n)) || !picks6.every((n) => s7.has(n))) {
-    return false;
-  }
-  if (splitB5 !== undefined) {
-    if (!isDistinctBalls(splitB5, 5)) return false;
-    const s5 = new Set(picks5);
-    if (splitB5.some((n) => s5.has(n))) return false;
-  }
-  return true;
+  return picks5.every((n) => s6.has(n)) && picks6.every((n) => s7.has(n));
 };
 
-const isValidSignalSummary = (summary: unknown): summary is FiveNoHitLedgerSignalSummary => {
-  if (!summary || typeof summary !== 'object') return false;
-  const obj = summary as Record<string, unknown>;
+const isValidSignal = (v: unknown): v is FiveNoHitLedgerSignal =>
+  v === 'green' || v === 'neutral' || v === 'skip';
+
+const isValidDualPayload = (dual: unknown): dual is FiveNoHitLedgerDualPayload => {
+  if (!dual || typeof dual !== 'object') return false;
+  const { groupAPicks5, groupAPicks6, groupAPicks7, groupBPicks5 } = dual as Record<string, unknown>;
+  if (!isNestedPicks(groupAPicks5, groupAPicks6, groupAPicks7)) return false;
+  if (!isDistinctBalls(groupBPicks5, 5)) return false;
+  const aSet = new Set(groupAPicks5 as number[]);
+  return groupBPicks5.every((n) => !aSet.has(n));
+};
+
+const isValidGreenPayload = (green: unknown): green is FiveNoHitLedgerGreenPayload => {
+  if (!green || typeof green !== 'object') return false;
+  const obj = green as Record<string, unknown>;
   return (
     isValidSignal(obj.signal) &&
     typeof obj.resonanceScore === 'number' &&
-    Number.isFinite(obj.resonanceScore)
+    Number.isFinite(obj.resonanceScore) &&
+    isNestedPicks(obj.picks5, obj.picks6, obj.picks7)
   );
 };
 
-const computeStreaks = (settledChronological: Array<{ hit: boolean }>) => {
+const computeHitStreaks = (settledChronological: Array<{ hit: boolean }>) => {
   let currentMiss = 0;
   let longestMiss = 0;
   let currentHit = 0;
@@ -136,7 +133,7 @@ const computeStreaks = (settledChronological: Array<{ hit: boolean }>) => {
   };
 };
 
-/** Immutable per-period forward-only snapshots and settlements for Unit56 Three-Window Five-No-Hit. */
+/** Immutable per-period forward-only snapshots and settlements for Dual-Core Split-Hedge & Unit56 Green-Light Five-No-Hit. */
 @Injectable()
 export class FiveNoHitLedgerService {
   private readonly directory: string;
@@ -175,11 +172,11 @@ export class FiveNoHitLedgerService {
     if (!isValidPeriod(payload.source) || !isValidPeriod(payload.target)) {
       throw new BadRequestException('五不中前瞻留档期号格式无效');
     }
-    if (!isValidSignalSummary(payload.signalSummary)) {
-      throw new BadRequestException('留档共振信号参数无效');
+    if (!isValidDualPayload(payload.dual)) {
+      throw new BadRequestException('双注对冲留档号码必须包含嵌套 A 组 5/6/7 码及与 A 组彻底不重号的 B 组 5 码');
     }
-    if (!isValidPickPayload(payload.unit56)) {
-      throw new BadRequestException('留档号码必须包含嵌套且不重复的 5 码 / 6 码 / 7 码组合');
+    if (!isValidGreenPayload(payload.green)) {
+      throw new BadRequestException('绿灯局留档参数必须包含有效信号及嵌套不重复的 5/6/7 码');
     }
   }
 
@@ -240,15 +237,28 @@ export class FiveNoHitLedgerService {
               .update(JSON.stringify(uniqueDraws.map((d) => [d.year, d.No, d.numbers])))
               .digest('hex'),
             historyDigest: typeof candidate.historyDigest === 'string' ? candidate.historyDigest : null,
-            signalSummary: candidate.signalSummary,
-            unit56: {
-              picks5: [...candidate.unit56.picks5].sort((a, b) => a - b),
-              picks6: [...candidate.unit56.picks6].sort((a, b) => a - b),
-              picks7: [...candidate.unit56.picks7].sort((a, b) => a - b),
-              ...(candidate.unit56.splitB5
-                ? { splitB5: [...candidate.unit56.splitB5].sort((a, b) => a - b) }
-                : {}),
-              ...(candidate.unit56.bandPicks ? { bandPicks: candidate.unit56.bandPicks } : {}),
+            dual: {
+              groupAPicks5: [...candidate.dual.groupAPicks5].sort((a, b) => a - b),
+              groupAPicks6: [...candidate.dual.groupAPicks6].sort((a, b) => a - b),
+              groupAPicks7: [...candidate.dual.groupAPicks7].sort((a, b) => a - b),
+              groupBPicks5: [...candidate.dual.groupBPicks5].sort((a, b) => a - b),
+            },
+            green: {
+              signal: candidate.green.signal,
+              resonanceScore: candidate.green.resonanceScore,
+              threshold80:
+                typeof candidate.green.threshold80 === 'number' &&
+                Number.isFinite(candidate.green.threshold80)
+                  ? candidate.green.threshold80
+                  : null,
+              percentile:
+                typeof candidate.green.percentile === 'number' &&
+                Number.isFinite(candidate.green.percentile)
+                  ? candidate.green.percentile
+                  : null,
+              picks5: [...candidate.green.picks5].sort((a, b) => a - b),
+              picks6: [...candidate.green.picks6].sort((a, b) => a - b),
+              picks7: [...candidate.green.picks7].sort((a, b) => a - b),
             },
           };
           archivedThisCall = await this.createImmutable(`${targetKey}.prediction.json`, snapshot);
@@ -266,8 +276,8 @@ export class FiveNoHitLedgerService {
       if (
         snapshot.version !== FIVE_NO_HIT_LEDGER_VERSION ||
         !isValidPeriod(snapshot.target) ||
-        !isValidSignalSummary(snapshot.signalSummary) ||
-        !isValidPickPayload(snapshot.unit56)
+        !isValidDualPayload(snapshot.dual) ||
+        !isValidGreenPayload(snapshot.green)
       ) {
         throw new Error(`实战留档文件 ${name} 校验失败`);
       }
@@ -295,67 +305,115 @@ export class FiveNoHitLedgerService {
       records.push({ ...snapshot, settlement, revised });
     }
 
-    const allEntries = records.map((record) => {
-      const u = record.unit56;
+    // Build Dual-Core Split-Hedge ledger rows & stats
+    const dualRowsChron = records.map((record) => {
+      const d = record.dual;
       const actual = record.settlement?.actual ?? null;
       const actSet = actual ? new Set(actual) : null;
-      const appeared5 = actSet ? u.picks5.filter((n) => actSet.has(n)) : [];
-      const hit5 = actSet ? appeared5.length === 0 : null;
-      const hit6 = actSet ? u.picks6.every((n) => !actSet.has(n)) : null;
-      const hit7 = actSet ? u.picks7.every((n) => !actSet.has(n)) : null;
-      const splitHitB5 = actSet && u.splitB5 ? u.splitB5.every((n) => !actSet.has(n)) : null;
+      const appearedA5 = actSet ? d.groupAPicks5.filter((n) => actSet.has(n)) : [];
+      const appearedB5 = actSet ? d.groupBPicks5.filter((n) => actSet.has(n)) : [];
+      const hitA5 = actSet ? appearedA5.length === 0 : null;
+      const hitA6 = actSet ? d.groupAPicks6.every((n) => !actSet.has(n)) : null;
+      const hitA7 = actSet ? d.groupAPicks7.every((n) => !actSet.has(n)) : null;
+      const hitB5 = actSet ? appearedB5.length === 0 : null;
+      const hedgeWinCount: 0 | 1 | 2 | null =
+        hitA5 !== null && hitB5 !== null ? (((hitA5 ? 1 : 0) + (hitB5 ? 1 : 0)) as 0 | 1 | 2) : null;
       return {
         target: record.target,
         source: record.source,
         savedAt: record.savedAt,
         settledAt: record.settlement?.settledAt ?? null,
-        signal: record.signalSummary.signal,
-        resonanceScore: record.signalSummary.resonanceScore,
-        threshold80: record.signalSummary.threshold80,
-        percentile: record.signalSummary.percentile,
-        picks5: u.picks5,
-        picks6: u.picks6,
-        picks7: u.picks7,
-        splitB5: u.splitB5 ?? [],
+        groupAPicks5: d.groupAPicks5,
+        groupAPicks6: d.groupAPicks6,
+        groupAPicks7: d.groupAPicks7,
+        groupBPicks5: d.groupBPicks5,
         actual,
-        appeared5,
-        hit5,
-        hit6,
-        hit7,
-        splitHitB5,
+        appearedA5,
+        appearedB5,
+        hitA5,
+        hitA6,
+        hitA7,
+        hitB5,
+        hedgeWinCount,
         revised: record.revised,
       };
     });
 
-    const buildViewStats = (viewKey: FiveNoHitLedgerViewKey) => {
-      const entries =
-        viewKey === 'green' ? allEntries.filter((e) => e.signal === 'green') : allEntries;
-      const settledChronological = entries.filter(
-        (e): e is typeof e & { hit5: boolean; hit6: boolean; hit7: boolean } => e.hit5 !== null,
-      );
-      const count = settledChronological.length;
-      const hit5Count = settledChronological.filter((e) => e.hit5).length;
-      const hit6Count = settledChronological.filter((e) => e.hit6).length;
-      const hit7Count = settledChronological.filter((e) => e.hit7).length;
-      const streaks = computeStreaks(settledChronological.map((e) => ({ hit: e.hit5 })));
+    const settledDual = dualRowsChron.filter(
+      (r): r is typeof r & { hitA5: boolean; hitA6: boolean; hitA7: boolean; hitB5: boolean; hedgeWinCount: 0 | 1 | 2 } =>
+        r.hedgeWinCount !== null,
+    );
+    const dualCount = settledDual.length;
+    let bothHit = 0;
+    let oneHit = 0;
+    let bothMiss = 0;
+    let netAt210 = 0;
+    let curFullLoss = 0;
+    let longestFullLoss = 0;
+    let curNoLoss = 0;
+    let longestNoLoss = 0;
 
-      return {
-        key: viewKey,
-        count,
-        hit5Count,
-        hit6Count,
-        hit7Count,
-        hit5Rate: count > 0 ? hit5Count / count : 0,
-        hit6Rate: count > 0 ? hit6Count / count : 0,
-        hit7Rate: count > 0 ? hit7Count / count : 0,
-        pendingCount: entries.length - count,
-        roi5At210: count > 0 ? (hit5Count * 2.1 - count) / count : 0,
-        roi6At255: count > 0 ? (hit6Count * 2.55 - count) / count : 0,
-        roi7At305: count > 0 ? (hit7Count * 3.05 - count) / count : 0,
-        ...streaks,
-        rows: [...entries].reverse(),
-      };
-    };
+    for (const r of settledDual) {
+      if (r.hedgeWinCount === 2) bothHit += 1;
+      else if (r.hedgeWinCount === 1) oneHit += 1;
+      else bothMiss += 1;
+      netAt210 += r.hedgeWinCount * 0.5 * 2.1 - 1;
+      if (r.hedgeWinCount === 0) {
+        curFullLoss += 1;
+        curNoLoss = 0;
+        if (curFullLoss > longestFullLoss) longestFullLoss = curFullLoss;
+      } else {
+        curNoLoss += 1;
+        curFullLoss = 0;
+        if (curNoLoss > longestNoLoss) longestNoLoss = curNoLoss;
+      }
+    }
+
+    const hitA5Count = settledDual.filter((r) => r.hitA5).length;
+    const hitA6Count = settledDual.filter((r) => r.hitA6).length;
+    const hitA7Count = settledDual.filter((r) => r.hitA7).length;
+    const hitB5Count = settledDual.filter((r) => r.hitB5).length;
+
+    // Build Pure Green-Light ledger rows & stats (green signal only)
+    const greenRowsChron = records
+      .filter((record) => record.green.signal === 'green')
+      .map((record) => {
+        const g = record.green;
+        const actual = record.settlement?.actual ?? null;
+        const actSet = actual ? new Set(actual) : null;
+        const appeared5 = actSet ? g.picks5.filter((n) => actSet.has(n)) : [];
+        const hit5 = actSet ? appeared5.length === 0 : null;
+        const hit6 = actSet ? g.picks6.every((n) => !actSet.has(n)) : null;
+        const hit7 = actSet ? g.picks7.every((n) => !actSet.has(n)) : null;
+        return {
+          target: record.target,
+          source: record.source,
+          savedAt: record.savedAt,
+          settledAt: record.settlement?.settledAt ?? null,
+          signal: g.signal,
+          resonanceScore: g.resonanceScore,
+          threshold80: g.threshold80,
+          percentile: g.percentile,
+          picks5: g.picks5,
+          picks6: g.picks6,
+          picks7: g.picks7,
+          actual,
+          appeared5,
+          hit5,
+          hit6,
+          hit7,
+          revised: record.revised,
+        };
+      });
+
+    const settledGreen = greenRowsChron.filter(
+      (r): r is typeof r & { hit5: boolean; hit6: boolean; hit7: boolean } => r.hit5 !== null,
+    );
+    const greenCount = settledGreen.length;
+    const gHit5Count = settledGreen.filter((r) => r.hit5).length;
+    const gHit6Count = settledGreen.filter((r) => r.hit6).length;
+    const gHit7Count = settledGreen.filter((r) => r.hit7).length;
+    const greenStreaks = computeHitStreaks(settledGreen.map((r) => ({ hit: r.hit5 })));
 
     return {
       status: 'ok',
@@ -365,10 +423,47 @@ export class FiveNoHitLedgerService {
       archivedThisCall,
       skipReason,
       message:
-        '每期开奖入库前自动不可变留档 5/6/7 不中与绿灯信号；开奖后按首次入库全 7 码永久结算，并分别统计「绿灯狙击局」与「全部期次」真实战绩。',
-      views: {
-        green: buildViewStats('green'),
-        all: buildViewStats('all'),
+        '每期开奖入库前自动不可变留档「A/B 组不重号双注对冲」与「纯规律绿灯局」实单；开奖后按首次入库全 7 码永久结算，绝不事后补录。',
+      dual: {
+        count: dualCount,
+        pendingCount: dualRowsChron.length - dualCount,
+        bothHit,
+        oneHit,
+        bothMiss,
+        noLossRate: dualCount > 0 ? (bothHit + oneHit) / dualCount : 0,
+        bothHitRate: dualCount > 0 ? bothHit / dualCount : 0,
+        oneHitRate: dualCount > 0 ? oneHit / dualCount : 0,
+        fullLossRate: dualCount > 0 ? bothMiss / dualCount : 0,
+        longestFullLoss: dualCount > 0 ? longestFullLoss : null,
+        currentFullLoss: dualCount > 0 ? curFullLoss : null,
+        longestNoLoss: dualCount > 0 ? longestNoLoss : null,
+        currentNoLoss: dualCount > 0 ? curNoLoss : null,
+        netAt210,
+        roiAt210: dualCount > 0 ? netAt210 / dualCount : 0,
+        hitA5Count,
+        hitA5Rate: dualCount > 0 ? hitA5Count / dualCount : 0,
+        hitA6Count,
+        hitA6Rate: dualCount > 0 ? hitA6Count / dualCount : 0,
+        hitA7Count,
+        hitA7Rate: dualCount > 0 ? hitA7Count / dualCount : 0,
+        hitB5Count,
+        hitB5Rate: dualCount > 0 ? hitB5Count / dualCount : 0,
+        rows: [...dualRowsChron].reverse(),
+      },
+      green: {
+        count: greenCount,
+        pendingCount: greenRowsChron.length - greenCount,
+        hit5Count: gHit5Count,
+        hit6Count: gHit6Count,
+        hit7Count: gHit7Count,
+        hit5Rate: greenCount > 0 ? gHit5Count / greenCount : 0,
+        hit6Rate: greenCount > 0 ? gHit6Count / greenCount : 0,
+        hit7Rate: greenCount > 0 ? gHit7Count / greenCount : 0,
+        roi5At210: greenCount > 0 ? (gHit5Count * 2.1 - greenCount) / greenCount : 0,
+        roi6At255: greenCount > 0 ? (gHit6Count * 2.55 - greenCount) / greenCount : 0,
+        roi7At305: greenCount > 0 ? (gHit7Count * 3.05 - greenCount) / greenCount : 0,
+        ...greenStreaks,
+        rows: [...greenRowsChron].reverse(),
       },
     };
   }

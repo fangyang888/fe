@@ -7,10 +7,9 @@ import {
   FIVE_NO_HIT_RAND_6,
   FIVE_NO_HIT_RAND_7,
   simulateFiveNoHitSnowball,
-  type FiveNoHitBallBadge,
-  type FiveNoHitModeKey,
-  type FiveNoHitResonanceLevel,
   type FiveNoHitResult,
+  type FiveNoHitSignalLevel,
+  type FiveNoHitViewKey,
 } from './lib/fiveNoHit';
 import fiveNoHitWorkerUrl from './lib/fiveNoHit.worker.ts?worker&url';
 import './PeakShapeObservation.css';
@@ -27,26 +26,25 @@ type LedgerRow = {
   source: LedgerPeriod;
   savedAt: string;
   settledAt: string | null;
+  signal: FiveNoHitSignalLevel;
+  resonanceScore: number;
+  threshold80: number | null;
+  percentile: number | null;
   picks5: number[];
   picks6: number[];
   picks7: number[];
-  signalSummary: {
-    goldTails: number[];
-    coldestColor: string;
-    coldestWave: string;
-    reboundWaves: string[];
-    overlapNumbers: number[];
-  } | null;
+  splitB5: number[];
   actual: number[] | null;
   appeared5: number[];
   hit5: boolean | null;
   hit6: boolean | null;
   hit7: boolean | null;
+  splitHitB5: boolean | null;
   revised: boolean;
 };
 
-type LedgerModeStats = {
-  key: FiveNoHitModeKey;
+type LedgerViewStats = {
+  key: FiveNoHitViewKey;
   count: number;
   hit5Count: number;
   hit6Count: number;
@@ -73,7 +71,7 @@ type ForwardLedgerState = {
   archivedThisCall: boolean;
   skipReason: string | null;
   message: string;
-  modes: Record<FiveNoHitModeKey, LedgerModeStats>;
+  views: Record<FiveNoHitViewKey, LedgerViewStats>;
 };
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -100,23 +98,6 @@ function colorClass(color: BallColor | null | undefined): string {
   return '';
 }
 
-const BADGE_META: Record<FiveNoHitBallBadge, {label: string; cls: string}> = {
-  overlap: {label: '重合', cls: 'is-overlap'},
-  goldTail: {label: '金尾', cls: 'is-gold'},
-  coldColor: {label: '冷波', cls: 'is-cold'},
-  coldWave: {label: '冷半波', cls: 'is-cold'},
-  coldGapWave: {label: '续冷波', cls: 'is-cold'},
-  mirror: {label: '镜像', cls: 'is-mirror'},
-  reboundWave: {label: '反弹雷', cls: 'is-danger'},
-  prevDraw: {label: '上期', cls: 'is-warn'},
-};
-
-const RESONANCE_META: Record<FiveNoHitResonanceLevel, {label: string; cls: string}> = {
-  strong: {label: '强共振 · 顺风', cls: 'is-good'},
-  normal: {label: '正常节奏', cls: 'is-neutral'},
-  caution: {label: '踩反弹雷 · 谨慎', cls: 'is-warn'},
-};
-
 const ODDS5_OPTIONS = [2.05, 2.1, 2.15, 2.2] as const;
 const STAKE_PRESETS = [50, 100, 200, 500] as const;
 
@@ -129,58 +110,69 @@ function DashboardBody({
   ledger: ForwardLedgerState | null;
   ledgerError: string;
 }) {
-  const [mode, setMode] = useState<FiveNoHitModeKey>('m4');
+  const [view, setView] = useState<FiveNoHitViewKey>('green');
   const [odds5, setOdds5] = useState<number>(2.1);
   const [stakeInput, setStakeInput] = useState<string>('100');
-  const [filter, setFilter] = useState<'oos255' | 'year2026' | 'failures' | 'all'>('oos255');
+  const [filter, setFilter] = useState<'greenOnly' | 'oos255' | 'year2026' | 'failures' | 'all'>('greenOnly');
   const [limit, setLimit] = useState(35);
-  const [copiedType, setCopiedType] = useState<'p5' | 'p6' | 'p7' | null>(null);
+  const [copiedType, setCopiedType] = useState<'p5' | 'p6' | 'p7' | 'splitB' | null>(null);
 
-  const otherMode: FiveNoHitModeKey = mode === 'm4' ? 'stat3' : 'm4';
-  const modeTitle = mode === 'm4' ? '主推顶配 M4（三路各 2 码 + 色尾护盾）' : '纯统计 3 流派对照（0 锚点）';
   const current = data.current;
-  const curOut = current.modes[mode];
-  const colorTail = current.colorTail;
-  const oos = data.oosSummary[mode];
-  const oos1 = data.oosFirstHalfSummary[mode];
-  const oos2 = data.oosSecondHalfSummary[mode];
-  const threeYear = data.threeYearSummary[mode];
-  const guide = data.executionGuide[mode];
-  const missRuns = data.missRuns2026[mode];
+  const sp = current.specialBrief;
+  const isGreenLight = current.signal === 'green';
+  const viewTitle = view === 'green' ? '绿灯狙击局（前 20% 极强共振 · 主推）' : '全部期次对照（每期都看）';
 
-  const liveMode = ledger?.modes[mode] ?? null;
+  const oos = data.oosSummary[view];
+  const threeYear = data.threeYearSummary[view];
+  const guide = data.executionGuide;
+  const missRuns = data.missRuns2026[view];
+  const liveView = ledger?.views[view] ?? null;
 
   const parsedStake = Number(stakeInput);
   const baseUnit = Number.isFinite(parsedStake) && parsedStake > 0 ? parsedStake : 100;
-  const recent20PnlAtOdds = guide.recent20Hits5 * odds5 - guide.recent20Count;
-  const inBrake = guide.recent20Count >= 20 && recent20PnlAtOdds < 0;
-  const isSnowballReady = !inBrake && guide.currentHitStreak5 % 2 === 1;
-  const recommendedStake = inBrake ? baseUnit * 0.5 : isSnowballReady ? baseUnit * odds5 : baseUnit;
+  const activeRecentCount = view === 'green' ? guide.recent20GreenCount : guide.recent20AllCount;
+  const activeRecentHits = view === 'green' ? guide.recent20GreenHits5 : guide.recent20AllHits5;
+  const recent20PnlAtOdds = activeRecentHits * odds5 - activeRecentCount;
+  const activeHitStreak = view === 'green' ? guide.currentGreenHitStreak : guide.currentAllHitStreak;
+  const inBrake = activeRecentCount >= 20 && recent20PnlAtOdds < 0;
+  const isSnowballReady = isGreenLight && !inBrake && activeHitStreak % 2 === 1;
+  const recommendedStake = !isGreenLight
+    ? 0
+    : inBrake
+      ? baseUnit * 0.5
+      : isSnowballReady
+        ? baseUnit * odds5
+        : baseUnit;
 
-  // Dynamic snowball backtest at user-selected odds5
+  // Dynamic snowball simulation at user-selected odds5
   const dynamicSnowball = useMemo(() => {
     const settled = data.rows.filter(r => r.actual !== null && r.warmupReady);
-    const oosHits = settled
+    const pool = view === 'green' ? settled.filter(r => r.sniperReady && r.signal === 'green') : settled;
+    const oosHits = pool
       .filter(r => r.year === data.focusYear && r.No >= data.oosStartNo)
-      .map(r => r.hits[mode].hit5 === true);
-    const y3Hits = settled.filter(r => r.year >= 2024).map(r => r.hits[mode].hit5 === true);
+      .map(r => r.hit5 === true);
+    const y3Hits = pool.filter(r => r.year >= 2024).map(r => r.hit5 === true);
     return {
       oos: simulateFiveNoHitSnowball(oosHits, odds5),
       threeYear: simulateFiveNoHitSnowball(y3Hits, odds5),
     };
-  }, [data.rows, data.focusYear, data.oosStartNo, mode, odds5]);
+  }, [data.rows, data.focusYear, data.oosStartNo, view, odds5]);
 
   const visibleRows = useMemo(() => {
     const settled = data.rows.filter(r => r.actual !== null && r.warmupReady);
     return [...settled].reverse().filter(row => {
+      if (filter === 'greenOnly') return row.sniperReady && row.signal === 'green';
       if (filter === 'oos255') return row.year === data.focusYear && row.No >= data.oosStartNo;
       if (filter === 'year2026') return row.year === data.focusYear;
-      if (filter === 'failures') return row.year === data.focusYear && row.hits[mode].hit5 === false;
+      if (filter === 'failures') {
+        const matchScope = view === 'green' ? row.sniperReady && row.signal === 'green' : true;
+        return matchScope && row.year === data.focusYear && row.hit5 === false;
+      }
       return true;
     });
-  }, [data.rows, data.focusYear, data.oosStartNo, filter, mode]);
+  }, [data.rows, data.focusYear, data.oosStartNo, filter, view]);
 
-  const handleCopy = async (numbers: number[], type: 'p5' | 'p6' | 'p7') => {
+  const handleCopy = async (numbers: number[], type: 'p5' | 'p6' | 'p7' | 'splitB') => {
     const text = numbers.map(pad2).join(' ');
     try {
       await navigator.clipboard.writeText(text);
@@ -191,13 +183,14 @@ function DashboardBody({
     }
   };
 
-  const resonanceMeta = RESONANCE_META[curOut.resonanceLevel];
   const integrity = data.integrity;
   const hasGapWarning =
     integrity.missingPeriods > 0 ||
     integrity.duplicatePeriods > 0 ||
     integrity.droppedAfterGap > 0 ||
     integrity.rejected > 0;
+
+  const meterPercent = current.percentile !== null ? Math.min(100, Math.max(4, current.percentile)) : 50;
 
   return (
     <>
@@ -208,24 +201,32 @@ function DashboardBody({
         </div>
       )}
 
-      {/* 顶部模式切换栏 */}
+      {/* 顶部视图切换栏 */}
       <div className="fp36-head-controls">
-        <div className="fp36-mode-switch" role="group" aria-label="五不中模式切换">
+        <div className="fp36-mode-switch" role="group" aria-label="统计口径切换">
           <button
             type="button"
-            aria-pressed={mode === 'm4'}
-            className={mode === 'm4' ? 'is-active' : undefined}
-            onClick={() => setMode('m4')}
+            aria-pressed={view === 'green'}
+            className={view === 'green' ? 'is-active' : undefined}
+            onClick={() => {
+              setView('green');
+              setFilter('greenOnly');
+              setLimit(35);
+            }}
           >
-            主推顶配 M4（三路各 2 码 + 色尾护盾）
+            绿灯狙击局（前 20% · 主推）
           </button>
           <button
             type="button"
-            aria-pressed={mode === 'stat3'}
-            className={mode === 'stat3' ? 'is-active' : undefined}
-            onClick={() => setMode('stat3')}
+            aria-pressed={view === 'all'}
+            className={view === 'all' ? 'is-active' : undefined}
+            onClick={() => {
+              setView('all');
+              setFilter('oos255');
+              setLimit(35);
+            }}
           >
-            纯统计 3 流派对照（0 锚点）
+            全部期次对照（每期都看）
           </button>
         </div>
         <span className="pso-muted">
@@ -234,87 +235,124 @@ function DashboardBody({
         </span>
       </div>
 
-      {/* 1. Hero 主卡片：核心 5 码 + 6/7 码顺延 + 4 格核心 KPI */}
+      {/* 1. Hero 主卡片：绿灯/灰灯信号 + 核心 5 码 + 6/7 码顺延 + 4 格核心 KPI */}
       <section className="pso-panel fp36-hero fnh-hero">
         <div>
           <div className="fp36-hero-top">
             <div>
               <span className="pso-eyebrow">
-                第 {periodText(data.target)} 期 · 待开奖 · {modeTitle}
+                第 {periodText(data.target)} 期 · 待开奖 · {viewTitle}
               </span>
-              <h2>下期精选「五不中」核心 5 码（全 7 码不开）</h2>
+              <h2>下期「五不中」自动规律精选 5 码（全 7 码不开）</h2>
             </div>
             <div className="fp36-copy-actions">
               <button
                 type="button"
                 className="fp36-copy-btn"
-                onClick={() => void handleCopy(curOut.picks5, 'p5')}
+                onClick={() => void handleCopy(current.picks5, 'p5')}
               >
                 {copiedType === 'p5' ? '已复制 5 码 ✓' : '一键复制 5 码'}
               </button>
               <button
                 type="button"
                 className="fp36-copy-btn is-amber"
-                onClick={() => void handleCopy(curOut.picks6, 'p6')}
+                onClick={() => void handleCopy(current.picks6, 'p6')}
               >
                 {copiedType === 'p6' ? '已复制 6 码 ✓' : '复制 6 码'}
               </button>
               <button
                 type="button"
                 className="fp36-copy-btn fnh-btn-cyan"
-                onClick={() => void handleCopy(curOut.picks7, 'p7')}
+                onClick={() => void handleCopy(current.picks7, 'p7')}
               >
                 {copiedType === 'p7' ? '已复制 7 码 ✓' : '复制 7 码'}
               </button>
             </div>
           </div>
 
+          {/* 绿灯出手 / 灰灯观望 大信号条 */}
+          <div
+            className={`fnh-signal-banner ${isGreenLight ? 'is-green' : 'is-wait'}`}
+            role="status"
+            aria-label="本期共振出击信号"
+          >
+            <div className="fnh-signal-left">
+              <span className={`fnh-signal-dot ${isGreenLight ? 'is-green' : 'is-wait'}`} />
+              <div className="fnh-signal-text">
+                <strong>
+                  {isGreenLight
+                    ? '🟢 绿灯出手 · 本期触发前 20% 极强共振局'
+                    : current.signal === 'skip'
+                      ? '⚪ 灰灯观望 · 规律较分散（建议空仓等绿灯）'
+                      : '⚪ 灰灯观望 · 普通共振局（未到前 20% 狙击线）'}
+                </strong>
+                <p>
+                  {isGreenLight
+                    ? '多条自动查出的规律同时撞在这 5 个号上，符合主推狙击条件；若想更稳可顺延看 6 码或配防连错双注。'
+                    : `距上次绿灯局已过 ${guide.drawsSinceLastGreen} 期（平均约 5 期出现 1 次绿灯）。如果仍想参与本期，建议减仓或用下方「双注分仓」。`}
+                </p>
+              </div>
+            </div>
+            <div className="fnh-signal-meter">
+              <span>
+                共振强度 <b>{(current.resonanceScore * 10).toFixed(2)}</b> / 绿灯线{' '}
+                <b>{current.threshold80 !== null ? (current.threshold80 * 10).toFixed(2) : '—'}</b>
+                {current.percentile !== null ? `（前 ${Math.max(1, 100 - current.percentile)}%）` : ''}
+              </span>
+              <div className="fnh-signal-bar" aria-hidden="true">
+                <div className="fnh-signal-bar-fill" style={{width: `${meterPercent}%`}} />
+              </div>
+            </div>
+          </div>
+
+          {/* 前 3 期特别码观察速览条 */}
           <div className="fnh-prev2-strip">
             <span>
-              上上期{' '}
+              前 3 期特码：
               <b>
-                {periodText(
-                  data.rows.length >= 2
-                    ? {year: data.rows[data.rows.length - 2].year, No: data.rows[data.rows.length - 2].No}
-                    : null,
-                )}
-              </b>
-              ：<code>{current.prev2Numbers.map(pad2).join(' ')}</code>
+                {pad2(sp.s1.number)}({sp.s1.wave}/{sp.s1.zodiac})
+              </b>{' '}
+              · {pad2(sp.s2.number)}({sp.s2.zodiac}) · {pad2(sp.s3.number)}({sp.s3.zodiac})
             </span>
             <span>
-              上一期 <b>{periodText(data.latest)}</b>：
-              <code>{current.prev1Numbers.map(pad2).join(' ')}</code>
+              尾差 <code>{sp.tailDiff12}尾</code> · 尾和 <code>{sp.tailSum12}尾</code> · 上期总和尾{' '}
+              <code>{sp.prevSum7Tail}尾</code>
             </span>
-            {curOut.overlapNumbers.length > 0 ? (
-              <span className="fnh-overlap-pill">
-                三路重合：{curOut.overlapNumbers.map(pad2).join('、')}
-              </span>
+            <span>
+              已自动扔掉近 3 期 <b>{sp.excludedRecent3Count}</b> 个热号
+            </span>
+            {sp.goldTails.length > 0 ? (
+              <span className="fnh-overlap-pill">断 3 期金尾：{sp.goldTails.join('/')}尾</span>
             ) : null}
           </div>
 
           {/* 核心 5 码大球展示 */}
           <div className="fp36-block-label">
             <span>核心 5 码（五不中主推 · 升序）</span>
-            <small>三路各挑 2 码去重精炼，自动绕开断 3+ 期反弹半波</small>
+            <small>严格从 4~6 期 / 7~10 期 / 11+ 期三筐各挑 2 码，踢掉最弱第 6 码（0 手写权重）</small>
           </div>
           <div className="fnh-big-balls" role="group" aria-label="下期核心五不中 5 个号码">
-            {curOut.picks5.map(num => {
-              const badges = (curOut.badgesByBall[num] ?? []).slice(0, 3);
+            {current.picks5.map(num => {
+              const info = current.ballInfos[num];
               return (
                 <div key={num} className="fnh-big-ball-card">
                   <span className={`fnh-big-ball ${colorClass(standardColorForNumber(num))}`}>
                     {pad2(num)}
                   </span>
+                  <span className="fnh-ball-meta">
+                    {info ? `${info.zodiac} · 遗${info.lag}期 · ${(info.score * 10).toFixed(1)}分` : ''}
+                  </span>
                   <div className="fnh-badge-row">
-                    {badges.length > 0 ? (
-                      badges.map(b => (
-                        <span key={b} className={`fnh-badge ${BADGE_META[b].cls}`}>
-                          {BADGE_META[b].label}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="fnh-badge is-plain">主选</span>
-                    )}
+                    {info?.tags.map(tag => (
+                      <span
+                        key={tag.label}
+                        className={`fnh-badge ${
+                          tag.tone === 'good' ? 'is-good' : tag.tone === 'warn' ? 'is-warn' : 'is-plain'
+                        }`}
+                      >
+                        {tag.label}
+                      </span>
+                    ))}
                   </div>
                 </div>
               );
@@ -324,93 +362,95 @@ function DashboardBody({
           {/* 6码 / 7码 顺延高赔率扩展条 */}
           <div className="fnh-ext-strip">
             <div className="fnh-ext-row">
-              <span className="fnh-ext-title">顺延 6 码（六不中 · ~2.55倍）</span>
+              <span className="fnh-ext-title">完整三筐 6 码（六不中 · ~2.55倍）</span>
               <div className="fnh-ext-nums">
-                {curOut.picks6.map(n => (
+                {current.picks6.map(n => (
                   <span
                     key={n}
                     className={`fnh-mini-ball ${colorClass(standardColorForNumber(n))} ${
-                      n === curOut.extra6 ? 'is-extra' : ''
+                      n === current.extra6 ? 'is-extra' : ''
                     }`}
                   >
                     {pad2(n)}
                   </span>
                 ))}
-                <small>+{pad2(curOut.extra6)}</small>
+                <small>+{pad2(current.extra6)}</small>
               </div>
             </div>
             <div className="fnh-ext-row">
               <span className="fnh-ext-title">顺延 7 码（七不中 · ~3.05倍）</span>
               <div className="fnh-ext-nums">
-                {curOut.picks7.map(n => (
+                {current.picks7.map(n => (
                   <span
                     key={n}
                     className={`fnh-mini-ball ${colorClass(standardColorForNumber(n))} ${
-                      n === curOut.extra6 || n === curOut.extra7 ? 'is-extra' : ''
+                      n === current.extra6 || n === current.extra7 ? 'is-extra' : ''
                     }`}
                   >
                     {pad2(n)}
                   </span>
                 ))}
                 <small>
-                  +{pad2(curOut.extra6)} +{pad2(curOut.extra7)}
+                  +{pad2(current.extra6)} +{pad2(current.extra7)}
                 </small>
               </div>
             </div>
           </div>
         </div>
 
-        <aside className="cpo-hero-aside" aria-label="五不中核心历史指标">
-          <h3>核心历史战绩（五不中）</h3>
+        <aside className="cpo-hero-aside" aria-label="三窗自动规律向量核心历史指标">
+          <h3>核心历史战绩（{view === 'green' ? '仅绿灯狙击局' : '全部期次'}）</h3>
           <dl className="cpo-aside-grid">
             <div className="is-accent">
-              <dt>写死后真样本外 ({data.oosStartNo}期起)</dt>
+              <dt>近 100 期样本外 ({data.oosStartNo}期起)</dt>
               <dd>{pct(oos.k5.hitRate, oos.k5.count)}</dd>
               <small>
-                {oos.k5.hits}/{oos.k5.count} · 前50期 {pct(oos1.k5.hitRate, oos1.k5.count)} / 后50期{' '}
-                {pct(oos2.k5.hitRate, oos2.k5.count)}
+                {oos.k5.hits}/{oos.k5.count} · 超随机 {signedPct(oos.k5.edge, oos.k5.count)}
               </small>
             </div>
             <div>
-              <dt>样本外最长连错 / 连对</dt>
+              <dt>三年最长连对 / 最长连错</dt>
               <dd>
-                {streakText(oos.k5.longestMiss)} / {streakText(oos.k5.longestHit)}
+                {streakText(threeYear.k5.longestHit)} / {streakText(threeYear.k5.longestMiss)}
               </dd>
               <small>
-                当前连对 {streakText(threeYear.k5.currentHit)} · 当前连错 {streakText(threeYear.k5.currentMiss)}
+                样本外连错 {streakText(oos.k5.longestMiss)} · 当前连对 {streakText(threeYear.k5.currentHit)}
               </small>
             </div>
             <div>
-              <dt>跨年三年总胜率 (2024–{data.focusYear})</dt>
+              <dt>跨年三年五不中 (2024–{data.focusYear})</dt>
               <dd>{pct(threeYear.k5.hitRate, threeYear.k5.count)}</dd>
               <small>
                 {threeYear.k5.hits}/{threeYear.k5.count} · 超随机 {signedPct(threeYear.k5.edge, threeYear.k5.count)}
               </small>
             </div>
             <div>
-              <dt>高赔顺延样本外 (6码 / 7码)</dt>
+              <dt>六不中战绩 (三年 / 样本外)</dt>
               <dd>
-                {pct(oos.k6.hitRate, oos.k6.count)} / {pct(oos.k7.hitRate, oos.k7.count)}
+                {pct(threeYear.k6.hitRate, threeYear.k6.count)} / {pct(oos.k6.hitRate, oos.k6.count)}
               </dd>
               <small>
-                6码连错 {streakText(oos.k6.longestMiss)} · 7码超随机 {signedPct(oos.k7.edge, oos.k7.count)}
+                三年六不中超随机 {signedPct(threeYear.k6.edge, threeYear.k6.count)} · 七不中{' '}
+                {pct(oos.k7.hitRate, oos.k7.count)}
               </small>
             </div>
           </dl>
         </aside>
       </section>
 
-      {/* 1.5 实战爆发与风控纪律卡片（赢1滚1 + 近20期刹车 + 颜色尾数共振雷达） */}
+      {/* 1.5 实战操作与防连错纪律卡片 */}
       <section className="pso-panel fp36-final-panel fnh-exec-panel" aria-labelledby="fnh-exec-heading">
         <div className="fp36-final-head">
           <div>
-            <span className="pso-eyebrow">EXPLOSIVE EXECUTION · 顺风滚仓 · 颜色尾数共振</span>
-            <h2 id="fnh-exec-heading">第 {periodText(data.target)} 期 · 实战买法与风控纪律</h2>
+            <span className="pso-eyebrow">GREEN-LIGHT DISCIPLINE · 绿灯狙击 · 可选防连错双注</span>
+            <h2 id="fnh-exec-heading">第 {periodText(data.target)} 期 · 大白话买法与资金纪律</h2>
             <p className="pso-muted">
-              绝不输了翻倍！只用「赢 1 滚 1」顺风吃连中爆发（赢 2 期立刻收菜退回 1 份），配合近 20 期亏钱自动半仓刹车。
+              平时灰灯耐心空仓等机会，绿灯亮起才按基准或「赢 1 滚 1」出手；如果不想等绿灯、想稳控回撤，可用下方不重号「双注分仓」。
             </p>
           </div>
-          <span className={`fp36-exec-badge ${resonanceMeta.cls}`}>{resonanceMeta.label}</span>
+          <span className={`fnh-signal-pill ${isGreenLight ? 'is-green' : 'is-wait'}`}>
+            {isGreenLight ? '🟢 本期绿灯出手' : '⚪ 本期灰灯观望'}
+          </span>
         </div>
 
         {/* 赔率 & 基准金额快捷栏 */}
@@ -431,8 +471,8 @@ function DashboardBody({
             </div>
           </div>
           <div className="fp36-exec-control">
-            <span>平时每期基准：</span>
-            <div className="fp36-mini-pills" role="group" aria-label="选择平时基准金额">
+            <span>每次出手基准：</span>
+            <div className="fp36-mini-pills" role="group" aria-label="选择每次出手基准金额">
               {STAKE_PRESETS.map(val => (
                 <button
                   key={val}
@@ -450,7 +490,7 @@ function DashboardBody({
                 min={1}
                 max={100000}
                 step={10}
-                aria-label="自定义平时每期基准金额"
+                aria-label="自定义每次出手基准金额"
                 value={stakeInput}
                 onChange={e => setStakeInput(e.target.value)}
                 onBlur={() => {
@@ -458,184 +498,232 @@ function DashboardBody({
                   if (!Number.isFinite(v) || v <= 0) setStakeInput('100');
                 }}
               />
-              <span>元/期</span>
+              <span>元/次</span>
             </label>
           </div>
         </div>
 
         <div className="fp36-exec-grid">
-          {/* 卡1: 赢1滚1 + 20期刹车 */}
-          <article className={`fp36-exec-card ${inBrake ? 'is-brake' : isSnowballReady ? 'is-stake' : 'is-ok'}`}>
+          {/* 卡1: 本期动手指令 */}
+          <article
+            className={`fp36-exec-card ${
+              !isGreenLight ? '' : inBrake ? 'is-brake' : isSnowballReady ? 'is-stake' : 'is-ok'
+            }`}
+          >
             <div className="fp36-exec-card-top">
-              <span className="fp36-exec-step">① 本期建议下注（赢 1 滚 1 + 刹车）</span>
-              <span className={`fp36-exec-badge ${inBrake ? 'is-warn' : isSnowballReady ? 'is-neutral' : 'is-good'}`}>
-                {inBrake ? '半仓刹车 50%' : isSnowballReady ? `滚仓 ${odds5}x` : '基准 1x'}
+              <span className="fp36-exec-step">① 本期操作建议（绿灯 + 赢 1 滚 1）</span>
+              <span
+                className={`fp36-exec-badge ${
+                  !isGreenLight ? 'is-neutral' : inBrake ? 'is-warn' : 'is-good'
+                }`}
+              >
+                {!isGreenLight
+                  ? '灰灯空仓'
+                  : inBrake
+                    ? '半仓刹车 50%'
+                    : isSnowballReady
+                      ? `滚仓 ${odds5}x`
+                      : '基准 1x'}
               </span>
             </div>
             <strong>
-              {inBrake
-                ? `建议只买 ${fmtYuan(recommendedStake)} 元（半仓）`
-                : isSnowballReady
-                  ? `顺风滚仓 ${fmtYuan(recommendedStake)} 元`
-                  : `正常买 ${fmtYuan(recommendedStake)} 元`}
+              {!isGreenLight
+                ? '建议观望，本期不下重注'
+                : inBrake
+                  ? `绿灯但近况偏冷 · 买 ${fmtYuan(recommendedStake)} 元`
+                  : isSnowballReady
+                    ? `绿灯顺风滚仓 · 买 ${fmtYuan(recommendedStake)} 元`
+                    : `绿灯正常出手 · 买 ${fmtYuan(recommendedStake)} 元`}
             </strong>
             <p>
-              近 {guide.recent20Count} 期中 <b>{guide.recent20Hits5}</b> 期（按 {odds5} 倍
-              {recent20PnlAtOdds >= 0 ? '净赚 ' : '净亏 '}
+              近 {activeRecentCount} 次{view === 'green' ? '绿灯出手' : '开奖'}中 <b>{activeRecentHits}</b> 次（按{' '}
+              {odds5} 倍{recent20PnlAtOdds >= 0 ? '净赚 ' : '净亏 '}
               <b>
                 {recent20PnlAtOdds >= 0 ? '+' : ''}
                 {recent20PnlAtOdds.toFixed(1)}
               </b>{' '}
               手）。
-              {inBrake
-                ? '近期手气偏冷，暂停滚仓、减半防守，等近 20 期翻赚再恢复。'
+              {!isGreenLight
+                ? '主推策略只打前 20% 极强共振局，耐心等下一盏绿灯更省子弹。'
                 : isSnowballReady
-                  ? `已连中 ${guide.currentHitStreak5} 期，把上期本利滚入打这一手：再中净赚 +${fmtYuan(
+                  ? `已连中 ${activeHitStreak} 次，把上次本利滚入打这一手：再中净赚 +${fmtYuan(
                       baseUnit * (odds5 * odds5 - 1),
                     )} 元后立刻退回 ${fmtYuan(baseUnit)} 元！`
-                  : `当前连中 ${guide.currentHitStreak5} 期，按 1 份基准开局；中了净赚 +${fmtYuan(
-                      baseUnit * (odds5 - 1),
-                    )} 元，下期再启动滚仓。`}
+                  : `按 1 份基准出手；中了净赚 +${fmtYuan(baseUnit * (odds5 - 1))} 元，下一次绿灯再启动滚仓。`}
             </p>
           </article>
 
-          {/* 卡2: 颜色/尾数共振雷达 */}
-          <article
-            className={`fp36-exec-card ${
-              curOut.resonanceLevel === 'strong'
-                ? 'is-ok'
-                : curOut.resonanceLevel === 'caution'
-                  ? 'is-brake'
-                  : ''
-            }`}
-          >
+          {/* 卡2: 可选防连错双注分仓 */}
+          <article className="fp36-exec-card">
             <div className="fp36-exec-card-top">
-              <span className="fp36-exec-step">② 颜色 / 尾数共振扫描</span>
-              <span className={`fp36-exec-badge ${resonanceMeta.cls}`}>
-                {curOut.goldTailCountIn5 > 0
-                  ? `踩中 ${curOut.goldTailCountIn5} 个金尾`
-                  : curOut.reboundCountIn5 > 0
-                    ? `避雷 ${curOut.reboundCountIn5} 码`
-                    : `${curOut.coldColorCountIn5} 码最冷波`}
-              </span>
+              <span className="fp36-exec-step">② 可选·防连错双注分仓（0.5 + 0.5）</span>
+              <button
+                type="button"
+                className="fp36-copy-btn"
+                style={{padding: '3px 9px', fontSize: 11}}
+                onClick={() => void handleCopy(current.splitB5, 'splitB')}
+              >
+                {copiedType === 'splitB' ? '已复制 B 组 ✓' : '复制 B 组 5 码'}
+              </button>
             </div>
             <strong>
-              最冷 {colorTail.coldestColor}波 · {colorTail.coldestWave}
-              {colorTail.goldTails.length > 0 ? ` · 金尾 ${colorTail.goldTails.join('/')}尾` : ''}
+              A 组买 {fmtYuan(baseUnit * 0.5)} 元 + 不重号 B 组买 {fmtYuan(baseUnit * 0.5)} 元
             </strong>
+            <div className="fnh-split-balls">
+              <span className="pso-muted" style={{fontSize: 11}}>
+                不重号 B 组：
+              </span>
+              {current.splitB5.map(n => (
+                <span key={n} className={`fnh-mini-ball ${colorClass(standardColorForNumber(n))}`}>
+                  {pad2(n)}
+                </span>
+              ))}
+            </div>
             <p>
-              <b>断 3 期金尾</b>（4年单球 87.0%）：
-              {colorTail.goldTails.length > 0 ? colorTail.goldTails.map(t => `${t}尾`).join('、') : '本期无'} ·{' '}
-              <b>断 3+ 期反弹半波</b>（必避）：
-              {colorTail.reboundWaves.length > 0
-                ? colorTail.reboundWaves.map(w => `${w.label}(断${w.gap}期)`).join('、')
-                : '无踩雷'}
+              按 {odds5} 倍算，只要 A/B 中 1 组就拿回 <b>{fmtYuan(baseUnit * 0.5 * odds5)} 元</b>（保本微赚）。三年不亏钱率{' '}
+              <b>{pct(threeYear.splitHedge.noLossRate, threeYear.splitHedge.count)}</b>，最长连续全亏仅{' '}
+              <b>{streakText(threeYear.splitHedge.longestFullLoss)}</b>。
             </p>
-            <small className="fp36-exec-note">
-              最热波色（别杀）：{colorTail.hottestColor}波 / {colorTail.hottestWave} · 近20期最热尾：{colorTail.hottestTail20}尾
-              {colorTail.burstTails.length > 0 ? ` · 上期3+同尾回吐：${colorTail.burstTails.join('/')}尾` : ''}
-            </small>
           </article>
 
-          {/* 卡3: 赢1滚1 & 高赔顺延收益参考 */}
+          {/* 卡3: 爆发力收益参考 */}
           <article className="fp36-exec-card is-stake">
             <div className="fp36-exec-card-top">
-              <span className="fp36-exec-step">③ 爆发力对照（按 {odds5} 倍算）</span>
-              <span className="fp36-exec-badge is-neutral">样本外 100 期</span>
+              <span className="fp36-exec-step">③ 收益模拟（{view === 'green' ? '绿灯局' : '全部期'} · {odds5}倍）</span>
+              <span className="fp36-exec-badge is-neutral">近 100 期样本外</span>
             </div>
             <strong>
-              平注 {dynamicSnowball.oos.flatNet >= 0 ? '+' : ''}
+              平推 {dynamicSnowball.oos.flatNet >= 0 ? '+' : ''}
               {dynamicSnowball.oos.flatNet.toFixed(1)} 手 → 滚仓 {dynamicSnowball.oos.snow2Net >= 0 ? '+' : ''}
               {dynamicSnowball.oos.snow2Net.toFixed(1)} 手
             </strong>
             <p>
-              样本外最大回撤：平注 <b>{dynamicSnowball.oos.flatMaxDD.toFixed(1)}</b> 手 vs 赢 1 滚 1{' '}
+              样本外共 <b>{dynamicSnowball.oos.count}</b> 次出手，最大回撤：平推{' '}
+              <b>{dynamicSnowball.oos.flatMaxDD.toFixed(1)}</b> 手 vs 赢 1 滚 1{' '}
               <b>{dynamicSnowball.oos.snow2MaxDD.toFixed(1)}</b> 手。
             </p>
             <small className="fp36-exec-note">
-              三年 1,085 期：平注 <b>{dynamicSnowball.threeYear.flatNet >= 0 ? '+' : ''}{dynamicSnowball.threeYear.flatNet.toFixed(0)}</b> 手 → 赢 1 滚 1{' '}
-              <b>{dynamicSnowball.threeYear.snow2Net >= 0 ? '+' : ''}{dynamicSnowball.threeYear.snow2Net.toFixed(0)}</b> 手（回撤 {dynamicSnowball.threeYear.snow2MaxDD.toFixed(1)} 手）
+              三年共 {dynamicSnowball.threeYear.count} 次：平推{' '}
+              <b>
+                {dynamicSnowball.threeYear.flatNet >= 0 ? '+' : ''}
+                {dynamicSnowball.threeYear.flatNet.toFixed(1)}
+              </b>{' '}
+              手 → 赢 1 滚 1{' '}
+              <b>
+                {dynamicSnowball.threeYear.snow2Net >= 0 ? '+' : ''}
+                {dynamicSnowball.threeYear.snow2Net.toFixed(1)}
+              </b>{' '}
+              手（回撤 {dynamicSnowball.threeYear.snow2MaxDD.toFixed(1)} 手）
             </small>
           </article>
         </div>
       </section>
 
-      {/* 2. 三路算法各挑 2 码明细 */}
+      {/* 2. 严格黄金三段各挑 2 码明细 + 56 维自动规律透明度抽屉 */}
       <section className="pso-panel">
-        <h2>第 {periodText(data.target)} 期 · 三路算法各挑 2 码明细（二不中随机基准 {pct(FIVE_NO_HIT_RAND_2)}）</h2>
+        <h2>第 {periodText(data.target)} 期 · 严格黄金三段各挑 2 码（彻底扔掉近 3 期）</h2>
         <p className="pso-muted">
-          每路算法严格只用 {periodText(data.latest)} 期及以前数据，独立交出自己最稳的前 2 名，再去重合并成 5/6/7 不中。
+          完全不靠人工写死权重：电脑用「近 240 期 + 近 540 期 + 全部历史」三窗自动翻旧账算出 56 维单位向量，按得分从三个黄金冷区各挑最硬的 2 个号（二不中随机基准 {pct(FIVE_NO_HIT_RAND_2)}），再踢掉分最低的第 6 码得出核心 5 码。
         </p>
 
         <div className="fnh-algos-grid">
-          {curOut.algos.map((slot, idx) => (
-            <article key={slot.key} className="fp36-signal-card fnh-algo-card">
+          {current.bands.map((band, idx) => (
+            <article key={band.key} className="fp36-signal-card fnh-algo-card">
               <div className="fp36-signal-head">
-                <h3>{slot.name}</h3>
-                <span className="fp36-tag is-wave">挑 2 码</span>
+                <h3>{band.name}</h3>
+                <span className="fp36-tag is-wave">候选 {band.poolSize} 码 → 挑 2</span>
               </div>
               <div className="fnh-algo-picks">
-                {slot.picks.map(n => (
+                {band.picks.map(n => (
                   <span key={n} className={`fp36-ball ${colorClass(standardColorForNumber(n))}`}>
                     {pad2(n)}
                   </span>
                 ))}
-                <span className="fnh-algo-detail">{slot.details}</span>
+                <span className="fnh-algo-detail">{band.details}</span>
               </div>
-              <p className="fp36-signal-nums">{slot.description}</p>
+              <p className="fp36-signal-nums">
+                {band.lagRangeLabel}（严格排除近 1~3 期刚开过的热号），不跨筐重复、不从外补位。
+              </p>
               <div className="fnh-algo-rates">
                 <span>
-                  样本外二不中：<b>{pct(oos.algoHitRates[idx], oos.k5.count)}</b>
+                  样本外二不中：<b>{pct(oos.bandHitRates[idx], oos.k5.count)}</b>
                 </span>
                 <span>
-                  三年二不中：<b>{pct(threeYear.algoHitRates[idx], threeYear.k5.count)}</b>
+                  三年二不中：<b>{pct(threeYear.bandHitRates[idx], threeYear.k5.count)}</b>
                 </span>
               </div>
             </article>
           ))}
         </div>
 
-        {mode === 'm4' && current.anchorVotes ? (
-          <details className="fp36-details-49">
-            <summary>查看本期 23 个冻结锚点完整投票明细（近 60 期指数准度 & 前 2 期战绩）</summary>
-            <div className="pso-table-wrap" tabIndex={0} style={{marginTop: 10}}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>锚点名称</th>
-                    <th>所属分组</th>
-                    <th>本期指向</th>
-                    <th>近 60 期指数准度</th>
-                    <th>上一期</th>
-                    <th>上上期</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...current.anchorVotes]
-                    .sort((a, b) => b.ewmaAcc - a.ewmaAcc)
-                    .map(v => (
-                      <tr key={v.name}>
+        <details className="fp36-details-49">
+          <summary>查看本期电脑自动算出的 56 维规律权重 Top 榜（0 手写权重，每开一期自动更新）</summary>
+          <div className="fnh-rules-grid">
+            <div>
+              <h3 style={{fontSize: 13, margin: '4px 0 8px', color: '#6ee7b7'}}>
+                Top 10 自动加分规律（历史最不容易开出）
+              </h3>
+              <div className="pso-table-wrap" tabIndex={0}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>维度</th>
+                      <th>自动查出的规律</th>
+                      <th>三窗向量权重</th>
+                      <th>历史单球不中率</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.topPositiveRules.map(rule => (
+                      <tr key={rule.cellIndex}>
+                        <td className="pso-muted">{rule.category}</td>
                         <td>
-                          <b>{v.name}</b>
+                          <b>{rule.label}</b>
                         </td>
-                        <td className="pso-muted">
-                          {v.group === 'linear' ? '单期满值域' : v.group === 'interact' ? '多期交互' : '非线性'}
-                        </td>
+                        <td className="pso-ok">+{(rule.weight * 100).toFixed(1)}</td>
                         <td>
-                          <span className={`fnh-mini-ball ${colorClass(standardColorForNumber(v.number))}`}>
-                            {pad2(v.number)}
-                          </span>
+                          {pct(rule.allMissRate)} <small className="pso-muted">(n={rule.sampleCount})</small>
                         </td>
-                        <td>{pct(v.ewmaAcc)}</td>
-                        <td className={v.ok1 ? 'pso-ok' : 'pso-bad'}>{v.ok1 ? '成功' : '失败'}</td>
-                        <td className={v.ok2 ? 'pso-ok' : 'pso-bad'}>{v.ok2 ? '成功' : '失败'}</td>
                       </tr>
                     ))}
-                </tbody>
-              </table>
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </details>
-        ) : null}
+
+            <div>
+              <h3 style={{fontSize: 13, margin: '4px 0 8px', color: '#fca5a5'}}>
+                Top 8 自动避雷红线（历史最容易开出，自动扣分）
+              </h3>
+              <div className="pso-table-wrap" tabIndex={0}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>维度</th>
+                      <th>自动避雷规律</th>
+                      <th>三窗向量权重</th>
+                      <th>历史单球不中率</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.topNegativeRules.map(rule => (
+                      <tr key={rule.cellIndex}>
+                        <td className="pso-muted">{rule.category}</td>
+                        <td>
+                          <b>{rule.label}</b>
+                        </td>
+                        <td className="pso-bad">{(rule.weight * 100).toFixed(1)}</td>
+                        <td>
+                          {pct(rule.allMissRate)} <small className="pso-muted">(n={rule.sampleCount})</small>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </details>
       </section>
 
       {/* 3. 真前瞻实战留档战绩 */}
@@ -645,12 +733,12 @@ function DashboardBody({
             <span className="pso-eyebrow">STRICT FORWARD-ONLY LIVE LEDGER</span>
             <h2 id="fnh-ledger-heading">
               {ledger?.start
-                ? `${periodText(ledger.start)} 期起真前瞻实战战绩`
+                ? `${periodText(ledger.start)} 期起真前瞻实战战绩（${view === 'green' ? '仅统计绿灯局' : '全部留档期'}）`
                 : '真前瞻实战留档 · 等待首期开奖结算'}
             </h2>
             <p className="pso-muted">
               {ledger?.message ??
-                '每期开奖入库前自动在服务端原子落盘 5/6/7 不中快照，开奖后严格按全部 7 个开奖号结算，绝不事后补录。'}
+                '每期开奖入库前自动在服务端原子落盘 5/6/7 不中与绿灯信号，开奖后严格按全部 7 个开奖号结算，绝不事后补录。'}
             </p>
           </div>
           <span
@@ -679,73 +767,78 @@ function DashboardBody({
           </p>
         ) : null}
 
-        {liveMode ? (
+        {liveView ? (
           <>
             <div className="fp36-ledger-kpis">
               <div className="fp36-ledger-kpi is-accent">
                 <span>五不中实战胜率</span>
-                <strong>{liveMode.count > 0 ? pct(liveMode.hit5Rate) : '待结算'}</strong>
+                <strong>{liveView.count > 0 ? pct(liveView.hit5Rate) : '待结算'}</strong>
                 <small>
-                  {liveMode.count > 0
-                    ? `命中 ${liveMode.hit5Count}/${liveMode.count} · 2.1倍ROI ${signedPct(liveMode.roi5At210)}`
-                    : `已有 ${liveMode.pendingCount} 期留档等待开奖`}
+                  {liveView.count > 0
+                    ? `命中 ${liveView.hit5Count}/${liveView.count} · 2.1倍ROI ${signedPct(liveView.roi5At210)}`
+                    : `已有 ${liveView.pendingCount} 期等待开奖`}
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
                 <span>六不中实战胜率</span>
-                <strong>{liveMode.count > 0 ? pct(liveMode.hit6Rate) : '待结算'}</strong>
+                <strong>{liveView.count > 0 ? pct(liveView.hit6Rate) : '待结算'}</strong>
                 <small>
-                  {liveMode.count > 0
-                    ? `命中 ${liveMode.hit6Count}/${liveMode.count} · 2.55倍ROI ${signedPct(liveMode.roi6At255)}`
+                  {liveView.count > 0
+                    ? `命中 ${liveView.hit6Count}/${liveView.count} · 2.55倍ROI ${signedPct(liveView.roi6At255)}`
                     : '随机基准 37.5%'}
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
                 <span>七不中实战胜率</span>
-                <strong>{liveMode.count > 0 ? pct(liveMode.hit7Rate) : '待结算'}</strong>
+                <strong>{liveView.count > 0 ? pct(liveView.hit7Rate) : '待结算'}</strong>
                 <small>
-                  {liveMode.count > 0
-                    ? `命中 ${liveMode.hit7Count}/${liveMode.count} · 3.05倍ROI ${signedPct(liveMode.roi7At305)}`
+                  {liveView.count > 0
+                    ? `命中 ${liveView.hit7Count}/${liveView.count} · 3.05倍ROI ${signedPct(liveView.roi7At305)}`
                     : '随机基准 31.4%'}
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
                 <span>实战连对 / 最长连错 (5码)</span>
                 <strong>
-                  {streakText(liveMode.currentHitStreak)} / {streakText(liveMode.longestMissStreak)}
+                  {streakText(liveView.currentHitStreak)} / {streakText(liveView.longestMissStreak)}
                 </strong>
                 <small>
-                  当前连错 {streakText(liveMode.currentMissStreak)} · 最长连对 {streakText(liveMode.longestHitStreak)}
+                  当前连错 {streakText(liveView.currentMissStreak)} · 最长连对 {streakText(liveView.longestHitStreak)}
                 </small>
               </div>
             </div>
 
-            {liveMode.rows.length > 0 ? (
-              <details className="fp36-details-49" open={liveMode.rows.length <= 10}>
-                <summary>查看全部 {liveMode.rows.length} 期真前瞻留档明细（最新在前）</summary>
+            {ledger && ledger.views.all.rows.length > 0 ? (
+              <details className="fp36-details-49" open={ledger.views.all.rows.length <= 10}>
+                <summary>
+                  查看全部 {liveView.rows.length} 条真前瞻留档明细（{view === 'green' ? '仅绿灯局' : '全部期'}，最新在前）
+                </summary>
                 <div className="pso-table-wrap" tabIndex={0} style={{marginTop: 10}}>
                   <table>
                     <thead>
                       <tr>
                         <th>目标期</th>
-                        <th>留档时间</th>
-                        <th>主推 5 码（红标=撞号）</th>
+                        <th>信号</th>
+                        <th>共振分</th>
+                        <th>核心 5 码（红标=撞号）</th>
                         <th>顺延 6/7 码</th>
                         <th>开奖全 7 码</th>
-                        <th>M4 五不中</th>
-                        <th>M4 六/七</th>
-                        <th>纯统计对照</th>
+                        <th>五不中</th>
+                        <th>六 / 七不中</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {liveMode.rows.map((row, idx) => {
-                        const m4Row = ledger?.modes.m4.rows[idx];
-                        const stat3Row = ledger?.modes.stat3.rows[idx];
+                      {liveView.rows.map(row => {
                         const actSet = row.actual ? new Set(row.actual) : null;
                         return (
                           <tr key={periodText(row.target)} className={row.hit5 === false ? 'pso-failure' : ''}>
                             <td>{periodText(row.target)}</td>
-                            <td>{new Date(row.savedAt).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'})}</td>
+                            <td>
+                              <span className={`fnh-signal-pill ${row.signal === 'green' ? 'is-green' : 'is-wait'}`}>
+                                {row.signal === 'green' ? '绿灯' : '灰灯'}
+                              </span>
+                            </td>
+                            <td className="pso-muted">{(row.resonanceScore * 10).toFixed(2)}</td>
                             <td>
                               <div className="fp36-excl-inline">
                                 {row.picks5.map(n => (
@@ -766,37 +859,33 @@ function DashboardBody({
                               {row.revised ? <small className="cpo-switch-tag">数据修订</small> : null}
                             </td>
                             <td>
-                              {m4Row?.hit5 === null || m4Row === undefined ? (
+                              {row.hit5 === null ? (
                                 <span className="azo-pending">待开奖</span>
                               ) : (
-                                <span className={m4Row.hit5 ? 'pso-ok' : 'pso-bad'}>
-                                  {m4Row.hit5 ? '五不中✓' : `撞 ${m4Row.appeared5.map(pad2).join(',')}`}
+                                <span className={row.hit5 ? 'pso-ok' : 'pso-bad'}>
+                                  {row.hit5 ? '五不中✓' : `撞 ${row.appeared5.map(pad2).join(',')}`}
                                 </span>
                               )}
                             </td>
                             <td>
-                              {m4Row?.hit6 === null || m4Row === undefined ? (
+                              {row.hit6 === null ? (
                                 '—'
                               ) : (
                                 <>
-                                  <span className={m4Row.hit6 ? 'pso-ok' : 'pso-bad'}>{m4Row.hit6 ? '6✓' : '6×'}</span>
+                                  <span className={row.hit6 ? 'pso-ok' : 'pso-bad'}>{row.hit6 ? '6✓' : '6×'}</span>
                                   {' / '}
-                                  <span className={m4Row.hit7 ? 'pso-ok' : 'pso-bad'}>{m4Row.hit7 ? '7✓' : '7×'}</span>
+                                  <span className={row.hit7 ? 'pso-ok' : 'pso-bad'}>{row.hit7 ? '7✓' : '7×'}</span>
                                 </>
-                              )}
-                            </td>
-                            <td>
-                              {stat3Row?.hit5 === null || stat3Row === undefined ? (
-                                <span className="azo-pending">待开奖</span>
-                              ) : (
-                                <span className={stat3Row.hit5 ? 'pso-ok' : 'pso-bad'}>
-                                  {stat3Row.hit5 ? '五不中✓' : '未中'}
-                                </span>
                               )}
                             </td>
                           </tr>
                         );
                       })}
+                      {liveView.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={8}>暂无符合当前筛选条件的真前瞻留档记录。</td>
+                        </tr>
+                      ) : null}
                     </tbody>
                   </table>
                 </div>
@@ -808,13 +897,13 @@ function DashboardBody({
 
       {/* 4. 多周期 & 分年度对比双表 */}
       <section className="pso-panel">
-        <h2>多周期与跨年验证（五不中 / 六不中 / 七不中 · 赢 1 滚 1 对照）</h2>
+        <h2>多周期与跨年验证（绿灯狙击局 vs 全部期次）</h2>
         <p className="pso-muted">
-          2026-255 期起为全部 23 个锚点写死之后的真实样本外验证段；同时列出纯统计 3 流派对照，方便客观评估是否衰减。
+          所有历史回测均严格因果（每期只用开奖前数据自动算三窗向量与滚动 250 期绿灯门槛），无任何事后手调权重。
         </p>
         <div className="cpo-compare-tables">
           <div className="cpo-table-box">
-            <h3>分阶段窗口表现（{mode === 'm4' ? '顶配 M4' : '纯统计 3 流派'}）</h3>
+            <h3>分阶段窗口表现（{view === 'green' ? '仅绿灯狙击局' : '全部期次'}）</h3>
             <div className="pso-table-wrap" tabIndex={0}>
               <table>
                 <thead>
@@ -829,7 +918,7 @@ function DashboardBody({
                 </thead>
                 <tbody>
                   {data.windowRows.map(row => {
-                    const cur = row[mode];
+                    const cur = row[view];
                     return (
                       <tr key={row.key} className={row.key === 'oos255' ? 'is-emphasis-row' : ''}>
                         <td>
@@ -859,16 +948,16 @@ function DashboardBody({
           </div>
 
           <div className="cpo-table-box">
-            <h3>分年度跨年对比（M4 vs 纯统计 3 流派）</h3>
+            <h3>分年度跨年对比（绿灯狙击局 vs 全部期次）</h3>
             <div className="pso-table-wrap" tabIndex={0}>
               <table>
                 <thead>
                   <tr>
                     <th>年份</th>
-                    <th>M4 五不中</th>
-                    <th>M4 六/七不中</th>
-                    <th>纯统计五不中</th>
-                    <th>M4 最长连错</th>
+                    <th>绿灯五不中</th>
+                    <th>绿灯六不中</th>
+                    <th>绿灯连对/连错</th>
+                    <th>全部期五不中</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -878,21 +967,21 @@ function DashboardBody({
                         <b>{row.year} 年</b>
                       </td>
                       <td>
-                        <strong className="cpo-hi-rate">{pct(row.m4.k5.hitRate, row.m4.k5.count)}</strong>{' '}
+                        <strong className="cpo-hi-rate">{pct(row.green.k5.hitRate, row.green.k5.count)}</strong>{' '}
                         <span className="cpo-sub-cnt">
-                          ({row.m4.k5.hits}/{row.m4.k5.count})
+                          ({row.green.k5.hits}/{row.green.k5.count})
                         </span>
                       </td>
+                      <td>{pct(row.green.k6.hitRate, row.green.k6.count)}</td>
                       <td>
-                        {pct(row.m4.k6.hitRate, row.m4.k6.count)} / {pct(row.m4.k7.hitRate, row.m4.k7.count)}
+                        {streakText(row.green.k5.longestHit)} / {streakText(row.green.k5.longestMiss)}
                       </td>
                       <td>
-                        {pct(row.stat3.k5.hitRate, row.stat3.k5.count)}{' '}
+                        {pct(row.all.k5.hitRate, row.all.k5.count)}{' '}
                         <span className="cpo-sub-cnt">
-                          ({row.stat3.k5.hits}/{row.stat3.k5.count})
+                          ({row.all.k5.hits}/{row.all.k5.count})
                         </span>
                       </td>
-                      <td>{streakText(row.m4.k5.longestMiss)}</td>
                     </tr>
                   ))}
                   <tr className="is-emphasis-row">
@@ -901,18 +990,18 @@ function DashboardBody({
                     </td>
                     <td>
                       <strong className="cpo-hi-rate">
-                        {pct(data.threeYearSummary.m4.k5.hitRate, data.threeYearSummary.m4.k5.count)}
+                        {pct(data.threeYearSummary.green.k5.hitRate, data.threeYearSummary.green.k5.count)}
                       </strong>{' '}
                       <span className="cpo-sub-cnt">
-                        ({data.threeYearSummary.m4.k5.hits}/{data.threeYearSummary.m4.k5.count})
+                        ({data.threeYearSummary.green.k5.hits}/{data.threeYearSummary.green.k5.count})
                       </span>
                     </td>
+                    <td>{pct(data.threeYearSummary.green.k6.hitRate, data.threeYearSummary.green.k6.count)}</td>
                     <td>
-                      {pct(data.threeYearSummary.m4.k6.hitRate, data.threeYearSummary.m4.k6.count)} /{' '}
-                      {pct(data.threeYearSummary.m4.k7.hitRate, data.threeYearSummary.m4.k7.count)}
+                      {streakText(data.threeYearSummary.green.k5.longestHit)} /{' '}
+                      {streakText(data.threeYearSummary.green.k5.longestMiss)}
                     </td>
-                    <td>{pct(data.threeYearSummary.stat3.k5.hitRate, data.threeYearSummary.stat3.k5.count)}</td>
-                    <td>{streakText(data.threeYearSummary.m4.k5.longestMiss)}</td>
+                    <td>{pct(data.threeYearSummary.all.k5.hitRate, data.threeYearSummary.all.k5.count)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -924,7 +1013,8 @@ function DashboardBody({
         {missRuns.length > 0 ? (
           <details className="fp36-details-49">
             <summary>
-              查看 {data.focusYear} 年五不中连续未命中记录（≥ 2 期，共 {missRuns.length} 段）
+              查看 {data.focusYear} 年五不中连续未命中记录（{view === 'green' ? '绿灯局' : '全部期'}，≥ 2 期，共{' '}
+              {missRuns.length} 段）
             </summary>
             <ul className="fp36-miss-runs" style={{marginTop: 10}}>
               {[...missRuns].reverse().map(run => (
@@ -946,7 +1036,7 @@ function DashboardBody({
       <section className="pso-panel">
         <div className="pso-record-head">
           <div>
-            <h2>逐期回测明细（三路各 2 码 → 5/6/7 不中）</h2>
+            <h2>逐期回测明细（三窗自动规律向量 · 严格黄金三段）</h2>
           </div>
           <label>
             显示范围{' '}
@@ -958,7 +1048,8 @@ function DashboardBody({
                 setLimit(35);
               }}
             >
-              <option value="oos255">{data.focusYear} 写死后真样本外 ({data.oosStartNo}期起)</option>
+              <option value="greenOnly">仅看绿灯狙击局（前 20% 主推）</option>
+              <option value="oos255">近 100 期样本外 ({data.oosStartNo}期起·含灰灯)</option>
               <option value="year2026">{data.focusYear} 全年</option>
               <option value="failures">仅 {data.focusYear} 五不中未中期</option>
               <option value="all">全部跨年历史</option>
@@ -966,33 +1057,39 @@ function DashboardBody({
           </label>
         </div>
 
-        <div className="pso-table-wrap" tabIndex={0} aria-label="多维五不中逐期回测明细">
+        <div className="pso-table-wrap" tabIndex={0} aria-label="三窗自动规律向量五不中逐期回测明细">
           <table>
             <thead>
               <tr>
                 <th>期号</th>
+                <th>信号</th>
+                <th>共振分</th>
                 <th>实际开奖全 7 码</th>
                 <th>核心 5 码（红标=撞号）</th>
                 <th>+6 / +7</th>
-                <th>色尾信号</th>
                 <th>五不中</th>
                 <th>六 / 七不中</th>
-                <th>{otherMode === 'stat3' ? '纯统计对照' : 'M4 对照'}</th>
               </tr>
             </thead>
             <tbody>
               {visibleRows.slice(0, limit).map(row => {
-                const out = row.modes[mode];
-                const hitObj = row.hits[mode];
-                const otherHit = row.hits[otherMode].hit5;
                 const actSet = row.actual ? new Set(row.actual) : null;
                 return (
-                  <tr key={`${row.year}-${row.No}`} className={hitObj.hit5 === false ? 'pso-failure' : ''}>
+                  <tr key={`${row.year}-${row.No}`} className={row.hit5 === false ? 'pso-failure' : ''}>
                     <td>{periodText(row)}</td>
+                    <td>
+                      <span className={`fnh-signal-pill ${row.signal === 'green' ? 'is-green' : 'is-wait'}`}>
+                        {row.signal === 'green' ? '绿灯' : '灰灯'}
+                      </span>
+                    </td>
+                    <td className="pso-muted">
+                      {(row.resonanceScore * 10).toFixed(2)}
+                      {row.threshold80 !== null ? ` / ${(row.threshold80 * 10).toFixed(1)}` : ''}
+                    </td>
                     <td className="pso-muted">{row.actual ? row.actual.map(pad2).join(' ') : '待开奖'}</td>
                     <td>
                       <div className="fp36-excl-inline">
-                        {out.picks5.map(n => (
+                        {row.picks5.map(n => (
                           <span key={n} className={actSet?.has(n) ? 'is-killed-special' : undefined}>
                             {pad2(n)}
                           </span>
@@ -1001,30 +1098,23 @@ function DashboardBody({
                     </td>
                     <td>
                       <div className="fp36-excl-inline">
-                        <span className={actSet?.has(out.extra6) ? 'is-killed-special' : undefined}>
-                          {pad2(out.extra6)}
+                        <span className={actSet?.has(row.extra6) ? 'is-killed-special' : undefined}>
+                          {pad2(row.extra6)}
                         </span>
-                        <span className={actSet?.has(out.extra7) ? 'is-killed-special' : undefined}>
-                          {pad2(out.extra7)}
+                        <span className={actSet?.has(row.extra7) ? 'is-killed-special' : undefined}>
+                          {pad2(row.extra7)}
                         </span>
                       </div>
                     </td>
-                    <td className="pso-muted">
-                      冷{row.colorTail.coldestColor}
-                      {row.colorTail.goldTails.length > 0 ? ` · 金${row.colorTail.goldTails.join('/')}尾` : ''}
-                    </td>
                     <td>
-                      <span className={hitObj.hit5 ? 'pso-ok' : 'pso-bad'}>
-                        {hitObj.hit5 ? '五不中✓' : `撞 ${hitObj.appeared5.map(pad2).join(',')}`}
+                      <span className={row.hit5 ? 'pso-ok' : 'pso-bad'}>
+                        {row.hit5 ? '五不中✓' : `撞 ${row.appeared5.map(pad2).join(',')}`}
                       </span>
                     </td>
                     <td>
-                      <span className={hitObj.hit6 ? 'pso-ok' : 'pso-bad'}>{hitObj.hit6 ? '6✓' : '6×'}</span>
+                      <span className={row.hit6 ? 'pso-ok' : 'pso-bad'}>{row.hit6 ? '6✓' : '6×'}</span>
                       {' / '}
-                      <span className={hitObj.hit7 ? 'pso-ok' : 'pso-bad'}>{hitObj.hit7 ? '7✓' : '7×'}</span>
-                    </td>
-                    <td>
-                      <span className={otherHit ? 'pso-ok' : 'pso-bad'}>{otherHit ? '中' : '未中'}</span>
+                      <span className={row.hit7 ? 'pso-ok' : 'pso-bad'}>{row.hit7 ? '7✓' : '7×'}</span>
                     </td>
                   </tr>
                 );
@@ -1097,33 +1187,21 @@ export default function FiveNoHitPage() {
                   target: computed.target,
                   historyDigest: computed.historyDigest,
                   signalSummary: {
-                    goldTails: computed.current.colorTail.goldTails,
-                    coldestColor: computed.current.colorTail.coldestColor,
-                    coldestWave: computed.current.colorTail.coldestWave,
-                    reboundWaves: computed.current.colorTail.reboundWaves.map(w => w.label),
-                    overlapNumbers: computed.current.modes.m4.overlapNumbers,
+                    signal: computed.current.signal,
+                    resonanceScore: computed.current.resonanceScore,
+                    threshold80: computed.current.threshold80,
+                    percentile: computed.current.percentile,
+                    tailDiff12: computed.current.specialBrief.tailDiff12,
+                    tailSum12: computed.current.specialBrief.tailSum12,
+                    goldTails: computed.current.specialBrief.goldTails,
+                    reboundWaves: computed.current.specialBrief.reboundWaves.map(w => w.label),
                   },
-                  modes: {
-                    m4: {
-                      picks5: computed.current.modes.m4.picks5,
-                      picks6: computed.current.modes.m4.picks6,
-                      picks7: computed.current.modes.m4.picks7,
-                      algoPicks: computed.current.modes.m4.algos.map(a => a.picks) as [
-                        number[],
-                        number[],
-                        number[],
-                      ],
-                    },
-                    stat3: {
-                      picks5: computed.current.modes.stat3.picks5,
-                      picks6: computed.current.modes.stat3.picks6,
-                      picks7: computed.current.modes.stat3.picks7,
-                      algoPicks: computed.current.modes.stat3.algos.map(a => a.picks) as [
-                        number[],
-                        number[],
-                        number[],
-                      ],
-                    },
+                  unit56: {
+                    picks5: computed.current.picks5,
+                    picks6: computed.current.picks6,
+                    picks7: computed.current.picks7,
+                    splitB5: computed.current.splitB5,
+                    bandPicks: computed.current.bands.map(b => b.picks) as [number[], number[], number[]],
                   },
                 }),
               })
@@ -1219,10 +1297,10 @@ export default function FiveNoHitPage() {
       <div className="pso-shell">
         <header className="pso-head">
           <div>
-            <span className="pso-eyebrow">THREE ALGOS × 2 PICKS · 5/6/7 不中 · 真前瞻留档</span>
-            <h1>多维五不中（三路融合）</h1>
+            <span className="pso-eyebrow">UNIT56 THREE-WINDOW AUTO VECTOR · 0 手写权重 · 绿灯狙击</span>
+            <h1>五不中（三窗自动规律向量）</h1>
             <p>
-              23 锚点精英 + 12 满值域锚点 + 前 2 期对称镜像（50-x）三路各挑 2 码，叠加颜色/尾数避雷与共振雷达，输出核心 5 码及 6/7 不中顺延，并自动服务端留档验证真前瞻战绩。
+              彻底扔掉近 3 期热号，由电脑每期自动翻查「近 240 期 + 近 540 期 + 全部历史」56 维相对规律，从 4~6 期 / 7~10 期 / 11+ 期三筐各挑 2 码精炼出 5/6/7 不中，并自动亮「绿灯出手 / 灰灯观望」信号。
             </p>
           </div>
           <nav className="azo-history-actions" aria-label="页面操作">
@@ -1236,7 +1314,7 @@ export default function FiveNoHitPage() {
 
         {loading && !result ? (
           <div className="pso-message" role="status">
-            正在后台运行三路五不中回测与色尾共振扫描…
+            正在后台运行三窗自动规律向量回测与绿灯共振扫描…
           </div>
         ) : null}
 

@@ -120,6 +120,7 @@ import AdaptiveZodiacObservation from './AdaptiveZodiacObservation';
 import ColorParityObservation from './ColorParityObservation';
 import HalfHeadObservation from './HalfHeadObservation';
 import FusionPick36 from './FusionPick36';
+import FiveNoHit from './FiveNoHit';
 import Likely32Lab from './Likely32Lab';
 import Likely32VectorTracker from './Likely32VectorTracker';
 import OnlineRiskRanking from './OnlineRiskRanking.jsx';
@@ -452,6 +453,12 @@ const routes = [
     label: '多维融合 36 码',
     section: '杀码',
     element: <FusionPick36 />,
+  },
+  {
+    path: '/kill/five-no-hit',
+    label: '多维五不中（三路融合）',
+    section: '杀码',
+    element: <FiveNoHit />,
   },
   {
     path: '/kill/online-risk-ranking',

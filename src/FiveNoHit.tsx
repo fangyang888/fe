@@ -271,8 +271,15 @@ function DashboardBody({
 
           <div className="fnh-prev2-strip">
             <span>
-              上上期 <b>{periodText({year: data.latest.year, No: Math.max(1, data.latest.No - 1)})}</b>：
-              <code>{current.prev2Numbers.map(pad2).join(' ')}</code>
+              上上期{' '}
+              <b>
+                {periodText(
+                  data.rows.length >= 2
+                    ? {year: data.rows[data.rows.length - 2].year, No: data.rows[data.rows.length - 2].No}
+                    : null,
+                )}
+              </b>
+              ：<code>{current.prev2Numbers.map(pad2).join(' ')}</code>
             </span>
             <span>
               上一期 <b>{periodText(data.latest)}</b>：

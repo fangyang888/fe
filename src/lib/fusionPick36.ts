@@ -52,6 +52,70 @@ export const FUSION_ANCHOR_HEALTH_WINDOW = 40;
 
 export type FusionModeKey = 'full5' | 'stat4';
 export type FusionKillTag = 'anchor' | 'zodiac' | 'wave' | 'head';
+export type FusionWeatherLevel = 'tailwind' | 'normal' | 'scattered';
+
+export type FusionExecutionGuide = {
+  weather: FusionWeatherLevel;
+  multiKillCount: number;
+  isStrongHeadGap: boolean;
+  recent20Count: number;
+  recent20Hits: number;
+  recent20TotalBalls: number;
+  recent20HitRate: number;
+  recent20Pnl47: number;
+  recent20Pnl485: number;
+  isOverheated: boolean;
+};
+
+export type TieredStakePlan = {
+  protectionRatio: number;
+  protectionUnitStake: number;
+  totalStake: number;
+  equalTotalStake: number;
+  savedStake: number;
+  netIfCoreHit: number;
+  netIfProtectionHit: number;
+  netIfMiss: number;
+};
+
+export function computeTieredStakePlan(params: {
+  coreCount: number;
+  protectionCount: number;
+  odds: number;
+  coreUnitStake: number;
+}): TieredStakePlan {
+  const {coreCount, protectionCount, odds, coreUnitStake} = params;
+  const totalCount = coreCount + protectionCount;
+  const equalTotalStake = totalCount * coreUnitStake;
+  if (protectionCount <= 0 || coreCount <= 0) {
+    const totalStake = totalCount * coreUnitStake;
+    return {
+      protectionRatio: 0,
+      protectionUnitStake: 0,
+      totalStake,
+      equalTotalStake,
+      savedStake: 0,
+      netIfCoreHit: coreCount > 0 ? odds * coreUnitStake - totalStake : -totalStake,
+      netIfProtectionHit: protectionCount > 0 ? odds * coreUnitStake - totalStake : 0,
+      netIfMiss: -totalStake,
+    };
+  }
+  const denom = odds - protectionCount;
+  const rawRatio = denom > 0 ? coreCount / denom : 1;
+  const protectionRatio = Math.max(0, Math.min(1, rawRatio));
+  const protectionUnitStake = coreUnitStake * protectionRatio;
+  const totalStake = coreCount * coreUnitStake + protectionCount * protectionUnitStake;
+  return {
+    protectionRatio,
+    protectionUnitStake,
+    totalStake,
+    equalTotalStake,
+    savedStake: equalTotalStake - totalStake,
+    netIfCoreHit: odds * coreUnitStake - totalStake,
+    netIfProtectionHit: odds * protectionUnitStake - totalStake,
+    netIfMiss: -totalStake,
+  };
+}
 
 export type AnchorDetail = {
   key: 'L14' | 'L100' | 'A14Phase' | 'Q53' | 'Prev7Quad';
@@ -112,6 +176,11 @@ export type FusionModePicks = {
   filteredOutDuplicates: number[]; // numbers in 36 picks removed by Scheme A secondary filter
   filteredTags: Record<number, FusionKillTag[]>;
   pureFinalPicks: number[]; // sorted ascending: picks minus secondaryFilterNumbers (Scheme A final)
+  corePicks: number[]; // sorted ascending subset of pureFinalPicks with 0 active kill votes
+  protectionPicks: number[]; // sorted ascending subset of pureFinalPicks with >= 1 active kill vote
+  protectionTags: Record<number, FusionKillTag[]>;
+  multiKillCount: number; // count of balls (1..49) with >= 2 active kill votes
+  weather: FusionWeatherLevel;
 };
 
 export type FusionPureMetricSummary = {
@@ -234,6 +303,7 @@ export type FusionPick36Result = {
       threeYear: FusionPureMetricSummary;
     }
   >;
+  executionGuide: Record<FusionModeKey, FusionExecutionGuide>;
   anchorHealth: {
     window: number;
     combinedCount: number;
@@ -724,7 +794,11 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       (a, b) => stat4Votes[a - 1] - stat4Votes[b - 1] || mid15Rank[a - 1] - mid15Rank[b - 1],
     );
 
-    const buildModePicks = (ordered: number[], includeAnchorTag: boolean): FusionModePicks => {
+    const buildModePicks = (
+      ordered: number[],
+      votesArr: Int32Array,
+      includeAnchorTag: boolean,
+    ): FusionModePicks => {
       const picks = ordered.slice(0, FUSION_PICK_COUNT).sort((a, b) => a - b);
       // Excluded ordered strongest-kill first (reverse of tail)
       const excluded = ordered.slice(FUSION_PICK_COUNT).reverse();
@@ -759,6 +833,32 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       }
       const pureFinalPicks = picks.filter(n => !secondaryFilterSet.has(n));
 
+      const corePicks: number[] = [];
+      const protectionPicks: number[] = [];
+      const protectionTags: Record<number, FusionKillTag[]> = {};
+      for (const n of pureFinalPicks) {
+        if (votesArr[n - 1] === 0) {
+          corePicks.push(n);
+        } else {
+          protectionPicks.push(n);
+          protectionTags[n] = includeAnchorTag
+            ? tagsByBall[n]
+            : tagsByBall[n].filter(tag => tag !== 'anchor');
+        }
+      }
+
+      let multiKillCount = 0;
+      for (let i = 0; i < 49; i++) {
+        if (votesArr[i] >= 2) multiKillCount += 1;
+      }
+      const isStrongHeadGap = h1Forecast.triggerMode === 'strong-gap5';
+      const weather: FusionWeatherLevel =
+        isStrongHeadGap || multiKillCount >= 5
+          ? 'tailwind'
+          : multiKillCount <= 2
+            ? 'scattered'
+            : 'normal';
+
       return {
         picks,
         excluded,
@@ -768,11 +868,16 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
         filteredOutDuplicates,
         filteredTags,
         pureFinalPicks,
+        corePicks,
+        protectionPicks,
+        protectionTags,
+        multiKillCount,
+        weather,
       };
     };
 
-    const full5Mode = buildModePicks(full5Order, true);
-    const stat4Mode = buildModePicks(stat4Order, false);
+    const full5Mode = buildModePicks(full5Order, full5Votes, true);
+    const stat4Mode = buildModePicks(stat4Order, stat4Votes, false);
     const mid15Picks = mid15FullOrder.slice(0, FUSION_PICK_COUNT).sort((a, b) => a - b);
 
     const windowComplete = warmupReady;
@@ -956,6 +1061,31 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     };
   });
 
+  const buildExecutionGuide = (mode: FusionModeKey): FusionExecutionGuide => {
+    const hitKey = mode === 'full5' ? 'pureFull5' : 'pureStat4';
+    const recent20Rows = settledAll.slice(-20);
+    let recent20Hits = 0;
+    let recent20TotalBalls = 0;
+    for (const r of recent20Rows) {
+      if (r.hits[hitKey] === true) recent20Hits += 1;
+      recent20TotalBalls += r.modes[mode].pureFinalPicks.length;
+    }
+    const recent20Count = recent20Rows.length;
+    const modePicks = current.modes[mode];
+    return {
+      weather: modePicks.weather,
+      multiKillCount: modePicks.multiKillCount,
+      isStrongHeadGap: current.signals.headTriggerMode === 'strong-gap5',
+      recent20Count,
+      recent20Hits,
+      recent20TotalBalls,
+      recent20HitRate: recent20Count > 0 ? recent20Hits / recent20Count : 0,
+      recent20Pnl47: recent20Hits * 47 - recent20TotalBalls,
+      recent20Pnl485: recent20Hits * 48.5 - recent20TotalBalls,
+      isOverheated: recent20Count >= 20 && recent20Hits >= 18,
+    };
+  };
+
   const canRecordForward =
     current.windowComplete &&
     integrity.missingPeriods === 0 &&
@@ -1010,6 +1140,10 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
         recent20: summarizePure(focusYearRows.slice(-20), 'stat4'),
         threeYear: summarizePure(threeYearRows.length > 0 ? threeYearRows : settledAll, 'stat4'),
       },
+    },
+    executionGuide: {
+      full5: buildExecutionGuide('full5'),
+      stat4: buildExecutionGuide('stat4'),
     },
     anchorHealth: {
       window: FUSION_ANCHOR_HEALTH_WINDOW,

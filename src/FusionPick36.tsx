@@ -1,11 +1,13 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import type {BallColor} from './lib/colorParityObservation';
-import type {
-  FusionKillTag,
-  FusionMetricSummary,
-  FusionModeKey,
-  FusionPick36Result,
+import {
+  computeTieredStakePlan,
+  type FusionKillTag,
+  type FusionMetricSummary,
+  type FusionModeKey,
+  type FusionPick36Result,
+  type FusionWeatherLevel,
 } from './lib/fusionPick36';
 import fusionWorkerUrl from './lib/fusionPick36.worker.ts?worker&url';
 import './PeakShapeObservation.css';
@@ -99,6 +101,25 @@ const HEAD_TRIGGER_TEXT: Record<string, string> = {
 };
 
 const ODDS_OPTIONS = [47, 47.5, 48, 48.5] as const;
+const STAKE_PRESETS = [10, 50, 100, 200] as const;
+
+const WEATHER_META: Record<
+  FusionWeatherLevel,
+  {label: string; badgeClass: string}
+> = {
+  tailwind: {label: '顺风局', badgeClass: 'is-good'},
+  normal: {label: '正常局', badgeClass: 'is-neutral'},
+  scattered: {label: '分散局 · 建议轻仓', badgeClass: 'is-warn'},
+};
+
+function fmtYuan(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 10) / 10;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.05) {
+    return Math.round(rounded).toLocaleString('zh-CN');
+  }
+  return rounded.toLocaleString('zh-CN', {minimumFractionDigits: 1, maximumFractionDigits: 1});
+}
 
 function roiForSummary(s: FusionMetricSummary, odds: number, pickCount: number) {
   if (s.count <= 0) return {roi: 0, netUnits: 0};
@@ -118,9 +139,12 @@ function DashboardBody({
 }) {
   const [mode, setMode] = useState<FusionModeKey>('full5');
   const [odds, setOdds] = useState<number>(48.5);
+  const [stakeInput, setStakeInput] = useState<string>('100');
   const [filter, setFilter] = useState<'year2026' | 'focus151' | 'oos276' | 'failures' | 'all'>('focus151');
   const [limit, setLimit] = useState(35);
-  const [copiedType, setCopiedType] = useState<'picks' | 'excluded' | 'pureFinal' | null>(null);
+  const [copiedType, setCopiedType] = useState<
+    'picks' | 'excluded' | 'pureFinal' | 'corePicks' | 'protectionPicks' | null
+  >(null);
 
   const otherMode: FusionModeKey = mode === 'full5' ? 'stat4' : 'full5';
   const modeTitle = mode === 'full5' ? '全 5 路融合（含 5 锚点）' : '纯统计 4 路（不含 5 锚点）';
@@ -133,7 +157,28 @@ function DashboardBody({
   const currentFilteredDups = currentModePicks.filteredOutDuplicates;
   const currentFilteredTags = currentModePicks.filteredTags;
   const currentPureFinal = currentModePicks.pureFinalPicks;
+  const currentCorePicks = currentModePicks.corePicks;
+  const currentProtectionPicks = currentModePicks.protectionPicks;
+  const currentProtectionTags = currentModePicks.protectionTags;
   const pureStats = data.pureSummary[mode];
+  const execGuide = data.executionGuide[mode];
+
+  const recent20PnlAtOdds = execGuide.recent20Hits * odds - execGuide.recent20TotalBalls;
+  const inHalfBrake = execGuide.recent20Count >= 20 && recent20PnlAtOdds < 0;
+  const parsedStake = Number(stakeInput);
+  const safeBaseStake = Number.isFinite(parsedStake) && parsedStake > 0 ? parsedStake : 100;
+  const effectiveCoreUnit = inHalfBrake ? safeBaseStake * 0.5 : safeBaseStake;
+  const stakePlan = useMemo(
+    () =>
+      computeTieredStakePlan({
+        coreCount: currentCorePicks.length,
+        protectionCount: currentProtectionPicks.length,
+        odds,
+        coreUnitStake: effectiveCoreUnit,
+      }),
+    [currentCorePicks.length, currentProtectionPicks.length, odds, effectiveCoreUnit],
+  );
+  const weatherMeta = WEATHER_META[execGuide.weather];
 
   const zodiacSummaryText = useMemo(() => {
     const {a6Mid, a3Mid, adaptivePos3} = current.signals.zodiacSources;
@@ -170,7 +215,10 @@ function DashboardBody({
     });
   }, [data.rows, data.focusYear, filter, mode]);
 
-  const handleCopy = async (numbers: number[], type: 'picks' | 'excluded' | 'pureFinal') => {
+  const handleCopy = async (
+    numbers: number[],
+    type: 'picks' | 'excluded' | 'pureFinal' | 'corePicks' | 'protectionPicks',
+  ) => {
     const text = numbers.map(pad2).join(' ');
     try {
       await navigator.clipboard.writeText(text);
@@ -371,7 +419,7 @@ function DashboardBody({
         </aside>
       </section>
 
-      {/* 1.5 方案 A 最终结果（36码二次只滤锚点 + 半头重叠号） */}
+      {/* 1.5 方案 A 最终结果 + 实盘买法与仓位提醒 */}
       <section className="pso-panel fp36-final-panel" aria-labelledby="fp36-final-heading">
         <div className="fp36-final-head">
           <div>
@@ -380,12 +428,12 @@ function DashboardBody({
               {mode === 'full5' ? '仅二次滤锚点 + 半头' : '仅二次滤半头'}
             </span>
             <h2 id="fp36-final-heading">
-              最终结果（方案 A · 共 {currentPureFinal.length} 码）
+              最终结果与实盘买法（方案 A · 共 {currentPureFinal.length} 码）
             </h2>
             <p className="pso-muted">
               {mode === 'full5'
-                ? '在推荐保留 36 码基础上，仅二次剔除与「5 码锚点 / H1 半头」重叠的残余号码（放过单票生肖与半波，兼顾 80%+ 胜率、2 连错上限与更高资金回报）。'
-                : '纯统计 4 路不含锚点，因此在 36 码基础上仅二次剔除与「H1 半头」重叠的残余号码。'}
+                ? '从 36 码里去掉与「锚点 / 半头」重复的号码后，再把剩下的号拆成「核心号（买满）」和「保护号（少买一点刚好保本）」。'
+                : '纯统计 4 路从 36 码里去掉与「半头」重复的号码后，再拆成「核心号（买满）」和「保护号（刚好保本）」。'}
             </p>
           </div>
           <button
@@ -394,9 +442,166 @@ function DashboardBody({
             onClick={() => void handleCopy(currentPureFinal, 'pureFinal')}
           >
             {copiedType === 'pureFinal'
-              ? `已复制最终 ${currentPureFinal.length} 码 ✓`
-              : `一键复制最终 ${currentPureFinal.length} 码`}
+              ? `已复制全部 ${currentPureFinal.length} 码 ✓`
+              : `一键复制全部 ${currentPureFinal.length} 码`}
           </button>
+        </div>
+
+        {/* 赔率与单码基准金额快捷栏 */}
+        <div className="fp36-exec-toolbar">
+          <div className="fp36-exec-control">
+            <span>赔率：</span>
+            <div className="fp36-mini-pills" role="group" aria-label="方案 A 赔率选择">
+              {ODDS_OPTIONS.map(val => (
+                <button
+                  key={val}
+                  type="button"
+                  className={odds === val ? 'is-active' : undefined}
+                  onClick={() => setOdds(val)}
+                >
+                  {val} 倍
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="fp36-exec-control">
+            <span>平时每码基准：</span>
+            <div className="fp36-mini-pills" role="group" aria-label="平时每码基准金额">
+              {STAKE_PRESETS.map(val => (
+                <button
+                  key={val}
+                  type="button"
+                  className={safeBaseStake === val && stakeInput === String(val) ? 'is-active' : undefined}
+                  onClick={() => setStakeInput(String(val))}
+                >
+                  {val} 元
+                </button>
+              ))}
+            </div>
+            <label className="fp36-stake-input-wrap">
+              <input
+                type="number"
+                min={1}
+                max={100000}
+                step={10}
+                aria-label="自定义平时每码基准金额"
+                value={stakeInput}
+                onChange={e => setStakeInput(e.target.value)}
+                onBlur={() => {
+                  const v = Number(stakeInput);
+                  if (!Number.isFinite(v) || v <= 0) setStakeInput('100');
+                }}
+              />
+              <span>元/码</span>
+            </label>
+          </div>
+        </div>
+
+        {/* 3 张大白话实盘状态卡：近20期仓位红绿灯 + 顺逆风天气 + 本期怎么分钱 */}
+        <div className="fp36-exec-grid" aria-label="本期仓位、天气与分钱建议">
+          <article className={`fp36-exec-card ${inHalfBrake ? 'is-brake' : 'is-ok'}`}>
+            <div className="fp36-exec-card-top">
+              <span className="fp36-exec-step">① 仓位提醒（看近 20 期）</span>
+              <span className={`fp36-exec-badge ${inHalfBrake ? 'is-warn' : 'is-good'}`}>
+                {inHalfBrake ? '半仓 50%' : '全仓 100%'}
+              </span>
+            </div>
+            <strong>{inHalfBrake ? '建议半仓刹车（买一半）' : '正常全仓买'}</strong>
+            <p>
+              {execGuide.recent20Count > 0 ? (
+                <>
+                  近 {execGuide.recent20Count} 期中 <b>{execGuide.recent20Hits}</b> 期（按 {odds} 倍
+                  {recent20PnlAtOdds >= 0 ? '净赚 ' : '净亏 '}
+                  <b>
+                    {recent20PnlAtOdds >= 0 ? '+' : ''}
+                    {recent20PnlAtOdds.toFixed(1)}
+                  </b>{' '}
+                  份）。
+                  {inHalfBrake
+                    ? '近期偏冷，下方每码金额已自动减半，等近 20 期翻赚再恢复正常。'
+                    : '手气正常，按平时基准买就行。'}
+                </>
+              ) : (
+                '历史样本不足 20 期，默认按正常全仓参考。'
+              )}
+            </p>
+            {execGuide.isOverheated && !inHalfBrake ? (
+              <small className="fp36-exec-note is-warm">
+                提醒：近 20 期胜率偏热（{execGuide.recent20Hits}/{execGuide.recent20Count}），稳住基准，千万别加倍重仓。
+              </small>
+            ) : null}
+          </article>
+
+          <article className={`fp36-exec-card is-weather-${execGuide.weather}`}>
+            <div className="fp36-exec-card-top">
+              <span className="fp36-exec-step">② 顺逆风（看杀码齐不齐心）</span>
+              <span className={`fp36-exec-badge ${weatherMeta.badgeClass}`}>{weatherMeta.label}</span>
+            </div>
+            <strong>
+              {execGuide.weather === 'tailwind'
+                ? '4 路意见集中 · 顺风局'
+                : execGuide.weather === 'scattered'
+                  ? '各杀各的 · 分散局'
+                  : '杀码重合度正常'}
+            </strong>
+            <p>
+              {execGuide.weather === 'tailwind' ? (
+                <>
+                  有多达 <b>{execGuide.multiKillCount}</b> 个号被两路以上同时杀到
+                  {execGuide.isStrongHeadGap ? '，且触发半头强断档' : ''}，历史表现最稳，可放心按计划买。
+                </>
+              ) : execGuide.weather === 'scattered' ? (
+                <>
+                  只有 <b>{execGuide.multiKillCount}</b> 个号有重合杀码，各路分歧较大，历史容易翻车，建议少买一点、别上头。
+                </>
+              ) : (
+                <>
+                  有 <b>{execGuide.multiKillCount}</b> 个号被两路以上共杀，按正常节奏买就行。
+                </>
+              )}
+            </p>
+          </article>
+
+          <article className="fp36-exec-card is-stake">
+            <div className="fp36-exec-card-top">
+              <span className="fp36-exec-step">③ 本期怎么买钱（自动算好）</span>
+              <span className="fp36-exec-badge is-neutral">
+                {currentProtectionPicks.length > 0
+                  ? `保护比例 ${(stakePlan.protectionRatio * 100).toFixed(1)}%`
+                  : '全为核心号'}
+              </span>
+            </div>
+            <strong>
+              {currentProtectionPicks.length > 0 ? (
+                <>
+                  核心 {fmtYuan(effectiveCoreUnit)} 元/码 · 保护 {fmtYuan(stakePlan.protectionUnitStake)} 元/码
+                </>
+              ) : (
+                <>全部 {fmtYuan(effectiveCoreUnit)} 元/码</>
+              )}
+            </strong>
+            <p>
+              共投入 <b>{fmtYuan(stakePlan.totalStake)} 元</b>
+              {currentProtectionPicks.length > 0 ? (
+                <>
+                  （比全平均买省 <b>{fmtYuan(stakePlan.savedStake)} 元</b>）
+                </>
+              ) : null}
+              {inHalfBrake ? ' · 已按半仓自动减半' : ''}
+            </p>
+            <small className="fp36-exec-note">
+              {currentProtectionPicks.length > 0 ? (
+                <>
+                  中核心赚 <b>+{fmtYuan(stakePlan.netIfCoreHit)} 元</b> · 中保护约<b>平本不亏</b> · 没中少亏{' '}
+                  <b>{fmtYuan(stakePlan.savedStake)} 元</b>
+                </>
+              ) : (
+                <>
+                  本期无保护号，命中净赚 <b>+{fmtYuan(stakePlan.netIfCoreHit)} 元</b>
+                </>
+              )}
+            </small>
+          </article>
         </div>
 
         <div className="fp36-filtered-row">
@@ -421,12 +626,87 @@ function DashboardBody({
           )}
         </div>
 
-        <div className="fp36-picks-grid" role="group" aria-label={`过滤重复后的最终 ${currentPureFinal.length} 个号码`}>
-          {currentPureFinal.map(num => (
-            <span key={num} className={`fp36-ball ${colorClass(ballColorMap.get(num))}`}>
-              {pad2(num)}
-            </span>
-          ))}
+        {/* 核心号分组 */}
+        <div className="fp36-tier-box is-core">
+          <div className="fp36-tier-head">
+            <div>
+              <strong>核心号（{currentCorePicks.length} 码 · 0 杀票最稳）</strong>
+              <small>
+                建议每码买 <b>{fmtYuan(effectiveCoreUnit)} 元</b>（共{' '}
+                {fmtYuan(currentCorePicks.length * effectiveCoreUnit)} 元）
+              </small>
+            </div>
+            <button
+              type="button"
+              className="fp36-copy-btn fp36-copy-sm"
+              onClick={() => void handleCopy(currentCorePicks, 'corePicks')}
+            >
+              {copiedType === 'corePicks'
+                ? `已复制核心 ${currentCorePicks.length} 码 ✓`
+                : `复制核心 ${currentCorePicks.length} 码`}
+            </button>
+          </div>
+          <div className="fp36-picks-grid" role="group" aria-label={`核心 ${currentCorePicks.length} 个号码`}>
+            {currentCorePicks.map(num => (
+              <span key={num} className={`fp36-ball ${colorClass(ballColorMap.get(num))}`}>
+                {pad2(num)}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* 保护号分组 */}
+        <div className="fp36-tier-box is-prot">
+          <div className="fp36-tier-head">
+            <div>
+              <strong>保护号（{currentProtectionPicks.length} 码 · 仅 1 票兜底防连错）</strong>
+              <small>
+                {currentProtectionPicks.length > 0 ? (
+                  <>
+                    建议每码买 <b>{fmtYuan(stakePlan.protectionUnitStake)} 元</b>（保本比例{' '}
+                    {(stakePlan.protectionRatio * 100).toFixed(1)}%，中了刚好不亏，共{' '}
+                    {fmtYuan(currentProtectionPicks.length * stakePlan.protectionUnitStake)} 元）
+                  </>
+                ) : (
+                  '本期没有 1 票保护号，上方核心号直接均注即可。'
+                )}
+              </small>
+            </div>
+            {currentProtectionPicks.length > 0 ? (
+              <button
+                type="button"
+                className="fp36-copy-btn fp36-copy-sm is-amber"
+                onClick={() => void handleCopy(currentProtectionPicks, 'protectionPicks')}
+              >
+                {copiedType === 'protectionPicks'
+                  ? `已复制保护 ${currentProtectionPicks.length} 码 ✓`
+                  : `复制保护 ${currentProtectionPicks.length} 码`}
+              </button>
+            ) : null}
+          </div>
+          {currentProtectionPicks.length > 0 ? (
+            <div
+              className="fp36-prot-grid"
+              role="group"
+              aria-label={`保护 ${currentProtectionPicks.length} 个号码`}
+            >
+              {currentProtectionPicks.map(num => {
+                const tags = currentProtectionTags[num] ?? [];
+                return (
+                  <div key={num} className="fp36-prot-chip">
+                    <span className={`fp36-ball ${colorClass(ballColorMap.get(num))}`}>{pad2(num)}</span>
+                    <div className="fp36-tag-row">
+                      {tags.map(tag => (
+                        <span key={tag} className={`fp36-tag is-${tag}`}>
+                          {TAG_LABEL[tag]}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
 
         <div className="fp36-final-kpis" aria-label="过滤重复后最终结果历史回测指标">

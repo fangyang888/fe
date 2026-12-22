@@ -1,6 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {
   buildFusionPick36,
+  computeTieredStakePlan,
   FUSION_EXCLUDE_COUNT,
   FUSION_PICK_COUNT,
   FUSION_PICK36_VERSION,
@@ -50,8 +51,15 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
 
     for (const row of [...result.rows, result.current]) {
       for (const mode of ['full5', 'stat4'] as const) {
-        const {picks, excluded, secondaryFilterNumbers, filteredOutDuplicates, pureFinalPicks} =
-          row.modes[mode];
+        const {
+          picks,
+          excluded,
+          secondaryFilterNumbers,
+          filteredOutDuplicates,
+          pureFinalPicks,
+          corePicks,
+          protectionPicks,
+        } = row.modes[mode];
         expect(picks).toHaveLength(36);
         expect(excluded).toHaveLength(13);
         const union = new Set([...picks, ...excluded]);
@@ -64,10 +72,45 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
         expect(pureFinalPicks.every(n => !filterSet.has(n))).toBe(true);
         expect(filteredOutDuplicates.every(n => filterSet.has(n))).toBe(true);
         expect(new Set([...pureFinalPicks, ...filteredOutDuplicates]).size).toBe(36);
+        // Core (0-vote) + protection (>=1-vote) partition pureFinalPicks cleanly
+        expect(corePicks.length + protectionPicks.length).toBe(pureFinalPicks.length);
+        expect([...corePicks, ...protectionPicks].sort((a, b) => a - b)).toEqual(pureFinalPicks);
       }
       expect(row.mid15Picks).toHaveLength(36);
     }
     expect(result.current.ballDetails).toHaveLength(49);
+    // Verify current ballDetails vote counts match core/protection split
+    const detailsByNum = new Map(result.current.ballDetails!.map(d => [d.number, d]));
+    expect(result.current.modes.full5.corePicks.every(n => detailsByNum.get(n)?.full5Votes === 0)).toBe(
+      true,
+    );
+    expect(
+      result.current.modes.full5.protectionPicks.every(n => (detailsByNum.get(n)?.full5Votes ?? 0) >= 1),
+    ).toBe(true);
+    expect(result.executionGuide.full5.recent20Count).toBeLessThanOrEqual(20);
+  });
+
+  it('computes exact break-even tiered protection stake plan', () => {
+    const plan = computeTieredStakePlan({
+      coreCount: 29,
+      protectionCount: 4,
+      odds: 48.5,
+      coreUnitStake: 100,
+    });
+    expect(plan.protectionRatio).toBeCloseTo(29 / 44.5, 6);
+    expect(plan.netIfProtectionHit).toBeCloseTo(0, 6);
+    expect(plan.totalStake).toBeLessThan(plan.equalTotalStake);
+    expect(plan.netIfCoreHit).toBeGreaterThan(48.5 * 100 - 33 * 100);
+
+    const zeroProt = computeTieredStakePlan({
+      coreCount: 33,
+      protectionCount: 0,
+      odds: 48.5,
+      coreUnitStake: 100,
+    });
+    expect(zeroProt.protectionRatio).toBe(0);
+    expect(zeroProt.totalStake).toBe(3300);
+    expect(zeroProt.savedStake).toBe(0);
   });
 
   it('is strictly causal: truncated prediction matches full-history replay for the same draw', () => {

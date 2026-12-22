@@ -624,9 +624,255 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Execution Discipline Toolbar & 3-Card Guide */
+.fp36-exec-toolbar {
+  margin-top: 14px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid rgba(110, 231, 183, 0.22);
+  background: rgba(8, 15, 20, 0.68);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.fp36-exec-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #9bb3c2;
+}
+
+.fp36-mini-pills {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.fp36-mini-pills button {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #2b3c48;
+  background: #0d141a;
+  color: #a9bcc8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.fp36-mini-pills button.is-active {
+  border-color: rgba(110, 231, 183, 0.6);
+  background: rgba(16, 185, 129, 0.22);
+  color: #d1fae5;
+}
+
+.fp36-stake-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid #2b3c48;
+  background: #0b1116;
+  color: #93aab8;
+  font-size: 12px;
+}
+
+.fp36-stake-input-wrap input {
+  width: 64px;
+  border: none;
+  background: transparent;
+  color: #ecfdf5;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.fp36-exec-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 11px;
+  margin-top: 12px;
+}
+
+.fp36-exec-card {
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(9, 15, 21, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fp36-exec-card.is-ok,
+.fp36-exec-card.is-weather-tailwind {
+  border-color: rgba(52, 211, 153, 0.34);
+}
+
+.fp36-exec-card.is-brake,
+.fp36-exec-card.is-weather-scattered {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(66, 38, 10, 0.28);
+}
+
+.fp36-exec-card.is-stake {
+  border-color: rgba(56, 189, 248, 0.36);
+}
+
+.fp36-exec-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fp36-exec-step {
+  font-size: 11px;
+  font-weight: 700;
+  color: #93aab8;
+}
+
+.fp36-exec-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.fp36-exec-badge.is-good {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.fp36-exec-badge.is-neutral {
+  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.fp36-exec-badge.is-warn {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.48);
+}
+
+.fp36-exec-card strong {
+  font-size: 16px;
+  color: #f0f9ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp36-exec-card p {
+  margin: 0;
+  font-size: 12px;
+  color: #a9becb;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp36-exec-card p b {
+  color: #e6f4fa;
+}
+
+.fp36-exec-note {
+  font-size: 11px;
+  color: #7dd3fc;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp36-exec-note.is-warm {
+  color: #fde68a;
+}
+
+/* Tiered Core & Protection Number Groups */
+.fp36-tier-box {
+  margin-top: 12px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(52, 211, 153, 0.26);
+  background: rgba(8, 16, 21, 0.72);
+}
+
+.fp36-tier-box.is-prot {
+  border-color: rgba(251, 191, 36, 0.34);
+  background: rgba(48, 32, 10, 0.24);
+}
+
+.fp36-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.fp36-tier-head strong {
+  display: block;
+  font-size: 14px;
+  color: #ecfdf5;
+}
+
+.fp36-tier-box.is-prot .fp36-tier-head strong {
+  color: #fef3c7;
+}
+
+.fp36-tier-head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #9cb3c1;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp36-tier-head small b {
+  color: #ecfdf5;
+}
+
+.fp36-copy-sm {
+  padding: 5px 11px;
+  font-size: 11px;
+}
+
+.fp36-copy-btn.is-amber {
+  border-color: rgba(251, 191, 36, 0.48);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+
+.fp36-copy-btn.is-amber:hover {
+  background: rgba(245, 158, 11, 0.26);
+}
+
+.fp36-prot-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fp36-prot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  background: rgba(17, 24, 31, 0.78);
+}
+
 @media (max-width: 1080px) {
   .fp36-hero,
-  .fp36-odds-panel {
+  .fp36-odds-panel,
+  .fp36-exec-grid {
     grid-template-columns: 1fr;
   }
   .fp36-signals-grid,

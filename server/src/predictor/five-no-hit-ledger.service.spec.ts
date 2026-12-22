@@ -11,41 +11,45 @@ import {
 function makePayload(
   sourceNo: number,
   targetNo: number,
-  signal: FiveNoHitLedgerSignal = 'green',
-  groupAPicks7 = [3, 5, 15, 25, 26, 35, 43],
-  groupBPicks5 = [4, 8, 13, 22, 39],
-  greenPicks7 = [10, 12, 18, 28, 30, 36, 44],
+  greenSignal: FiveNoHitLedgerSignal = 'green',
+  everyPicks7 = [4, 5, 8, 23, 44, 45, 22],
+  pureEveryPicks7 = [3, 5, 15, 32, 35, 38, 46],
+  pureGreenPicks7 = [3, 5, 15, 32, 35, 38, 44],
 ): FiveNoHitLedgerObservePayload {
   return {
     version: FIVE_NO_HIT_LEDGER_VERSION,
     source: { year: 2026, No: sourceNo },
     target: { year: 2026, No: targetNo },
-    historyDigest: 'digest-dualcore',
-    dual: {
-      groupAPicks5: groupAPicks7.slice(0, 5),
-      groupAPicks6: groupAPicks7.slice(0, 6),
-      groupAPicks7,
-      groupBPicks5,
+    historyDigest: 'digest-u85',
+    every: {
+      picks5: everyPicks7.slice(0, 5),
+      picks6: everyPicks7.slice(0, 6),
+      picks7: everyPicks7,
     },
-    green: {
-      signal,
-      resonanceScore: signal === 'green' ? 1.82 : 1.12,
-      threshold80: 1.65,
-      percentile: signal === 'green' ? 91 : 48,
-      picks5: greenPicks7.slice(0, 5),
-      picks6: greenPicks7.slice(0, 6),
-      picks7: greenPicks7,
+    pureEvery: {
+      picks5: pureEveryPicks7.slice(0, 5),
+      picks6: pureEveryPicks7.slice(0, 6),
+      picks7: pureEveryPicks7,
+    },
+    pureGreen: {
+      signal: greenSignal,
+      score: greenSignal === 'green' ? 0.52 : 0.14,
+      threshold80: 0.44,
+      percentile: greenSignal === 'green' ? 91 : 45,
+      picks5: pureGreenPicks7.slice(0, 5),
+      picks6: pureGreenPicks7.slice(0, 6),
+      picks7: pureGreenPicks7,
     },
   };
 }
 
-describe('FiveNoHitLedgerService (Dual-Core Split-Hedge + Unit56 Green-Light)', () => {
+describe('FiveNoHitLedgerService (Every-Draw Single-Bet U12-H90+Unit85)', () => {
   let tempDir: string;
   let originalEnv: string | undefined;
 
   beforeEach(async () => {
     originalEnv = process.env.FIVE_NO_HIT_LEDGER_DIR;
-    tempDir = await fs.mkdtemp(join(tmpdir(), 'five-nohit-dualcore-ledger-'));
+    tempDir = await fs.mkdtemp(join(tmpdir(), 'five-nohit-u85-ledger-'));
     process.env.FIVE_NO_HIT_LEDGER_DIR = tempDir;
   });
 
@@ -55,46 +59,39 @@ describe('FiveNoHitLedgerService (Dual-Core Split-Hedge + Unit56 Green-Light)', 
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('archives forward-only snapshot once and settles dual hedge + green-only stats independently', async () => {
+  it('archives forward-only snapshot once and settles every / pureEvery / pureGreen independently', async () => {
     const service = new FiveNoHitLedgerService();
     const d354 = { year: 2026, No: 354, numbers: [6, 41, 2, 49, 23, 45, 24] };
 
-    // Archive 355 (green-light)
+    // Archive 355 (pureGreen = green)
     const first = await service.observe([d354], makePayload(354, 355, 'green'));
     expect(first.archivedThisCall).toBe(true);
-    expect(first.dual.pendingCount).toBe(1);
-    expect(first.green.pendingCount).toBe(1);
+    expect(first.views.every.pendingCount).toBe(1);
+    expect(first.views.pureEvery.pendingCount).toBe(1);
+    expect(first.views.pureGreen.pendingCount).toBe(1);
 
     // Duplicate archive attempt must not overwrite
     const second = await service.observe(
       [d354],
-      makePayload(354, 355, 'neutral', [1, 2, 7, 9, 11, 13, 17], [4, 8, 12, 22, 39]),
+      makePayload(354, 355, 'neutral', [1, 2, 7, 9, 11, 13, 17]),
     );
     expect(second.archivedThisCall).toBe(false);
-    expect(second.dual.rows[0].groupAPicks5).toEqual([3, 5, 15, 25, 26]);
-    expect(second.green.rows[0].signal).toBe('green');
+    expect(second.views.every.rows[0].picks5).toEqual([4, 5, 8, 23, 44]);
 
     // Draw 355 arrives:
-    // - Group A5 [3,5,15,25,26] -> 0 appeared (HIT!), A6 hits 35 (MISS)
-    // - Group B5 [4,8,13,22,39] -> 8 appeared (MISS) -> hedgeWinCount = 1 (oneHit, +0.05)
-    // - Green 5 [10,12,18,28,30] -> 0 appeared (HIT!)
-    const d355 = { year: 2026, No: 355, numbers: [1, 2, 8, 9, 11, 35, 48] };
-    // Archive 356 as neutral (excluded from green ledger, included in dual ledger)
+    // - every [4,5,8,23,44] -> 0 appeared (HIT!), extra6 = 45 (MISS on 6)
+    // - pureEvery / pureGreen [3,5,15,32,35] -> 15 appeared (MISS)
+    const d355 = { year: 2026, No: 355, numbers: [1, 2, 15, 9, 11, 45, 48] };
+    // Archive 356 as neutral (excluded from pureGreen, included in every & pureEvery)
     const after355 = await service.observe([d354, d355], makePayload(355, 356, 'neutral'));
-    expect(after355.dual.count).toBe(1);
-    expect(after355.dual.bothHit).toBe(0);
-    expect(after355.dual.oneHit).toBe(1);
-    expect(after355.dual.bothMiss).toBe(0);
-    expect(after355.dual.noLossRate).toBe(1);
-    expect(after355.dual.hitA5Count).toBe(1);
-    expect(after355.dual.hitA6Count).toBe(0);
-    expect(after355.dual.hitB5Count).toBe(0);
-    expect(after355.dual.netAt210).toBeCloseTo(0.05, 6);
-    expect(after355.dual.pendingCount).toBe(1);
-
-    expect(after355.green.count).toBe(1);
-    expect(after355.green.hit5Count).toBe(1);
-    expect(after355.green.pendingCount).toBe(0);
+    expect(after355.views.every.count).toBe(1);
+    expect(after355.views.every.hit5Count).toBe(1);
+    expect(after355.views.every.hit6Count).toBe(0);
+    expect(after355.views.every.pendingCount).toBe(1);
+    expect(after355.views.pureEvery.count).toBe(1);
+    expect(after355.views.pureEvery.hit5Count).toBe(0);
+    expect(after355.views.pureGreen.count).toBe(1);
+    expect(after355.views.pureGreen.pendingCount).toBe(0);
   });
 
   it('refuses to backfill already known periods and flags post-settlement DB edits', async () => {
@@ -113,31 +110,27 @@ describe('FiveNoHitLedgerService (Dual-Core Split-Hedge + Unit56 Green-Light)', 
       ...draws,
       { year: 2026, No: 356, numbers: [1, 2, 7, 9, 11, 14, 17] },
     ]);
-    expect(settled1.dual.bothHit).toBe(1);
-    expect(settled1.dual.rows[0].revised).toBe(false);
+    expect(settled1.views.every.hit5Count).toBe(1);
+    expect(settled1.views.every.rows[0].revised).toBe(false);
 
     const mutated = await service.observe([
       ...draws,
-      { year: 2026, No: 356, numbers: [3, 2, 7, 9, 11, 14, 17] },
+      { year: 2026, No: 356, numbers: [4, 2, 7, 9, 11, 14, 17] },
     ]);
-    expect(mutated.dual.bothHit).toBe(1); // settlement remains immutable
-    expect(mutated.dual.rows[0].revised).toBe(true);
+    expect(mutated.views.every.hit5Count).toBe(1);
+    expect(mutated.views.every.rows[0].revised).toBe(true);
   });
 
-  it('rejects non-nested picks or overlapping groupBPicks5', async () => {
+  it('rejects non-nested picks in every, pureEvery, or pureGreen payload', async () => {
     const service = new FiveNoHitLedgerService();
     const base = [{ year: 2026, No: 354, numbers: [6, 41, 2, 49, 23, 45, 24] }];
 
-    const badNest = makePayload(354, 355, 'green');
-    badNest.dual.groupAPicks6 = [1, 2, 4, 6, 7, 8];
-    await expect(service.observe(base, badNest)).rejects.toThrow();
+    const badEvery = makePayload(354, 355, 'green');
+    badEvery.every.picks6 = [1, 2, 3, 6, 7, 9];
+    await expect(service.observe(base, badEvery)).rejects.toThrow();
 
-    const badOverlap = makePayload(354, 355, 'green');
-    badOverlap.dual.groupBPicks5 = [3, 8, 13, 22, 39]; // overlaps groupAPicks5 ball 3
-    await expect(service.observe(base, badOverlap)).rejects.toThrow();
-
-    const badGreen = makePayload(354, 355, 'green');
-    badGreen.green.picks6 = [1, 2, 4, 6, 7, 8];
-    await expect(service.observe(base, badGreen)).rejects.toThrow();
+    const badPure = makePayload(354, 355, 'green');
+    badPure.pureEvery.picks7 = [1, 2, 4, 6, 7, 8, 9];
+    await expect(service.observe(base, badPure)).rejects.toThrow();
   });
 });

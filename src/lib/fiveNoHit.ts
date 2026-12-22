@@ -10,7 +10,7 @@ import {
 } from './colorParityObservation';
 import {ZODIACS, type Zodiac} from './zodiacLabels';
 
-export const FIVE_NO_HIT_VERSION = 'five-nohit-dualcore-m4-u60-hedge-v1';
+export const FIVE_NO_HIT_VERSION = 'five-nohit-u12-h90-u85-every-v1';
 export const FIVE_NO_HIT_FOCUS_YEAR = 2026;
 export const FIVE_NO_HIT_OOS_START_NO = 255;
 export const FIVE_NO_HIT_WARMUP = 290;
@@ -25,7 +25,7 @@ export const FIVE_NO_HIT_RAND_6 =
 export const FIVE_NO_HIT_RAND_7 =
   (42 * 41 * 40 * 39 * 38 * 37 * 36) / (49 * 48 * 47 * 46 * 45 * 44 * 43);
 
-export type FiveNoHitTabKey = 'hedge' | 'green';
+export type FiveNoHitViewKey = 'every' | 'pureEvery' | 'pureGreen';
 export type FiveNoHitSignalLevel = 'green' | 'neutral' | 'skip';
 
 export type FiveNoHitBandSlot = {
@@ -40,7 +40,7 @@ export type FiveNoHitBandSlot = {
 
 export type FiveNoHitAnchorVoteDetail = {
   name: string;
-  group: 'linear' | 'interact' | 'nonlinear';
+  group: 'linear' | 'interact';
   number: number;
   ewmaAcc: number;
   ok1: boolean;
@@ -49,13 +49,21 @@ export type FiveNoHitAnchorVoteDetail = {
 
 export type FiveNoHitBallInfo = {
   number: number;
-  u60Score: number;
+  u85Score: number;
+  u79Score: number;
+  u65Score: number;
+  totalScore: number;
+  inU12: boolean;
+  u12Votes: number;
+  inMirror: boolean;
   lag: number;
+  freq5: number;
   freq20: number;
   zodiac: Zodiac;
+  zodiacGap: number;
   color: BallColor;
   wave: HalfWaveLabel;
-  tailDiffHits: number; // how many of the 7 drop positions had tail-diff == tail(x)
+  tailDiffHits: number;
   tags: Array<{label: string; tone: 'good' | 'warn' | 'neutral'}>;
 };
 
@@ -66,9 +74,15 @@ export type FiveNoHitDropBrief = {
   prevSum7Tail: number;
   tailDiff12: number;
   tailSum12: number;
-  hotDropDiffTails: Array<{tail: number; count: number}>; // tails with >=3 drop-order position tail-diff hits
+  hotDropDiffTails: Array<{tail: number; count: number}>;
   goldTails: number[];
+  coldZodiacs: Array<{zodiac: Zodiac; gap: number}>;
   reboundWaves: Array<{label: HalfWaveLabel; gap: number}>;
+  oddMomentumLabel: string;
+  bigMomentumLabel: string;
+  hotMod3Classes: number[];
+  mirrorTop2: number[];
+  u12PoolCount: number;
   excludedRecent3Count: number;
   excludedRecent3Numbers: number[];
 };
@@ -88,47 +102,54 @@ export type FiveNoHitRow = {
   actual: number[] | null;
   warmupReady: boolean;
 
-  // Primary: Dual-Core Split Hedge (0.5 A-group + 0.5 disjoint B-group, 10 distinct balls)
-  groupAPicks5: number[]; // M4(7) reranked by Unit60 -> top 5 (sorted ascending)
-  groupAPicks6: number[]; // sorted ascending
-  groupAPicks7: number[]; // sorted ascending
-  groupAExtra6: number;
-  groupAExtra7: number;
-  groupAOrdered7: number[]; // priority order
-  groupBPicks5: number[]; // Disjoint Unit60 strict golden-3 (excluding groupAPicks5, sorted ascending)
-  groupBBands: [FiveNoHitBandSlot, FiveNoHitBandSlot, FiveNoHitBandSlot];
-  m4RawAlgos: Array<{key: string; name: string; picks: number[]; details: string}>;
+  // Primary Every-Draw Single-Bet: U12 (90-draw EWMA, 0 ok1/ok2 noise) + Mirror50(2) + Unit85
+  picks5: number[]; // sorted ascending
+  picks6: number[];
+  picks7: number[];
+  extra6: number;
+  extra7: number;
+  ordered7: number[];
 
-  // Secondary tab: Pure 0-anchor Unit56 Green-Light Sniper
+  // Secondary Tab 1: 0-Formula Pure Rules Every-Draw (Unit79 Golden-3)
+  pureEveryPicks5: number[];
+  pureEveryPicks6: number[];
+  pureEveryPicks7: number[];
+  pureEveryExtra6: number;
+  pureEveryExtra7: number;
+  pureEveryBands: [FiveNoHitBandSlot, FiveNoHitBandSlot, FiveNoHitBandSlot];
+
+  // Secondary Tab 2: 0-Formula Pure Green-Light Sniper (Unit65 Golden-3, minU Top20%)
   sniperReady: boolean;
-  greenSignal: FiveNoHitSignalLevel;
-  greenResonanceScore: number;
-  greenThreshold80: number | null;
-  greenPercentile: number | null;
-  greenPicks5: number[];
-  greenPicks6: number[];
-  greenPicks7: number[];
-  greenExtra6: number;
-  greenExtra7: number;
-  greenBands: [FiveNoHitBandSlot, FiveNoHitBandSlot, FiveNoHitBandSlot];
+  pureGreenSignal: FiveNoHitSignalLevel;
+  pureGreenMinScore: number;
+  pureGreenThreshold80: number | null;
+  pureGreenPercentile: number | null;
+  pureGreenPicks5: number[];
+  pureGreenPicks6: number[];
+  pureGreenPicks7: number[];
+  pureGreenExtra6: number;
+  pureGreenExtra7: number;
+  pureGreenBands: [FiveNoHitBandSlot, FiveNoHitBandSlot, FiveNoHitBandSlot];
 
   ballInfos: Record<number, FiveNoHitBallInfo>;
   dropBrief: FiveNoHitDropBrief;
   anchorVotes?: FiveNoHitAnchorVoteDetail[];
 
   // Settlements against all 7 drawn balls
-  hitA5: boolean | null;
-  hitA6: boolean | null;
-  hitA7: boolean | null;
-  hitB5: boolean | null;
-  appearedA5: number[];
-  appearedB5: number[];
-  hedgeWinCount: 0 | 1 | 2 | null; // 2=双中, 1=中1保本微赚, 0=双挂全亏
+  hit5: boolean | null;
+  hit6: boolean | null;
+  hit7: boolean | null;
+  appeared5: number[];
 
-  greenHit5: boolean | null;
-  greenHit6: boolean | null;
-  greenHit7: boolean | null;
-  greenAppeared5: number[];
+  pureEveryHit5: boolean | null;
+  pureEveryHit6: boolean | null;
+  pureEveryHit7: boolean | null;
+  pureEveryAppeared5: number[];
+
+  pureGreenHit5: boolean | null;
+  pureGreenHit6: boolean | null;
+  pureGreenHit7: boolean | null;
+  pureGreenAppeared5: number[];
 };
 
 export type FiveNoHitTierMetric = {
@@ -153,34 +174,7 @@ export type FiveNoHitSnowballStats = {
   snow2MaxDD: number;
 };
 
-export type FiveNoHitHedgeStats = {
-  count: number;
-  bothHit: number;
-  oneHit: number;
-  bothMiss: number;
-  noLossRate: number;
-  bothHitRate: number;
-  oneHitRate: number;
-  fullLossRate: number;
-  longestFullLoss: number | null;
-  currentFullLoss: number | null;
-  longestNoLoss: number | null;
-  currentNoLoss: number | null;
-  netAtOdds: number;
-  roiAtOdds: number;
-  maxDDAtOdds: number;
-};
-
-export type FiveNoHitDualSummary = {
-  hedge: FiveNoHitHedgeStats;
-  groupA5: FiveNoHitTierMetric;
-  groupA6: FiveNoHitTierMetric;
-  groupA7: FiveNoHitTierMetric;
-  groupB5: FiveNoHitTierMetric;
-  groupASnowball210: FiveNoHitSnowballStats;
-};
-
-export type FiveNoHitGreenSummary = {
+export type FiveNoHitViewSummary = {
   k5: FiveNoHitTierMetric;
   k6: FiveNoHitTierMetric;
   k7: FiveNoHitTierMetric;
@@ -190,28 +184,30 @@ export type FiveNoHitGreenSummary = {
 export type FiveNoHitWindowRow = {
   key: string;
   label: string;
-  dual: FiveNoHitDualSummary;
-  green: FiveNoHitGreenSummary;
+  every: FiveNoHitViewSummary;
+  pureEvery: FiveNoHitViewSummary;
+  pureGreen: FiveNoHitViewSummary;
 };
 
 export type FiveNoHitYearRow = {
   year: number;
-  dual: FiveNoHitDualSummary;
-  green: FiveNoHitGreenSummary;
+  every: FiveNoHitViewSummary;
+  pureEvery: FiveNoHitViewSummary;
+  pureGreen: FiveNoHitViewSummary;
 };
 
 export type FiveNoHitExecutionGuide = {
-  recent20Count: number;
-  recent20NoLoss: number;
-  recent20BothHit: number;
-  recent20FullLoss: number;
-  recent20HedgeNet210: number;
-  recent20AHits5: number;
-  currentNoLossStreak: number;
-  currentFullLossStreak: number;
-  currentAHitStreak: number;
-  drawsSinceLastGreen: number;
-  greenSignal: FiveNoHitSignalLevel;
+  pureGreenSignal: FiveNoHitSignalLevel;
+  drawsSinceLastPureGreen: number;
+  recent20EveryCount: number;
+  recent20EveryHits: number;
+  recent20PureEveryCount: number;
+  recent20PureEveryHits: number;
+  recent20PureGreenCount: number;
+  recent20PureGreenHits: number;
+  currentEveryHitStreak: number;
+  currentPureEveryHitStreak: number;
+  currentPureGreenHitStreak: number;
 };
 
 export type FiveNoHitIntegrity = {
@@ -238,15 +234,12 @@ export type FiveNoHitResult = {
   current: FiveNoHitRow;
   topPositiveRules: FiveNoHitLearnedRule[];
   topNegativeRules: FiveNoHitLearnedRule[];
-  oosDual: FiveNoHitDualSummary;
-  threeYearDual: FiveNoHitDualSummary;
-  oosGreen: FiveNoHitGreenSummary;
-  threeYearGreen: FiveNoHitGreenSummary;
+  oosSummary: Record<FiveNoHitViewKey, FiveNoHitViewSummary>;
+  threeYearSummary: Record<FiveNoHitViewKey, FiveNoHitViewSummary>;
   windowRows: FiveNoHitWindowRow[];
   yearRows: FiveNoHitYearRow[];
   executionGuide: FiveNoHitExecutionGuide;
-  fullLossRuns2026: Array<{from: Issue; through: Issue; length: number; ongoing: boolean}>;
-  greenMissRuns2026: Array<{from: Issue; through: Issue; length: number; ongoing: boolean}>;
+  missRuns2026: Record<FiveNoHitViewKey, Array<{from: Issue; through: Issue; length: number; ongoing: boolean}>>;
 };
 
 // =========================================================================
@@ -256,8 +249,7 @@ export type FiveNoHitResult = {
 type ParsedDraw = Draw & {zMap: number};
 type AnchorDef = {
   name: string;
-  group: 'linear' | 'interact' | 'nonlinear';
-  uniform: boolean;
+  group: 'linear' | 'interact';
   fn: (draws: Draw[], t: number) => number;
 };
 
@@ -266,10 +258,18 @@ const BASE_MISS_RATE = 42 / 49;
 const BASE_LOG_ODDS = Math.log(42 / 7);
 const wrap49 = (v: number) => ((((v - 1) % 49) + 49) % 49) + 1;
 
-// 14 original Unit56 tables (56 cells) + 1 symmetric drop-order 7-position tail-diff collision table (4 cells) = 60 cells
-const TABLE_SIZES = [10, 12, 2, 2, 2, 2, 5, 2, 2, 3, 3, 2, 5, 4, 4] as const;
-const CELLS_U56 = 56;
-const CELLS_U60 = 60;
+// 21 clean symmetric tables (85 cells total):
+// 0..14 (60): Unit60 (special-ball context + drop-order 7-pos tail-diff collision)
+// 15 (5 -> 65): zodGap (all-7 zodiac absence gap 0..4+)
+// 16 (3 -> 68): d1OddSide (all-7 odd/even 1-draw momentum)
+// 17 (3 -> 71): d123BigSide (all-7 big/small 3-draw momentum)
+// 18 (5 -> 76): d1Mod3Cnt (all-7 mod-3 residue momentum 0..4+)
+// 19 (3 -> 79): ballF5 (ball 5-draw hotness 0, 1, 2+)
+// 20 (6 -> 85): lagBucket (1, 2-3, 4-6, 7-10, 11-16, 17+)
+const TABLE_SIZES = [10, 12, 2, 2, 2, 2, 5, 2, 2, 3, 3, 2, 5, 4, 4, 5, 3, 3, 5, 3, 6] as const;
+const CELLS_U65 = 65;
+const CELLS_U79 = 79;
+const CELLS_U85 = 85;
 const OFFSETS: number[] = [];
 {
   let o = 0;
@@ -305,43 +305,38 @@ const tailOf = (n: number): number => n % 10;
 const heOf = (n: number): number => Math.floor(n / 10) + (n % 10);
 const zIdxOf = (n: number, zMap: number): number => (zMap - ((n - 1) % 12) + 12) % 12;
 
-// All 23 frozen 7-ball anchor formulas (frozen on/before 2026-254)
-const ANCHOR_DEFS: AnchorDef[] = [
-  {name: 'L14(2x+15)', group: 'linear', uniform: true, fn: (d, t) => wrap49(2 * d[t - 14].numbers[0] + 15)},
-  {name: 'L100(48x)', group: 'linear', uniform: true, fn: (d, t) => wrap49(48 * d[t - 100].numbers[6])},
+// 12 clean full-range uniform formulas
+const U12_DEFS: AnchorDef[] = [
+  {name: 'L14(2x+15)', group: 'linear', fn: (d, t) => wrap49(2 * d[t - 14].numbers[0] + 15)},
+  {name: 'L100(48x)', group: 'linear', fn: (d, t) => wrap49(48 * d[t - 100].numbers[6])},
   {
     name: 'A14Phase(-3x+2q-19)',
     group: 'linear',
-    uniform: true,
     fn: (d, t) => wrap49(-3 * d[t - 14].numbers[3] + 2 * d[t - 1].No - 19),
   },
-  {name: 'Prev7Quad(4x-2)', group: 'linear', uniform: true, fn: (d, t) => wrap49(4 * d[t - 1].numbers[6] - 2)},
-  {name: 'L63(3x+38)', group: 'linear', uniform: true, fn: (d, t) => wrap49(3 * d[t - 63].numbers[0] + 38)},
-  {name: 'H(48x+26)', group: 'linear', uniform: true, fn: (d, t) => wrap49(48 * d[t - 207].numbers[4] + 26)},
-  {name: 'Prev4(上期第4位)', group: 'linear', uniform: true, fn: (d, t) => d[t - 1].numbers[3]},
+  {name: 'Prev7Quad(4x-2)', group: 'linear', fn: (d, t) => wrap49(4 * d[t - 1].numbers[6] - 2)},
+  {name: 'L63(3x+38)', group: 'linear', fn: (d, t) => wrap49(3 * d[t - 63].numbers[0] + 38)},
+  {name: 'H(48x+26)', group: 'linear', fn: (d, t) => wrap49(48 * d[t - 207].numbers[4] + 26)},
+  {name: 'Prev4(上期第4位)', group: 'linear', fn: (d, t) => d[t - 1].numbers[3]},
   {
     name: 'Dual49_63(-2x-y+10)',
     group: 'interact',
-    uniform: true,
     fn: (d, t) => wrap49(-2 * d[t - 49].numbers[3] - d[t - 63].numbers[0] + 10),
   },
   {
     name: 'DualTime22_34(x+2y+47)',
     group: 'interact',
-    uniform: true,
     fn: (d, t) => wrap49(d[t - 22].numbers[5] + 2 * d[t - 34].numbers[5] + 47),
   },
   {
     name: 'Triple53_52_95',
     group: 'interact',
-    uniform: true,
     fn: (d, t) =>
       wrap49(-3 * d[t - 53].numbers[3] - 6 * d[t - 52].numbers[1] - 4 * d[t - 95].numbers[5] + 17),
   },
   {
     name: 'Int3_XOR(+17)',
     group: 'interact',
-    uniform: true,
     fn: (d, t) => {
       const a = d[t - 67].numbers[2];
       const b = d[t - 70].numbers[5];
@@ -353,7 +348,6 @@ const ANCHOR_DEFS: AnchorDef[] = [
   {
     name: 'Int4(-4xy-yz-5zx+30)',
     group: 'interact',
-    uniform: true,
     fn: (d, t) => {
       const x = d[t - 27].numbers[0];
       const y = d[t - 110].numbers[4];
@@ -361,97 +355,7 @@ const ANCHOR_DEFS: AnchorDef[] = [
       return wrap49(-4 * x * y - y * z - 5 * z * x + 30);
     },
   },
-  {
-    name: 'Q53(2x²+3x-7)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 53].numbers[1];
-      return wrap49(2 * x * x + 3 * x - 7);
-    },
-  },
-  {
-    name: 'Q49_7(-4x²+x+20)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 49].numbers[6];
-      return wrap49(-4 * x * x + x + 20);
-    },
-  },
-  {
-    name: 'Q17_1(8x²-7x+18)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 17].numbers[0];
-      return wrap49(8 * x * x - 7 * x + 18);
-    },
-  },
-  {
-    name: 'Int1(4x²+2y²+1)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 17].numbers[2];
-      const y = d[t - 52].numbers[0];
-      return wrap49(4 * x * x + 2 * y * y + 1);
-    },
-  },
-  {
-    name: 'Int2(四锚差分)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const a = d[t - 126].numbers[5];
-      const b = d[t - 137].numbers[5];
-      const c = d[t - 28].numbers[3];
-      const e = d[t - 23].numbers[2];
-      return wrap49(4 * (a - b) * (c - e) + (a + c) + (b + e) + 32);
-    },
-  },
-  {name: 'G(28x+34)', group: 'nonlinear', uniform: false, fn: (d, t) => wrap49(28 * d[t - 221].numbers[0] + 34)},
-  {
-    name: 'I(-2x²+4x+42)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 84].numbers[4];
-      return wrap49(-2 * x * x + 4 * x + 42);
-    },
-  },
-  {
-    name: 'J(-2x²+37)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 96].numbers[2];
-      return wrap49(-2 * x * x + 37);
-    },
-  },
-  {name: 'K(21x+6)', group: 'nonlinear', uniform: false, fn: (d, t) => wrap49(21 * d[t - 186].numbers[0] + 6)},
-  {
-    name: 'Q191(2x²-4x+7)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 191].numbers[1];
-      return wrap49(2 * x * x - 4 * x + 7);
-    },
-  },
-  {
-    name: 'C176(-21x³-..)',
-    group: 'nonlinear',
-    uniform: false,
-    fn: (d, t) => {
-      const x = d[t - 176].numbers[2];
-      return wrap49(-21 * x * x * x - 20 * x * x - 3 * x - 15);
-    },
-  },
 ];
-
-const UNIFORM_ANCHOR_INDICES = ANCHOR_DEFS.map((d, i) => (d.uniform ? i : -1)).filter(i => i >= 0);
-const ALL23_ANCHOR_INDICES = ANCHOR_DEFS.map((_, i) => i);
 
 function fallbackZMapForYear(year: number): number {
   return (((year - 2020) % 12) + 12) % 12;
@@ -585,6 +489,21 @@ function buildTriWinUnitVec(
   return unitNormalizeLen(blend, len);
 }
 
+function zNormalize49(arr: Float64Array): Float64Array {
+  let sum = 0;
+  for (let x = 1; x <= 49; x++) sum += arr[x];
+  const mean = sum / 49;
+  let variance = 0;
+  for (let x = 1; x <= 49; x++) {
+    const diff = arr[x] - mean;
+    variance += diff * diff;
+  }
+  const std = Math.sqrt(variance / 49) || 1;
+  const out = new Float64Array(50);
+  for (let x = 1; x <= 49; x++) out[x] = (arr[x] - mean) / std;
+  return out;
+}
+
 type SpContext = {
   s1: number;
   s2: number;
@@ -601,8 +520,13 @@ type SpContext = {
   lag: Int32Array;
   tailGap: number[];
   waveGap: number[];
+  zodGap: number[];
+  f5: Int32Array;
   f20: Int32Array;
-  tdCnt: Int32Array; // 7 drop-order position tail-diff collision count per tail 0..9
+  tdCnt: Int32Array;
+  oddDom: number; // 1 = prev draw >=5 odds, 0 = <=2 odds, -1 = balanced
+  bigDom: number; // 1 = prev 3 draws >=13 big(>=25), 0 = <=8 big, -1 = balanced
+  m3Cnt: number[]; // prev draw mod-3 residue counts
   tailDiff12: number;
   tailDiff23: number;
   tailSum12: number;
@@ -611,11 +535,15 @@ type SpContext = {
   zSum12: number;
 };
 
-function getBallCells60(x: number, c: SpContext): number[] {
+function getBallCells85(x: number, c: SpContext): number[] {
   const tx = tailOf(x);
   const zx = zIdxOf(x, c.zMap);
   const hx = heOf(x);
   const wx = waveIdxOf(x);
+  const lg = c.lag[x];
+  const oddCell = c.oddDom < 0 ? 1 : x % 2 === c.oddDom ? 2 : 0;
+  const bigCell = c.bigDom < 0 ? 1 : (x >= 25 ? 1 : 0) === c.bigDom ? 2 : 0;
+  const lb = lg <= 1 ? 0 : lg <= 3 ? 1 : lg <= 6 ? 2 : lg <= 10 ? 3 : lg <= 16 ? 4 : 5;
   return [
     OFFSETS[0] + ((tx - c.t1 + 10) % 10),
     OFFSETS[1] + ((zx - c.z1 + 12) % 12),
@@ -632,6 +560,12 @@ function getBallCells60(x: number, c: SpContext): number[] {
     OFFSETS[12] + Math.min(4, c.tailGap[tx]),
     OFFSETS[13] + Math.min(3, c.waveGap[wx]),
     OFFSETS[14] + Math.min(3, c.tdCnt[tx]),
+    OFFSETS[15] + Math.min(4, c.zodGap[zx]),
+    OFFSETS[16] + oddCell,
+    OFFSETS[17] + bigCell,
+    OFFSETS[18] + Math.min(4, c.m3Cnt[x % 3]),
+    OFFSETS[19] + Math.min(2, c.f5[x]),
+    OFFSETS[20] + lb,
   ];
 }
 
@@ -650,108 +584,119 @@ function describeCell(cellIdx: number): {category: string; label: string} {
               : k === 3 || k === 7
                 ? '（S1尾±3）'
                 : '';
-    return {category: '相对尾数', label: `尾数距S1尾 +${k}${hint}`};
+    return {category: '尾数', label: `尾数距S1尾 +${k}${hint}`};
   }
   if (cellIdx < OFFSETS[2]) {
     const k = cellIdx - OFFSETS[1];
-    const hint =
-      k === 0
-        ? '（与S1同肖）'
-        : k === 1
-          ? '（S1后1位邻肖）'
-          : k === 2
-            ? '（S1后2位肖）'
-            : k === 11
-              ? '（S1前1位邻肖）'
-              : k === 10
-                ? '（S1前2位肖）'
-                : k === 9
-                  ? '（S1前3位肖）'
-                  : '';
-    return {category: '相对生肖', label: `生肖距S1肖 +${k}位${hint}`};
+    const hint = k === 0 ? '（与S1同肖）' : k === 1 ? '（S1后1位邻肖）' : k === 11 ? '（S1前1位邻肖）' : '';
+    return {category: '生肖', label: `生肖距S1肖 +${k}位${hint}`};
   }
-  if (cellIdx < OFFSETS[3]) {
-    return {category: '特码尾差', label: cellIdx === OFFSETS[2] + 1 ? '尾数 = |S1尾-S2尾|' : '非1-2期尾差'};
-  }
-  if (cellIdx < OFFSETS[4]) {
-    return {category: '特码尾和', label: cellIdx === OFFSETS[3] + 1 ? '尾数 = (S1尾+S2尾)%10' : '非1-2期尾和'};
-  }
-  if (cellIdx < OFFSETS[5]) {
-    return {category: '2-3期尾差', label: cellIdx === OFFSETS[4] + 1 ? '尾数 = |S2尾-S3尾|' : '非2-3期尾差'};
-  }
-  if (cellIdx < OFFSETS[6]) {
-    return {category: '上期总和尾', label: cellIdx === OFFSETS[5] + 1 ? '撞上期7码总和尾' : '避开总和尾'};
-  }
+  if (cellIdx < OFFSETS[3]) return {category: '尾数', label: cellIdx === OFFSETS[2] + 1 ? '尾数 = |S1尾-S2尾|' : '尾数 ≠ 1-2期尾差'};
+  if (cellIdx < OFFSETS[4]) return {category: '尾数', label: cellIdx === OFFSETS[3] + 1 ? '尾数 = (S1尾+S2尾)%10' : '尾数 ≠ 1-2期尾和'};
+  if (cellIdx < OFFSETS[5]) return {category: '尾数', label: cellIdx === OFFSETS[4] + 1 ? '尾数 = |S2尾-S3尾|' : '尾数 ≠ 2-3期尾差'};
+  if (cellIdx < OFFSETS[6]) return {category: '总和', label: cellIdx === OFFSETS[5] + 1 ? '撞上期7码总和尾' : '避开上期7码总和尾'};
   if (cellIdx < OFFSETS[7]) {
     const k = cellIdx - OFFSETS[6];
-    return {
-      category: '合数关系',
-      label: k === 0 ? '与S1同合数' : k === 1 ? '与S1邻合数(±1)' : `与S1合数差${k === 4 ? '≥4' : k}`,
-    };
+    return {category: '合数', label: k === 0 ? '与S1同合数' : k === 4 ? '与S1合数差 ≥4' : `与S1合数差 = ${k}`};
   }
-  if (cellIdx < OFFSETS[8]) {
-    return {category: '合数尾和', label: cellIdx === OFFSETS[7] + 1 ? '尾数 = (S1合+S2合)%10' : '非合数尾和'};
-  }
-  if (cellIdx < OFFSETS[9]) {
-    return {category: '波色关系', label: cellIdx === OFFSETS[8] + 1 ? '与S1同波色' : '与S1异波色'};
-  }
+  if (cellIdx < OFFSETS[8]) return {category: '合数', label: cellIdx === OFFSETS[7] + 1 ? '尾数 = 两期合数之和尾' : '尾数 ≠ 两期合数和尾'};
+  if (cellIdx < OFFSETS[9]) return {category: '波色', label: cellIdx === OFFSETS[8] + 1 ? '与S1同波色' : '与S1异波色'};
   if (cellIdx < OFFSETS[10]) {
     const k = cellIdx - OFFSETS[9];
-    return {category: '3期特肖热度', label: k === 0 ? '非前3期特码肖' : k === 1 ? '前3期特码出1次肖' : '前3期特码热肖(≥2次)'};
+    return {category: '生肖', label: k === 0 ? '近3期特码未出之肖' : k === 1 ? '近3期特码出1次之肖' : '近3期特码连出≥2次热肖'};
   }
   if (cellIdx < OFFSETS[11]) {
     const k = cellIdx - OFFSETS[10];
-    return {category: '3期半波热度', label: k === 0 ? '非前3期特码半波' : k === 1 ? '前3期特码出1次半波' : '前3期特码热半波(≥2次)'};
+    return {category: '半波', label: k === 0 ? '近3期特码未出半波' : k === 1 ? '近3期特码出1次半波' : '近3期特码连出≥2次热半波'};
   }
-  if (cellIdx < OFFSETS[12]) {
-    return {category: '两期肖和', label: cellIdx === OFFSETS[11] + 1 ? '生肖 = (S1肖+S2肖)%12' : '避开肖和'};
-  }
+  if (cellIdx < OFFSETS[12]) return {category: '生肖', label: cellIdx === OFFSETS[11] + 1 ? '撞两期特码肖和 (z1+z2)%12' : '避开两期特码肖和'};
   if (cellIdx < OFFSETS[13]) {
     const k = cellIdx - OFFSETS[12];
-    return {category: '尾数遗漏', label: k === 3 ? '断3期金尾（连续3期未开）' : k === 4 ? '尾数断≥4期' : `尾数遗漏${k}期`};
+    const lbl = k === 0 ? '上期刚开过的尾数' : k === 3 ? '断3期金尾（连续3期未开）' : k === 4 ? '连续≥4期未开冷尾' : `尾数连续${k}期未开`;
+    return {category: '冷热', label: lbl};
   }
   if (cellIdx < OFFSETS[14]) {
     const k = cellIdx - OFFSETS[13];
-    return {category: '半波遗漏', label: k === 3 ? '断≥3期反弹半波（高危）' : `半波遗漏${k}期`};
+    return {category: '半波', label: k === 3 ? '断≥3期反弹半波' : k === 0 ? '上期刚开半波' : `半波连续${k}期未开`};
   }
-  const k = cellIdx - OFFSETS[14];
-  return {
-    category: '落球7位尾差',
-    label: k === 3 ? '7个落球位尾差撞车≥3次（极硬）' : k === 0 ? '7个落球位尾差撞车0次' : `7个落球位尾差撞车${k}次`,
-  };
+  if (cellIdx < OFFSETS[15]) {
+    const k = cellIdx - OFFSETS[14];
+    const lbl =
+      k === 3
+        ? '7个落球位尾差撞车≥3次（极硬）'
+        : k === 2
+          ? '7个落球位尾差撞车2次'
+          : k === 1
+            ? '7个落球位尾差撞车1次'
+            : '7个落球位尾差0撞车';
+    return {category: '落球序', label: lbl};
+  }
+  if (cellIdx < OFFSETS[16]) {
+    const k = cellIdx - OFFSETS[15];
+    return {
+      category: '冷肖',
+      label: k === 4 ? '断≥4期冷肖（全7码连续4+期未开）' : k === 0 ? '上期刚开过的生肖' : `生肖连续${k}期未开`,
+    };
+  }
+  if (cellIdx < OFFSETS[17]) {
+    const k = cellIdx - OFFSETS[16];
+    return {
+      category: '单双惯性',
+      label: k === 0 ? '上期单双偏极→选弱势侧（不易开）' : k === 2 ? '上期单双偏极→撞强势热侧（易连热）' : '上期单双均衡',
+    };
+  }
+  if (cellIdx < OFFSETS[18]) {
+    const k = cellIdx - OFFSETS[17];
+    return {
+      category: '大小惯性',
+      label: k === 0 ? '近3期大小偏极→选冷势侧（不易开）' : k === 2 ? '近3期大小偏极→撞热势侧（易连热）' : '近3期大小均衡',
+    };
+  }
+  if (cellIdx < OFFSETS[19]) {
+    const k = cellIdx - OFFSETS[18];
+    return {category: '余3惯性', label: k === 4 ? '上期同余3开≥4球（热区易连开）' : `上期同余3开${k}球`};
+  }
+  if (cellIdx < OFFSETS[20]) {
+    const k = cellIdx - OFFSETS[19];
+    return {category: '近5期热度', label: k === 2 ? '近5期已开≥2次热球（避雷）' : k === 0 ? '近5期0次冷球' : '近5期开1次'};
+  }
+  const labels = ['上期刚开(遗1期)', '近2~3期刚开', '中近冷区(4~6期)', '黄金冷区(7~10期)', '中深冷区(11~16期)', '极深冷区(17+期)'];
+  return {category: '遗漏区间', label: labels[cellIdx - OFFSETS[20]] ?? '遗漏区间'};
 }
 
 function shortTagForCell(cellIdx: number, x: number, c: SpContext): string | null {
-  const tx = tailOf(x);
-  const zx = zIdxOf(x, c.zMap);
-  if (cellIdx === OFFSETS[14] + 3) return `落球尾差×${c.tdCnt[tx]}`;
-  if (cellIdx === OFFSETS[14] + 2) return `落球尾差×2`;
-  if (cellIdx >= OFFSETS[0] && cellIdx < OFFSETS[1]) {
-    const k = cellIdx - OFFSETS[0];
-    if (k === 1 || k === 9) return `邻尾(${tx}尾)`;
-    if (k === 5) return `对冲(${tx}尾)`;
-    if (k === 3 || k === 7) return `尾±3(${tx}尾)`;
-    return null;
-  }
+  if (cellIdx === OFFSETS[14] + 3) return `落球尾差×${c.tdCnt[tailOf(x)]}`;
+  if (cellIdx === OFFSETS[14] + 2) return '落球尾差×2';
+  if (cellIdx === OFFSETS[15] + 4) return `断${c.zodGap[zIdxOf(x, c.zMap)]}期冷肖`;
+  if (cellIdx === OFFSETS[16] + 0) return '单双冷侧';
+  if (cellIdx === OFFSETS[16] + 2) return '单双热侧';
+  if (cellIdx === OFFSETS[17] + 0) return '大小冷侧';
+  if (cellIdx === OFFSETS[17] + 2) return '大小热侧';
+  if (cellIdx === OFFSETS[18] + 4) return '余3热区';
+  if (cellIdx === OFFSETS[19] + 2) return '近5期热球';
+  if (cellIdx === OFFSETS[12] + 3) return '断3金尾';
+  if (cellIdx === OFFSETS[13] + 3) return '反弹半波';
+  if (cellIdx === OFFSETS[2] + 1) return '1-2尾差';
+  if (cellIdx === OFFSETS[3] + 1) return '1-2尾和';
+  if (cellIdx === OFFSETS[4] + 1) return '2-3尾差';
+  if (cellIdx === OFFSETS[5] + 1) return '总和尾';
+  if (cellIdx === OFFSETS[7] + 1) return '合数和尾';
+  if (cellIdx === OFFSETS[11] + 1) return '两期肖和';
+  if (cellIdx === OFFSETS[9] + 2) return '3期热肖';
+  if (cellIdx === OFFSETS[10] + 2) return '3期热波';
   if (cellIdx >= OFFSETS[1] && cellIdx < OFFSETS[2]) {
     const k = cellIdx - OFFSETS[1];
-    const zLbl = ZODIACS[zx];
-    if (k === 1) return `后1肖(${zLbl})`;
-    if (k === 10) return `前2肖(${zLbl})`;
-    if (k === 9) return `前3肖(${zLbl})`;
-    if (k === 11) return `前1肖(${zLbl})`;
-    if (k === 2) return `后2肖雷(${zLbl})`;
-    return null;
+    if (k === 1) return 'S1后1肖';
+    if (k === 11) return 'S1前1肖';
+    if (k === 2) return 'S1后2肖';
   }
-  if (cellIdx === OFFSETS[2] + 1) return `尾差(${tx}尾)`;
-  if (cellIdx === OFFSETS[3] + 1) return `尾和(${tx}尾)`;
-  if (cellIdx === OFFSETS[4] + 1) return `2-3尾差`;
-  if (cellIdx === OFFSETS[5] + 1) return `总和尾`;
-  if (cellIdx === OFFSETS[6]) return `同合(${heOf(x)})`;
-  if (cellIdx === OFFSETS[9] + 2) return `3期热肖`;
-  if (cellIdx === OFFSETS[10] + 2) return `3期热半波`;
-  if (cellIdx === OFFSETS[12] + 3) return `断3金尾`;
-  if (cellIdx === OFFSETS[13] + 3) return `反弹半波`;
+  if (cellIdx >= OFFSETS[0] && cellIdx < OFFSETS[1]) {
+    const k = cellIdx - OFFSETS[0];
+    if (k === 1) return 'S1尾+1';
+    if (k === 9) return 'S1尾-1';
+    if (k === 5) return '对冲尾';
+    if (k === 3 || k === 7) return 'S1尾±3';
+  }
   return null;
 }
 
@@ -785,62 +730,6 @@ export function simulateFiveNoHitSnowball(hits: boolean[], odds5 = 2.1): FiveNoH
     snow2Net,
     snow2Roi: count > 0 ? snow2Net / count : 0,
     snow2MaxDD,
-  };
-}
-
-export function simulateSplitHedge(
-  pairs: Array<{hitA: boolean; hitB: boolean}>,
-  odds5 = 2.1,
-): FiveNoHitHedgeStats {
-  const count = pairs.length;
-  let bothHit = 0;
-  let oneHit = 0;
-  let bothMiss = 0;
-  let net = 0;
-  let peak = 0;
-  let maxDD = 0;
-  let curFullLoss = 0;
-  let maxFullLoss = 0;
-  let curNoLoss = 0;
-  let maxNoLoss = 0;
-
-  for (const p of pairs) {
-    const cnt = (p.hitA ? 1 : 0) + (p.hitB ? 1 : 0);
-    if (cnt === 2) bothHit += 1;
-    else if (cnt === 1) oneHit += 1;
-    else bothMiss += 1;
-
-    net += cnt * 0.5 * odds5 - 1;
-    if (net > peak) peak = net;
-    if (peak - net > maxDD) maxDD = peak - net;
-
-    if (cnt === 0) {
-      curFullLoss += 1;
-      curNoLoss = 0;
-      if (curFullLoss > maxFullLoss) maxFullLoss = curFullLoss;
-    } else {
-      curNoLoss += 1;
-      curFullLoss = 0;
-      if (curNoLoss > maxNoLoss) maxNoLoss = curNoLoss;
-    }
-  }
-
-  return {
-    count,
-    bothHit,
-    oneHit,
-    bothMiss,
-    noLossRate: count > 0 ? (bothHit + oneHit) / count : 0,
-    bothHitRate: count > 0 ? bothHit / count : 0,
-    oneHitRate: count > 0 ? oneHit / count : 0,
-    fullLossRate: count > 0 ? bothMiss / count : 0,
-    longestFullLoss: count > 0 ? maxFullLoss : null,
-    currentFullLoss: count > 0 ? curFullLoss : null,
-    longestNoLoss: count > 0 ? maxNoLoss : null,
-    currentNoLoss: count > 0 ? curNoLoss : null,
-    netAtOdds: net,
-    roiAtOdds: count > 0 ? net / count : 0,
-    maxDDAtOdds: maxDD,
   };
 }
 
@@ -882,53 +771,44 @@ function summarizeTier(
   };
 }
 
-function summarizeDual(rows: FiveNoHitRow[], odds5 = 2.1): FiveNoHitDualSummary {
-  const settled = rows.filter(r => r.hitA5 !== null && r.hitB5 !== null);
-  const hedge = simulateSplitHedge(
-    settled.map(r => ({hitA: r.hitA5 === true, hitB: r.hitB5 === true})),
-    odds5,
-  );
-  return {
-    hedge,
-    groupA5: summarizeTier(settled, r => r.hitA5, FIVE_NO_HIT_RAND_5),
-    groupA6: summarizeTier(settled, r => r.hitA6, FIVE_NO_HIT_RAND_6),
-    groupA7: summarizeTier(settled, r => r.hitA7, FIVE_NO_HIT_RAND_7),
-    groupB5: summarizeTier(settled, r => r.hitB5, FIVE_NO_HIT_RAND_5),
-    groupASnowball210: simulateFiveNoHitSnowball(
-      settled.map(r => r.hitA5 === true),
-      odds5,
-    ),
-  };
-}
-
-function summarizeGreen(rows: FiveNoHitRow[], odds5 = 2.1): FiveNoHitGreenSummary {
-  const settled = rows.filter(r => r.greenHit5 !== null);
-  return {
-    k5: summarizeTier(settled, r => r.greenHit5, FIVE_NO_HIT_RAND_5),
-    k6: summarizeTier(settled, r => r.greenHit6, FIVE_NO_HIT_RAND_6),
-    k7: summarizeTier(settled, r => r.greenHit7, FIVE_NO_HIT_RAND_7),
-    snowballAt210: simulateFiveNoHitSnowball(
-      settled.map(r => r.greenHit5 === true),
-      odds5,
-    ),
-  };
-}
-
-function buildRuns(
+function summarizeView(
   rows: FiveNoHitRow[],
-  isLoss: (r: FiveNoHitRow) => boolean | null,
+  viewKey: FiveNoHitViewKey,
+  odds5 = 2.1,
+): FiveNoHitViewSummary {
+  const get5 = (r: FiveNoHitRow) =>
+    viewKey === 'every' ? r.hit5 : viewKey === 'pureEvery' ? r.pureEveryHit5 : r.pureGreenHit5;
+  const get6 = (r: FiveNoHitRow) =>
+    viewKey === 'every' ? r.hit6 : viewKey === 'pureEvery' ? r.pureEveryHit6 : r.pureGreenHit6;
+  const get7 = (r: FiveNoHitRow) =>
+    viewKey === 'every' ? r.hit7 : viewKey === 'pureEvery' ? r.pureEveryHit7 : r.pureGreenHit7;
+  const settled = rows.filter(r => get5(r) !== null);
+  return {
+    k5: summarizeTier(settled, get5, FIVE_NO_HIT_RAND_5),
+    k6: summarizeTier(settled, get6, FIVE_NO_HIT_RAND_6),
+    k7: summarizeTier(settled, get7, FIVE_NO_HIT_RAND_7),
+    snowballAt210: simulateFiveNoHitSnowball(
+      settled.map(r => get5(r) === true),
+      odds5,
+    ),
+  };
+}
+
+function buildMissRuns(
+  rows: FiveNoHitRow[],
+  pickHit: (r: FiveNoHitRow) => boolean | null,
 ): Array<{from: Issue; through: Issue; length: number; ongoing: boolean}> {
   const runs: Array<{from: Issue; through: Issue; length: number; ongoing: boolean}> = [];
   let start: Issue | null = null;
   let last: Issue | null = null;
   let length = 0;
   for (const row of rows) {
-    const loss = isLoss(row);
-    if (loss === true) {
+    const hit = pickHit(row);
+    if (hit === false) {
       if (!start) start = {year: row.year, No: row.No};
       last = {year: row.year, No: row.No};
       length += 1;
-    } else if (loss === false) {
+    } else if (hit === true) {
       if (start && last && length >= 2) {
         runs.push({from: start, through: last, length, ongoing: false});
       }
@@ -946,7 +826,6 @@ function buildRuns(
 function pickGolden3FromScores(
   c: SpContext,
   scores: Float64Array,
-  banned: Set<number>,
 ): {
   bands: [FiveNoHitBandSlot, FiveNoHitBandSlot, FiveNoHitBandSlot];
   picks5: number[];
@@ -970,7 +849,7 @@ function pickGolden3FromScores(
     {key: 'band11p', name: '筐 ③ · 深冷区（11+ 期外）', shortName: '11+期筐', lagRangeLabel: '连续 ≥11 期未开', lo: 11, hi: 999},
   ];
 
-  const used = new Set<number>(banned);
+  const used = new Set<number>();
   const picked6: number[] = [];
   const bandPicks: [number[], number[], number[]] = [[], [], []];
   const bandPoolSizes: [number, number, number] = [0, 0, 0];
@@ -1030,6 +909,24 @@ function pickGolden3FromScores(
   };
 }
 
+function classifySignal(
+  score: number,
+  pastScores: number[],
+): {ready: boolean; signal: FiveNoHitSignalLevel; threshold80: number | null; percentile: number | null} {
+  if (pastScores.length < FIVE_NO_HIT_SNIPER_MIN_HIST) {
+    return {ready: false, signal: 'neutral', threshold80: null, percentile: null};
+  }
+  const win = pastScores.slice(-FIVE_NO_HIT_SNIPER_ROLLING_WIN).sort((a, b) => a - b);
+  const threshold80 = win[Math.floor(win.length * FIVE_NO_HIT_SNIPER_QUANTILE)];
+  const threshold33 = win[Math.floor(win.length * 0.33)];
+  let below = 0;
+  for (const v of win) if (v <= score) below += 1;
+  const percentile = Math.round((below / win.length) * 100);
+  const signal: FiveNoHitSignalLevel =
+    score >= threshold80 ? 'green' : score < threshold33 ? 'skip' : 'neutral';
+  return {ready: true, signal, threshold80, percentile};
+}
+
 export function buildFiveNoHit(input: unknown): FiveNoHitResult {
   const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const {draws, integrity} = parseDraws(input);
@@ -1038,11 +935,11 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
   const target = nextFiveNoHitIssue(latest);
   const historyDigest = labHistoryDigest(draws);
 
-  // Precompute strictly causal 23-anchor historical hit matrix (t >= 225)
-  const anchorHitMatrix = ANCHOR_DEFS.map(() => new Uint8Array(totalDraws));
-  for (let a = 0; a < ANCHOR_DEFS.length; a++) {
-    const def = ANCHOR_DEFS[a];
-    const arr = anchorHitMatrix[a];
+  // Precompute strictly causal U12 historical hit matrix (t >= 225, max lag = 207)
+  const u12HitMatrix = U12_DEFS.map(() => new Uint8Array(totalDraws));
+  for (let a = 0; a < U12_DEFS.length; a++) {
+    const def = U12_DEFS[a];
+    const arr = u12HitMatrix[a];
     for (let t = 225; t < totalDraws; t++) {
       const pred = def.fn(draws, t);
       arr[t] = draws[t].numbers.includes(pred) ? 0 : 1;
@@ -1054,24 +951,26 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
   const lastSeen = new Int32Array(50).fill(-1);
   const lastWave = new Int32Array(6).fill(-1);
   const lastTail = new Int32Array(10).fill(-1);
+  const lastZod = new Int32Array(12).fill(-1);
+  const freq5 = new Int32Array(50);
   const freq20 = new Int32Array(50);
   const freq100 = new Int32Array(50);
 
   const histM: Array<Float64Array | null> = new Array(totalDraws).fill(null);
   const histT: Array<Float64Array | null> = new Array(totalDraws).fill(null);
-  const cumM = new Float64Array(CELLS_U60);
-  const cumT = new Float64Array(CELLS_U60);
-  const winShortM = new Float64Array(CELLS_U60);
-  const winShortT = new Float64Array(CELLS_U60);
-  const winMidM = new Float64Array(CELLS_U60);
-  const winMidT = new Float64Array(CELLS_U60);
+  const cumM = new Float64Array(CELLS_U85);
+  const cumT = new Float64Array(CELLS_U85);
+  const winShortM = new Float64Array(CELLS_U85);
+  const winShortT = new Float64Array(CELLS_U85);
+  const winMidM = new Float64Array(CELLS_U85);
+  const winMidT = new Float64Array(CELLS_U85);
 
-  const pastGreenResonance: number[] = [];
+  const pastPureGreenMinScores: number[] = [];
   const rows: FiveNoHitRow[] = [];
   let currentRow: FiveNoHitRow | null = null;
-  let currentTriWeights60: ArrayLike<number> = new Float64Array(CELLS_U60);
-  let currentCumM = new Float64Array(CELLS_U60);
-  let currentCumT = new Float64Array(CELLS_U60);
+  let currentTriWeights85: ArrayLike<number> = new Float64Array(CELLS_U85);
+  let currentCumM = new Float64Array(CELLS_U85);
+  let currentCumT = new Float64Array(CELLS_U85);
 
   for (let t = 0; t <= totalDraws; t++) {
     let cellsAtT: number[][] | null = null;
@@ -1102,12 +1001,19 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
       for (let x = 1; x <= 49; x++) lag[x] = lastSeen[x] < 0 ? 99 : t - lastSeen[x];
       const tailGap = Array.from({length: 10}, (_, k) => (lastTail[k] < 0 ? 99 : t - 1 - lastTail[k]));
       const waveGap = Array.from({length: 6}, (_, k) => (lastWave[k] < 0 ? 99 : t - 1 - lastWave[k]));
+      const zodGap = Array.from({length: 12}, (_, k) => (lastZod[k] < 0 ? 99 : t - 1 - lastZod[k]));
 
-      // Symmetric 7-position drop-order two-draw tail difference collision counts
       const tdCnt = new Int32Array(10);
       for (let p = 0; p < 7; p++) {
         tdCnt[Math.abs(tailOf(d1.numbers[p]) - tailOf(d2.numbers[p]))] += 1;
       }
+
+      const d1Odds = d1.numbers.filter(b => b % 2 === 1).length;
+      const oddDom = d1Odds >= 5 ? 1 : d1Odds <= 2 ? 0 : -1;
+      const d123Big = [...d1.numbers, ...d2.numbers, ...d3.numbers].filter(b => b >= 25).length;
+      const bigDom = d123Big >= 13 ? 1 : d123Big <= 8 ? 0 : -1;
+      const m3Cnt = [0, 0, 0];
+      for (const b of d1.numbers) m3Cnt[b % 3] += 1;
 
       const ctx: SpContext = {
         s1,
@@ -1125,8 +1031,13 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
         lag,
         tailGap,
         waveGap,
+        zodGap,
+        f5: new Int32Array(freq5),
         f20: new Int32Array(freq20),
         tdCnt,
+        oddDom,
+        bigDom,
+        m3Cnt,
         tailDiff12: Math.abs(t1 - t2),
         tailDiff23: Math.abs(t2 - t3),
         tailSum12: (t1 + t2) % 10,
@@ -1137,216 +1048,165 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
 
       cellsAtT = new Array(50);
       for (let x = 1; x <= 49; x++) {
-        cellsAtT[x] = getBallCells60(x, ctx);
+        cellsAtT[x] = getBallCells85(x, ctx);
       }
 
       if (t >= FIVE_NO_HIT_WARMUP) {
         const isUpcoming = t === totalDraws;
 
-        // 1. Unit60 (60-dim with drop-order 7-pos tail-diff) & Unit56 (56-dim for pure green-light tab)
-        const wTri60 = buildTriWinUnitVec(winShortM, winShortT, winMidM, winMidT, cumM, cumT, CELLS_U60);
-        const wTri56 = buildTriWinUnitVec(winShortM, winShortT, winMidM, winMidT, cumM, cumT, CELLS_U56);
+        // 1. Unit85 (primary every-draw), Unit79 (0-formula every-draw), Unit65 (0-formula green sniper)
+        const wTri65 = buildTriWinUnitVec(winShortM, winShortT, winMidM, winMidT, cumM, cumT, CELLS_U65);
+        const wTri79 = buildTriWinUnitVec(winShortM, winShortT, winMidM, winMidT, cumM, cumT, CELLS_U79);
+        const wTri85 = buildTriWinUnitVec(winShortM, winShortT, winMidM, winMidT, cumM, cumT, CELLS_U85);
 
-        const u60Score = new Float64Array(50);
-        const u56Score = new Float64Array(50);
+        const u65Score = new Float64Array(50);
+        const u79Score = new Float64Array(50);
+        const u85Score = new Float64Array(50);
         for (let x = 1; x <= 49; x++) {
           const cells = cellsAtT[x];
-          let s56 = 0;
-          for (let i = 0; i < 14; i++) s56 += wTri56[cells[i]];
-          u56Score[x] = s56;
-          let s60 = 0;
-          for (let i = 0; i < 15; i++) s60 += wTri60[cells[i]];
-          u60Score[x] = s60;
+          let s65 = 0;
+          for (let i = 0; i < 16; i++) s65 += wTri65[cells[i]];
+          u65Score[x] = s65;
+          let s79 = 0;
+          for (let i = 0; i < 20; i++) s79 += wTri79[cells[i]];
+          u79Score[x] = s79;
+          let s85 = 0;
+          for (let i = 0; i < 21; i++) s85 += wTri85[cells[i]];
+          u85Score[x] = s85;
         }
+        const zu85 = zNormalize49(u85Score);
 
-        // 2. Exact M4 candidate pool (m4Ordered7) strictly causal
+        // 2. Primary Every-Draw Single-Bet: H90noB_MirOld2_u85
+        //    Clean 90-draw EWMA on U12 (decay=0.985, zero noisy ok1/ok2 bonus) + top-2 cold mirrors + Unit85
         const prev1Set = new Set(d1.numbers);
         const union2 = [...new Set([...d1.numbers, ...d2.numbers])];
         const reboundWaveSet = new Set<number>();
         for (let w = 0; w < 6; w++) {
           if (waveGap[w] >= 3) reboundWaveSet.add(w);
         }
-        const isReboundWave = (n: number) => reboundWaveSet.has(waveIdxOf(n));
+        const isReb = (n: number) => reboundWaveSet.has(waveIdxOf(n));
 
-        const scoreAnchors = (indices: number[], decay: number, power: number, collectDetails: boolean) => {
-          const w = new Float64Array(50);
-          const vc = new Int32Array(50);
-          const voteDetails: FiveNoHitAnchorVoteDetail[] = [];
-          for (const idx of indices) {
-            const def = ANCHOR_DEFS[idx];
-            const hitArr = anchorHitMatrix[idx];
-            const ok1 = hitArr[t - 1];
-            const ok2 = hitArr[t - 2];
-            let numW = 0;
-            let denW = 0;
-            let mult = 1;
-            for (let lg = 1; lg <= 60; lg++) {
-              numW += hitArr[t - lg] * mult;
-              denW += mult;
-              mult *= decay;
-            }
-            const ewmaAcc = numW / denW;
-            const sc = Math.max(0.05, ewmaAcc - 0.7) ** power + 0.35 * (ok1 * 0.5 + ok2 * 1);
-            const pred = def.fn(draws, t);
-            w[pred] += sc;
-            vc[pred] += 1;
-            if (collectDetails) {
-              voteDetails.push({
-                name: def.name,
-                group: def.group,
-                number: pred,
-                ewmaAcc,
-                ok1: ok1 === 1,
-                ok2: ok2 === 1,
-              });
-            }
+        const w12 = new Float64Array(50);
+        const vc12 = new Int32Array(50);
+        const voteDetails: FiveNoHitAnchorVoteDetail[] = [];
+        const u12BallSet = new Set<number>();
+        const lim90 = Math.min(90, t - 225);
+
+        for (let idx = 0; idx < U12_DEFS.length; idx++) {
+          const def = U12_DEFS[idx];
+          const hitArr = u12HitMatrix[idx];
+          let numW = 0;
+          let denW = 0;
+          let mult = 1;
+          for (let lg = 1; lg <= lim90; lg++) {
+            numW += hitArr[t - lg] * mult;
+            denW += mult;
+            mult *= 0.985;
           }
-          const order = [...ALL49].sort(
-            (a, b) =>
-              w[b] - w[a] ||
-              vc[b] - vc[a] ||
-              (prev1Set.has(a) ? 1 : 0) - (prev1Set.has(b) ? 1 : 0) ||
-              freq100[a] - freq100[b] ||
-              a - b,
-          );
-          return {order, w, vc, voteDetails};
-        };
-
-        const a23 = scoreAnchors(ALL23_ANCHOR_INDICES, 0.97, 1.5, isUpcoming);
-        const a12 = scoreAnchors(UNIFORM_ANCHOR_INDICES, 0.98, 1.0, false);
-        const mirrorPool = [...new Set(union2.map(n => 50 - n))].filter(n => !prev1Set.has(n));
-        const mirrorSorted = [...mirrorPool].sort(
-          (a, b) => ballTot[a] - ballTot[b] || freq100[a] - freq100[b] || a - b,
-        );
-        const mirrorTop2 = mirrorSorted.slice(0, 2);
-
-        const m4Algos = [
-          {
-            key: 'a23',
-            name: '23 锚点重票精英',
-            picks: a23.order.slice(0, 2),
-            details: a23.order
-              .slice(0, 2)
-              .map(n => `${String(n).padStart(2, '0')}(${a23.vc[n]}票)`)
-              .join('、'),
-          },
-          {
-            key: 'a12',
-            name: '12 满值域锚点',
-            picks: a12.order.slice(0, 2),
-            details: a12.order
-              .slice(0, 2)
-              .map(n => `${String(n).padStart(2, '0')}(${a12.vc[n]}票)`)
-              .join('、'),
-          },
-          {
-            key: 'mirror50',
-            name: '前 2 期对称镜像 (50-x)',
-            picks: mirrorTop2,
-            details: mirrorTop2
-              .map(n => `50-${String(50 - n).padStart(2, '0')}→${String(n).padStart(2, '0')}`)
-              .join('、'),
-          },
-        ];
-
-        const votes = new Int32Array(50);
-        const uniq = new Set<number>();
-        for (const slot of m4Algos) {
-          for (const n of slot.picks) {
-            votes[n] += 1;
-            uniq.add(n);
+          const ewmaAcc = denW > 0 ? numW / denW : BASE_MISS_RATE;
+          const sc = Math.max(0.05, ewmaAcc - 0.7);
+          const pred = def.fn(draws, t);
+          w12[pred] += sc;
+          vc12[pred] += 1;
+          u12BallSet.add(pred);
+          if (isUpcoming) {
+            voteDetails.push({
+              name: def.name,
+              group: def.group,
+              number: pred,
+              ewmaAcc,
+              ok1: hitArr[t - 1] === 1,
+              ok2: hitArr[t - 2] === 1,
+            });
           }
         }
-        const refPos = new Int32Array(50).fill(49);
-        a23.order.forEach((n, i) => {
-          refPos[n] = i;
-        });
-        const rankScore = (n: number) =>
-          refPos[n] + (prev1Set.has(n) ? 10 : 0) + freq100[n] * 0.35 + (isReboundWave(n) ? 60 : 0);
-        const orderedUniq = [...uniq].sort(
-          (a, b) =>
-            (isReboundWave(a) ? 1 : 0) - (isReboundWave(b) ? 1 : 0) ||
-            votes[b] - votes[a] ||
-            rankScore(a) - rankScore(b) ||
-            a - b,
-        );
-        const rest = a23.order
-          .filter(n => !uniq.has(n))
-          .sort(
-            (a, b) =>
-              (isReboundWave(a) ? 1 : 0) - (isReboundWave(b) ? 1 : 0) ||
-              rankScore(a) - rankScore(b) ||
-              a - b,
+
+        const u12Balls = [...u12BallSet];
+        let maxW12 = 0;
+        for (let x = 1; x <= 49; x++) if (w12[x] > maxW12) maxW12 = w12[x];
+        const denW12 = maxW12 || 1;
+
+        const mirrorTop2 = [...new Set(union2.map(n => 50 - n))]
+          .filter(n => !prev1Set.has(n))
+          .sort((a, b) => ballTot[a] - ballTot[b] || freq100[a] - freq100[b] || a - b)
+          .slice(0, 2);
+        const mirrorSet = new Set(mirrorTop2);
+
+        const pool = [...new Set([...u12Balls, ...mirrorTop2])];
+        const primaryScore = (x: number) =>
+          0.8 * (w12[x] / denW12) + (mirrorSet.has(x) ? 0.25 : 0) + 0.45 * zu85[x] - (isReb(x) ? 0.3 : 0);
+
+        const poolOrdered = [...pool].sort((a, b) => primaryScore(b) - primaryScore(a) || a - b);
+        if (poolOrdered.length < 7) {
+          const inPool = new Set(poolOrdered);
+          const extra = ALL49.filter(x => !inPool.has(x)).sort(
+            (a, b) => u85Score[b] - u85Score[a] || a - b,
           );
-        const m4Ordered7 = [...orderedUniq, ...rest].slice(0, 7);
-
-        // 3. Dual-Core A-Group: Rerank M4's 7 candidates with Unit60 auto-learned score!
-        const groupAOrdered7 = m4Ordered7
-          .map((n, idx) => ({n, sc: (7 - idx) * 0.22 + u60Score[n]}))
-          .sort((a, b) => b.sc - a.sc)
-          .map(o => o.n);
-        const groupAPicks5 = groupAOrdered7.slice(0, 5).sort((a, b) => a - b);
-        const groupAPicks6 = groupAOrdered7.slice(0, 6).sort((a, b) => a - b);
-        const groupAPicks7 = [...groupAOrdered7].sort((a, b) => a - b);
-        const groupAExtra6 = groupAOrdered7[5];
-        const groupAExtra7 = groupAOrdered7[6];
-
-        // 4. Disjoint Golden-3 B-Group: Pick 5 balls from Unit60 strict golden-3 excluding groupAPicks5
-        const groupBRes = pickGolden3FromScores(ctx, u60Score, new Set(groupAPicks5));
-
-        // 5. Preserved Pure 0-Anchor Unit56 Green-Light Sniper
-        const greenRes = pickGolden3FromScores(ctx, u56Score, new Set());
-        const greenResonanceScore = greenRes.picks5.reduce((acc, x) => acc + u56Score[x], 0);
-        let sniperReady = false;
-        let greenThreshold80: number | null = null;
-        let greenPercentile: number | null = null;
-        let greenSignal: FiveNoHitSignalLevel = 'neutral';
-
-        if (pastGreenResonance.length >= FIVE_NO_HIT_SNIPER_MIN_HIST) {
-          sniperReady = true;
-          const win = pastGreenResonance.slice(-FIVE_NO_HIT_SNIPER_ROLLING_WIN).sort((a, b) => a - b);
-          greenThreshold80 = win[Math.floor(win.length * FIVE_NO_HIT_SNIPER_QUANTILE)];
-          const threshold33 = win[Math.floor(win.length * 0.33)];
-          let below = 0;
-          for (const v of win) if (v <= greenResonanceScore) below += 1;
-          greenPercentile = Math.round((below / win.length) * 100);
-          if (greenResonanceScore >= greenThreshold80) greenSignal = 'green';
-          else if (greenResonanceScore < threshold33) greenSignal = 'skip';
-          else greenSignal = 'neutral';
+          for (const x of extra) {
+            poolOrdered.push(x);
+            if (poolOrdered.length >= 7) break;
+          }
         }
 
-        // Build plain-Chinese ball infos for all shown balls
+        const ordered7 = poolOrdered.slice(0, 7);
+        const core5 = ordered7.slice(0, 5);
+        const extra6 = ordered7[5];
+        const extra7 = ordered7[6];
+        const picks5 = [...core5].sort((a, b) => a - b);
+        const picks6 = [...core5, extra6].sort((a, b) => a - b);
+        const picks7 = [...ordered7].sort((a, b) => a - b);
+
+        // 3. Secondary Tab 1: 0-Formula Pure Rules Every-Draw (Unit79 Golden-3)
+        const pureEveryRes = pickGolden3FromScores(ctx, u79Score);
+
+        // 4. Secondary Tab 2: 0-Formula Pure Green-Light Sniper (Unit65 Golden-3, minU Top20%)
+        const pureGreenRes = pickGolden3FromScores(ctx, u65Score);
+        const pureGreenMinScore = Math.min(...pureGreenRes.picks5.map(x => u65Score[x]));
+        const pureGreenGate = classifySignal(pureGreenMinScore, pastPureGreenMinScores);
+
+        // Build plain-Chinese ball infos
         const relevantBalls = new Set<number>([
-          ...groupAOrdered7,
-          ...groupBRes.picks5,
-          ...greenRes.ordered7,
+          ...ordered7,
+          ...pureEveryRes.ordered7,
+          ...pureGreenRes.ordered7,
         ]);
         const ballInfos: Record<number, FiveNoHitBallInfo> = {};
         for (const x of relevantBalls) {
           const contribs = cellsAtT[x]
-            .map(cell => ({cell, weight: wTri60[cell], label: shortTagForCell(cell, x, ctx)}))
+            .map(cell => ({cell, weight: wTri85[cell], label: shortTagForCell(cell, x, ctx)}))
             .filter((item): item is {cell: number; weight: number; label: string} => item.label !== null)
             .sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
 
           const posTags = contribs
-            .filter(item => item.weight >= 0.04)
+            .filter(item => item.weight >= 0.035)
             .slice(0, 2)
             .map(item => ({label: item.label, tone: 'good' as const}));
           const negTags = contribs
-            .filter(item => item.weight <= -0.05)
+            .filter(item => item.weight <= -0.045)
             .slice(0, 1)
             .map(item => ({label: `防${item.label}`, tone: 'warn' as const}));
+
           const tags: Array<{label: string; tone: 'good' | 'warn' | 'neutral'}> = [...posTags, ...negTags];
-          if (votes[x] >= 2) tags.unshift({label: '锚点共振', tone: 'good'});
+          if (vc12[x] >= 2) tags.unshift({label: `${vc12[x]}路共振`, tone: 'good'});
+          else if (mirrorSet.has(x) && vc12[x] === 0) tags.unshift({label: '冷镜像', tone: 'good'});
           if (tags.length === 0) tags.push({label: `遗${ctx.lag[x]}期`, tone: 'neutral'});
 
           const col = standardColorForNumber(x)!;
+          const zx = zIdxOf(x, zMap);
           ballInfos[x] = {
             number: x,
-            u60Score: u60Score[x],
+            u85Score: u85Score[x],
+            u79Score: u79Score[x],
+            u65Score: u65Score[x],
+            totalScore: primaryScore(x),
+            inU12: u12BallSet.has(x),
+            u12Votes: vc12[x],
+            inMirror: mirrorSet.has(x),
             lag: ctx.lag[x],
+            freq5: ctx.f5[x],
             freq20: ctx.f20[x],
-            zodiac: ZODIACS[zIdxOf(x, zMap)],
+            zodiac: ZODIACS[zx],
+            zodiacGap: ctx.zodGap[zx],
             color: col,
             wave: halfWaveLabelOf(x, col),
             tailDiffHits: tdCnt[tailOf(x)],
@@ -1368,6 +1228,20 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
         };
 
         const excludedRecent3Numbers = ALL49.filter(x => ctx.lag[x] <= 3);
+        const oddMomentumLabel =
+          oddDom === 1
+            ? `上期单偏热(${d1Odds}单) → 双数更不易开`
+            : oddDom === 0
+              ? `上期双偏热(${7 - d1Odds}双) → 单数更不易开`
+              : `上期单双均衡(${d1Odds}单${7 - d1Odds}双)`;
+        const bigMomentumLabel =
+          bigDom === 1
+            ? `近3期大数热(${d123Big}/21) → 小数更不易开`
+            : bigDom === 0
+              ? `近3期小数热(${21 - d123Big}/21) → 大数更不易开`
+              : `近3期大小均衡(${d123Big}大/${21 - d123Big}小)`;
+        const hotMod3Classes = [0, 1, 2].filter(r => m3Cnt[r] >= 4);
+
         const dropBrief: FiveNoHitDropBrief = {
           s1: makeSpItem(d1),
           s2: makeSpItem(d2),
@@ -1379,78 +1253,92 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
             .filter(item => item.count >= 3)
             .sort((a, b) => b.count - a.count || a.tail - b.tail),
           goldTails: Array.from({length: 10}, (_, tl) => tl).filter(tl => ctx.tailGap[tl] === 3),
+          coldZodiacs: ZODIACS.map((zodiac, zi) => ({zodiac, gap: ctx.zodGap[zi]}))
+            .filter(item => item.gap >= 4)
+            .sort((a, b) => b.gap - a.gap),
           reboundWaves: HALF_WAVE_CLASSES.map((cls, wi) => ({label: cls.label, gap: ctx.waveGap[wi]})).filter(
             w => w.gap >= 3,
           ),
+          oddMomentumLabel,
+          bigMomentumLabel,
+          hotMod3Classes,
+          mirrorTop2,
+          u12PoolCount: u12Balls.length,
           excludedRecent3Count: excludedRecent3Numbers.length,
           excludedRecent3Numbers,
         };
 
         const actual = isUpcoming ? null : draws[t].numbers;
         const actSet = actual ? new Set(actual) : null;
-        const appearedA5 = actSet ? groupAPicks5.filter(n => actSet.has(n)) : [];
-        const appearedB5 = actSet ? groupBRes.picks5.filter(n => actSet.has(n)) : [];
-        const hitA5 = actSet ? appearedA5.length === 0 : null;
-        const hitA6 = actSet ? groupAPicks6.every(n => !actSet.has(n)) : null;
-        const hitA7 = actSet ? groupAPicks7.every(n => !actSet.has(n)) : null;
-        const hitB5 = actSet ? appearedB5.length === 0 : null;
-        const hedgeWinCount: 0 | 1 | 2 | null =
-          hitA5 !== null && hitB5 !== null ? (((hitA5 ? 1 : 0) + (hitB5 ? 1 : 0)) as 0 | 1 | 2) : null;
 
-        const greenAppeared5 = actSet ? greenRes.picks5.filter(n => actSet.has(n)) : [];
-        const greenHit5 = actSet ? greenAppeared5.length === 0 : null;
-        const greenHit6 = actSet ? greenRes.picks6.every(n => !actSet.has(n)) : null;
-        const greenHit7 = actSet ? greenRes.picks7.every(n => !actSet.has(n)) : null;
+        const appeared5 = actSet ? picks5.filter(n => actSet.has(n)) : [];
+        const hit5 = actSet ? appeared5.length === 0 : null;
+        const hit6 = actSet ? picks6.every(n => !actSet.has(n)) : null;
+        const hit7 = actSet ? picks7.every(n => !actSet.has(n)) : null;
+
+        const pureEveryAppeared5 = actSet ? pureEveryRes.picks5.filter(n => actSet.has(n)) : [];
+        const pureEveryHit5 = actSet ? pureEveryAppeared5.length === 0 : null;
+        const pureEveryHit6 = actSet ? pureEveryRes.picks6.every(n => !actSet.has(n)) : null;
+        const pureEveryHit7 = actSet ? pureEveryRes.picks7.every(n => !actSet.has(n)) : null;
+
+        const pureGreenAppeared5 = actSet ? pureGreenRes.picks5.filter(n => actSet.has(n)) : [];
+        const pureGreenHit5 = actSet ? pureGreenAppeared5.length === 0 : null;
+        const pureGreenHit6 = actSet ? pureGreenRes.picks6.every(n => !actSet.has(n)) : null;
+        const pureGreenHit7 = actSet ? pureGreenRes.picks7.every(n => !actSet.has(n)) : null;
 
         const row: FiveNoHitRow = {
           year: isUpcoming ? target.year : draws[t].year,
           No: isUpcoming ? target.No : draws[t].No,
           actual,
           warmupReady: true,
-          groupAPicks5,
-          groupAPicks6,
-          groupAPicks7,
-          groupAExtra6,
-          groupAExtra7,
-          groupAOrdered7,
-          groupBPicks5: groupBRes.picks5,
-          groupBBands: groupBRes.bands,
-          m4RawAlgos: m4Algos,
-          sniperReady,
-          greenSignal,
-          greenResonanceScore,
-          greenThreshold80,
-          greenPercentile,
-          greenPicks5: greenRes.picks5,
-          greenPicks6: greenRes.picks6,
-          greenPicks7: greenRes.picks7,
-          greenExtra6: greenRes.extra6,
-          greenExtra7: greenRes.extra7,
-          greenBands: greenRes.bands,
+          picks5,
+          picks6,
+          picks7,
+          extra6,
+          extra7,
+          ordered7,
+          pureEveryPicks5: pureEveryRes.picks5,
+          pureEveryPicks6: pureEveryRes.picks6,
+          pureEveryPicks7: pureEveryRes.picks7,
+          pureEveryExtra6: pureEveryRes.extra6,
+          pureEveryExtra7: pureEveryRes.extra7,
+          pureEveryBands: pureEveryRes.bands,
+          sniperReady: pureGreenGate.ready,
+          pureGreenSignal: pureGreenGate.signal,
+          pureGreenMinScore,
+          pureGreenThreshold80: pureGreenGate.threshold80,
+          pureGreenPercentile: pureGreenGate.percentile,
+          pureGreenPicks5: pureGreenRes.picks5,
+          pureGreenPicks6: pureGreenRes.picks6,
+          pureGreenPicks7: pureGreenRes.picks7,
+          pureGreenExtra6: pureGreenRes.extra6,
+          pureGreenExtra7: pureGreenRes.extra7,
+          pureGreenBands: pureGreenRes.bands,
           ballInfos,
           dropBrief,
-          ...(isUpcoming ? {anchorVotes: a23.voteDetails} : {}),
-          hitA5,
-          hitA6,
-          hitA7,
-          hitB5,
-          appearedA5,
-          appearedB5,
-          hedgeWinCount,
-          greenHit5,
-          greenHit6,
-          greenHit7,
-          greenAppeared5,
+          ...(isUpcoming ? {anchorVotes: voteDetails} : {}),
+          hit5,
+          hit6,
+          hit7,
+          appeared5,
+          pureEveryHit5,
+          pureEveryHit6,
+          pureEveryHit7,
+          pureEveryAppeared5,
+          pureGreenHit5,
+          pureGreenHit6,
+          pureGreenHit7,
+          pureGreenAppeared5,
         };
 
         if (isUpcoming) {
           currentRow = row;
-          currentTriWeights60 = wTri60;
+          currentTriWeights85 = wTri85;
           currentCumM = new Float64Array(cumM);
           currentCumT = new Float64Array(cumT);
         } else {
           rows.push(row);
-          pastGreenResonance.push(greenResonanceScore);
+          pastPureGreenMinScores.push(pureGreenMinScore);
         }
       }
     }
@@ -1461,8 +1349,8 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
       const actSet = new Set(draw.numbers);
 
       if (t >= 15 && cellsAtT) {
-        const cm = new Float64Array(CELLS_U60);
-        const ct = new Float64Array(CELLS_U60);
+        const cm = new Float64Array(CELLS_U85);
+        const ct = new Float64Array(CELLS_U85);
         for (let x = 1; x <= 49; x++) {
           const miss = actSet.has(x) ? 0 : 1;
           for (const cell of cellsAtT[x]) {
@@ -1478,7 +1366,7 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
         const dropMM = t - WIN_MID >= 15 ? histM[t - WIN_MID] : null;
         const dropMT = t - WIN_MID >= 15 ? histT[t - WIN_MID] : null;
 
-        for (let k = 0; k < CELLS_U60; k++) {
+        for (let k = 0; k < CELLS_U85; k++) {
           cumM[k] += cm[k];
           cumT[k] += ct[k];
           winShortM[k] += cm[k] - (dropSM ? dropSM[k] : 0);
@@ -1493,8 +1381,13 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
         lastSeen[n] = t;
         lastWave[waveIdxOf(n)] = t;
         lastTail[tailOf(n)] = t;
+        lastZod[zIdxOf(n, draw.zMap)] = t;
+        freq5[n] += 1;
         freq20[n] += 1;
         freq100[n] += 1;
+      }
+      if (t >= 5) {
+        for (const oldN of draws[t - 5].numbers) freq5[oldN] -= 1;
       }
       if (t >= 20) {
         for (const oldN of draws[t - 20].numbers) freq20[oldN] -= 1;
@@ -1508,76 +1401,88 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
   if (!currentRow) throw new Error('未能生成下一期五不中预测');
 
   const settledAll = rows.filter(r => r.actual !== null && r.warmupReady);
-  const settledGreen = settledAll.filter(r => r.sniperReady && r.greenSignal === 'green');
+  const settledPureGreen = settledAll.filter(r => r.sniperReady && r.pureGreenSignal === 'green');
 
-  const oosAllRows = settledAll.filter(r => r.year === FIVE_NO_HIT_FOCUS_YEAR && r.No >= FIVE_NO_HIT_OOS_START_NO);
-  const oosGreenRows = settledGreen.filter(r => r.year === FIVE_NO_HIT_FOCUS_YEAR && r.No >= FIVE_NO_HIT_OOS_START_NO);
-  const y3AllRows = settledAll.filter(r => r.year >= 2024);
-  const y3GreenRows = settledGreen.filter(r => r.year >= 2024);
+  const isOos = (r: FiveNoHitRow) => r.year === FIVE_NO_HIT_FOCUS_YEAR && r.No >= FIVE_NO_HIT_OOS_START_NO;
+  const isY3 = (r: FiveNoHitRow) => r.year >= 2024;
+  const isFocusYr = (r: FiveNoHitRow) => r.year === FIVE_NO_HIT_FOCUS_YEAR;
 
-  const oosDual = summarizeDual(oosAllRows, 2.1);
-  const threeYearDual = summarizeDual(y3AllRows, 2.1);
-  const oosGreen = summarizeGreen(oosGreenRows, 2.1);
-  const threeYearGreen = summarizeGreen(y3GreenRows, 2.1);
+  const oosSummary: Record<FiveNoHitViewKey, FiveNoHitViewSummary> = {
+    every: summarizeView(settledAll.filter(isOos), 'every', 2.1),
+    pureEvery: summarizeView(settledAll.filter(isOos), 'pureEvery', 2.1),
+    pureGreen: summarizeView(settledPureGreen.filter(isOos), 'pureGreen', 2.1),
+  };
+
+  const threeYearSummary: Record<FiveNoHitViewKey, FiveNoHitViewSummary> = {
+    every: summarizeView(settledAll.filter(isY3), 'every', 2.1),
+    pureEvery: summarizeView(settledAll.filter(isY3), 'pureEvery', 2.1),
+    pureGreen: summarizeView(settledPureGreen.filter(isY3), 'pureGreen', 2.1),
+  };
 
   const windowRows: FiveNoHitWindowRow[] = [
     {
       key: 'recent20',
-      label: '近 20 期 / 近 20 次绿灯',
-      dual: summarizeDual(settledAll.slice(-20), 2.1),
-      green: summarizeGreen(settledGreen.slice(-20), 2.1),
+      label: '近 20 次出手',
+      every: summarizeView(settledAll.slice(-20), 'every', 2.1),
+      pureEvery: summarizeView(settledAll.slice(-20), 'pureEvery', 2.1),
+      pureGreen: summarizeView(settledPureGreen.slice(-20), 'pureGreen', 2.1),
     },
     {
       key: 'recent50',
-      label: '近 50 期 / 近 50 次绿灯',
-      dual: summarizeDual(settledAll.slice(-50), 2.1),
-      green: summarizeGreen(settledGreen.slice(-50), 2.1),
+      label: '近 50 次出手',
+      every: summarizeView(settledAll.slice(-50), 'every', 2.1),
+      pureEvery: summarizeView(settledAll.slice(-50), 'pureEvery', 2.1),
+      pureGreen: summarizeView(settledPureGreen.slice(-50), 'pureGreen', 2.1),
     },
     {
       key: 'oos255',
       label: `近 100 期真样本外 (${FIVE_NO_HIT_FOCUS_YEAR}-${FIVE_NO_HIT_OOS_START_NO}起)`,
-      dual: oosDual,
-      green: oosGreen,
+      every: oosSummary.every,
+      pureEvery: oosSummary.pureEvery,
+      pureGreen: oosSummary.pureGreen,
     },
     {
       key: 'year2026',
       label: `${FIVE_NO_HIT_FOCUS_YEAR} 全年`,
-      dual: summarizeDual(settledAll.filter(r => r.year === FIVE_NO_HIT_FOCUS_YEAR), 2.1),
-      green: summarizeGreen(settledGreen.filter(r => r.year === FIVE_NO_HIT_FOCUS_YEAR), 2.1),
+      every: summarizeView(settledAll.filter(isFocusYr), 'every', 2.1),
+      pureEvery: summarizeView(settledAll.filter(isFocusYr), 'pureEvery', 2.1),
+      pureGreen: summarizeView(settledPureGreen.filter(isFocusYr), 'pureGreen', 2.1),
     },
     {
       key: 'threeYear',
       label: `跨年三年 (2024–${FIVE_NO_HIT_FOCUS_YEAR})`,
-      dual: threeYearDual,
-      green: threeYearGreen,
+      every: threeYearSummary.every,
+      pureEvery: threeYearSummary.pureEvery,
+      pureGreen: threeYearSummary.pureGreen,
     },
   ];
 
   const years = [...new Set(settledAll.map(r => r.year))].filter(y => y >= 2024).sort((a, b) => a - b);
   const yearRows: FiveNoHitYearRow[] = years.map(year => ({
     year,
-    dual: summarizeDual(settledAll.filter(r => r.year === year), 2.1),
-    green: summarizeGreen(settledGreen.filter(r => r.year === year), 2.1),
+    every: summarizeView(settledAll.filter(r => r.year === year), 'every', 2.1),
+    pureEvery: summarizeView(settledAll.filter(r => r.year === year), 'pureEvery', 2.1),
+    pureGreen: summarizeView(settledPureGreen.filter(r => r.year === year), 'pureGreen', 2.1),
   }));
 
-  const fullLossRuns2026 = buildRuns(
-    settledAll.filter(r => r.year === FIVE_NO_HIT_FOCUS_YEAR),
-    r => (r.hedgeWinCount === null ? null : r.hedgeWinCount === 0),
-  );
-  const greenMissRuns2026 = buildRuns(
-    settledGreen.filter(r => r.year === FIVE_NO_HIT_FOCUS_YEAR),
-    r => (r.greenHit5 === null ? null : r.greenHit5 === false),
-  );
+  const missRuns2026: Record<
+    FiveNoHitViewKey,
+    Array<{from: Issue; through: Issue; length: number; ongoing: boolean}>
+  > = {
+    every: buildMissRuns(settledAll.filter(isFocusYr), r => r.hit5),
+    pureEvery: buildMissRuns(settledAll.filter(isFocusYr), r => r.pureEveryHit5),
+    pureGreen: buildMissRuns(settledPureGreen.filter(isFocusYr), r => r.pureGreenHit5),
+  };
 
-  // Learned rules from Unit60
+  // Learned rules from Unit85
   const learnedRules: FiveNoHitLearnedRule[] = [];
-  for (let i = 0; i < CELLS_U60; i++) {
+  for (let i = 0; i < CELLS_U85; i++) {
     const desc = describeCell(i);
     learnedRules.push({
       cellIndex: i,
       category: desc.category,
       label: desc.label,
-      weight: currentTriWeights60[i],
+      weight: currentTriWeights85[i],
       allMissRate: currentCumT[i] > 0 ? currentCumM[i] / currentCumT[i] : BASE_MISS_RATE,
       sampleCount: Math.round(currentCumT[i]),
     });
@@ -1585,35 +1490,33 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
   const topPositiveRules = [...learnedRules]
     .filter(r => r.weight > 0)
     .sort((a, b) => b.weight - a.weight)
-    .slice(0, 10);
+    .slice(0, 12);
   const topNegativeRules = [...learnedRules]
     .filter(r => r.weight < 0)
     .sort((a, b) => a.weight - b.weight)
-    .slice(0, 8);
+    .slice(0, 10);
 
-  const recent20 = settledAll.slice(-20);
-  const recent20Hedge = simulateSplitHedge(
-    recent20.map(r => ({hitA: r.hitA5 === true, hitB: r.hitB5 === true})),
-    2.1,
-  );
-  let drawsSinceLastGreen = 0;
+  let drawsSinceLastPureGreen = 0;
   for (let i = settledAll.length - 1; i >= 0; i--) {
-    if (settledAll[i].sniperReady && settledAll[i].greenSignal === 'green') break;
-    drawsSinceLastGreen += 1;
+    if (settledAll[i].sniperReady && settledAll[i].pureGreenSignal === 'green') break;
+    drawsSinceLastPureGreen += 1;
   }
 
+  const r20All = settledAll.slice(-20);
+  const r20Green = settledPureGreen.slice(-20);
+
   const executionGuide: FiveNoHitExecutionGuide = {
-    recent20Count: recent20.length,
-    recent20NoLoss: recent20Hedge.bothHit + recent20Hedge.oneHit,
-    recent20BothHit: recent20Hedge.bothHit,
-    recent20FullLoss: recent20Hedge.bothMiss,
-    recent20HedgeNet210: recent20Hedge.netAtOdds,
-    recent20AHits5: recent20.filter(r => r.hitA5 === true).length,
-    currentNoLossStreak: threeYearDual.hedge.currentNoLoss ?? 0,
-    currentFullLossStreak: threeYearDual.hedge.currentFullLoss ?? 0,
-    currentAHitStreak: threeYearDual.groupA5.currentHit ?? 0,
-    drawsSinceLastGreen,
-    greenSignal: currentRow.greenSignal,
+    pureGreenSignal: currentRow.pureGreenSignal,
+    drawsSinceLastPureGreen,
+    recent20EveryCount: r20All.length,
+    recent20EveryHits: r20All.filter(r => r.hit5 === true).length,
+    recent20PureEveryCount: r20All.length,
+    recent20PureEveryHits: r20All.filter(r => r.pureEveryHit5 === true).length,
+    recent20PureGreenCount: r20Green.length,
+    recent20PureGreenHits: r20Green.filter(r => r.pureGreenHit5 === true).length,
+    currentEveryHitStreak: threeYearSummary.every.k5.currentHit ?? 0,
+    currentPureEveryHitStreak: threeYearSummary.pureEvery.k5.currentHit ?? 0,
+    currentPureGreenHitStreak: threeYearSummary.pureGreen.k5.currentHit ?? 0,
   };
 
   const canRecordForward =
@@ -1641,14 +1544,11 @@ export function buildFiveNoHit(input: unknown): FiveNoHitResult {
     current: currentRow,
     topPositiveRules,
     topNegativeRules,
-    oosDual,
-    threeYearDual,
-    oosGreen,
-    threeYearGreen,
+    oosSummary,
+    threeYearSummary,
     windowRows,
     yearRows,
     executionGuide,
-    fullLossRuns2026,
-    greenMissRuns2026,
+    missRuns2026,
   };
 }

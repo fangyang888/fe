@@ -107,6 +107,26 @@ export type FusionModePicks = {
   picks: number[]; // sorted ascending (36 numbers)
   excluded: number[]; // ordered by elimination strength (13 numbers)
   excludedTags: Record<number, FusionKillTag[]>;
+  allKillNumbers: number[]; // sorted ascending deduplicated union of active kill sources
+  filteredOutDuplicates: number[]; // numbers in 36 picks overlapping with active kill sources
+  filteredTags: Record<number, FusionKillTag[]>;
+  pureFinalPicks: number[]; // sorted ascending: picks minus allKillNumbers (0-vote pure picks)
+};
+
+export type FusionPureMetricSummary = {
+  count: number;
+  hits: number;
+  misses: number;
+  hitRate: number;
+  avgPickCount: number;
+  minPickCount: number;
+  maxPickCount: number;
+  randomBaseline: number;
+  edge: number;
+  roi47: number;
+  roi485: number;
+  longestMiss: number | null;
+  longestHit: number | null;
 };
 
 export type FusionRow = {
@@ -126,7 +146,7 @@ export type FusionRow = {
   signals: FusionSignals;
   modes: Record<FusionModeKey, FusionModePicks>;
   mid15Picks: number[]; // baseline 36 numbers from pure mid15Deov
-  hits: Record<FusionModeKey | 'mid15', boolean | null>;
+  hits: Record<FusionModeKey | 'mid15' | 'pureFull5' | 'pureStat4', boolean | null>;
   ballDetails?: FusionBallDetail[];
 };
 
@@ -202,6 +222,17 @@ export type FusionPick36Result = {
   focusFullStreaks: Record<FusionModeKey, FusionStreakSummary>;
   windowRows: FusionWindowRow[];
   yearRows: FusionYearRow[];
+  pureSummary: Record<
+    FusionModeKey,
+    {
+      focusFull: FusionPureMetricSummary;
+      oos: FusionPureMetricSummary;
+      focusYear: FusionPureMetricSummary;
+      recent50: FusionPureMetricSummary;
+      recent20: FusionPureMetricSummary;
+      threeYear: FusionPureMetricSummary;
+    }
+  >;
   anchorHealth: {
     window: number;
     combinedCount: number;
@@ -427,6 +458,51 @@ function summarize(rows: FusionRow[], key: FusionModeKey | 'mid15'): FusionMetri
     edge: count > 0 ? hitRate - FUSION_RANDOM_BASELINE : 0,
     roi47: count > 0 ? (hitRate * 47) / FUSION_PICK_COUNT - 1 : 0,
     roi485: count > 0 ? (hitRate * 48.5) / FUSION_PICK_COUNT - 1 : 0,
+  };
+}
+
+function summarizePure(rows: FusionRow[], mode: FusionModeKey): FusionPureMetricSummary {
+  const hitKey = mode === 'full5' ? 'pureFull5' : 'pureStat4';
+  const settled = rows.filter(r => r.actual !== null && r.windowComplete && r.hits[hitKey] !== null);
+  const count = settled.length;
+  let hits = 0;
+  let totalBalls = 0;
+  let minPickCount = Infinity;
+  let maxPickCount = 0;
+  for (const r of settled) {
+    if (r.hits[hitKey] === true) hits += 1;
+    const k = r.modes[mode].pureFinalPicks.length;
+    totalBalls += k;
+    if (k < minPickCount) minPickCount = k;
+    if (k > maxPickCount) maxPickCount = k;
+  }
+  const hitRate = count > 0 ? hits / count : 0;
+  const avgPickCount = count > 0 ? totalBalls / count : 0;
+  const randomBaseline = avgPickCount / 49;
+  const missStreak = summarizeMissStreaks(
+    settled,
+    r => r.hits[hitKey] === true,
+    r => r.windowComplete && r.hits[hitKey] !== null,
+  );
+  const hitStreak = summarizeHitStreaks(
+    settled,
+    r => r.hits[hitKey] === true,
+    r => r.windowComplete && r.hits[hitKey] !== null,
+  );
+  return {
+    count,
+    hits,
+    misses: count - hits,
+    hitRate,
+    avgPickCount,
+    minPickCount: count > 0 ? minPickCount : 0,
+    maxPickCount: count > 0 ? maxPickCount : 0,
+    randomBaseline,
+    edge: count > 0 ? hitRate - randomBaseline : 0,
+    roi47: totalBalls > 0 ? (hits * 47 - totalBalls) / totalBalls : 0,
+    roi485: totalBalls > 0 ? (hits * 48.5 - totalBalls) / totalBalls : 0,
+    longestMiss: missStreak.eligibleCount ? missStreak.longest : null,
+    longestHit: hitStreak.eligibleCount ? hitStreak.longest : null,
   };
 }
 
@@ -657,7 +733,32 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
           ? tagsByBall[n]
           : tagsByBall[n].filter(tag => tag !== 'anchor');
       }
-      return {picks, excluded, excludedTags};
+
+      const activeKillSet = new Set<number>([
+        ...(includeAnchorTag ? anchorSet : []),
+        ...zodiacSet,
+        ...waveSet,
+        ...headSet,
+      ]);
+      const allKillNumbers = [...activeKillSet].sort((a, b) => a - b);
+      const filteredOutDuplicates = picks.filter(n => activeKillSet.has(n));
+      const filteredTags: Record<number, FusionKillTag[]> = {};
+      for (const n of filteredOutDuplicates) {
+        filteredTags[n] = includeAnchorTag
+          ? tagsByBall[n]
+          : tagsByBall[n].filter(tag => tag !== 'anchor');
+      }
+      const pureFinalPicks = picks.filter(n => !activeKillSet.has(n));
+
+      return {
+        picks,
+        excluded,
+        excludedTags,
+        allKillNumbers,
+        filteredOutDuplicates,
+        filteredTags,
+        pureFinalPicks,
+      };
     };
 
     const full5Mode = buildModePicks(full5Order, true);
@@ -670,6 +771,8 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       full5: special !== null && windowComplete ? full5Mode.picks.includes(special) : null,
       stat4: special !== null && windowComplete ? stat4Mode.picks.includes(special) : null,
       mid15: special !== null && windowComplete ? mid15Picks.includes(special) : null,
+      pureFull5: special !== null && windowComplete ? full5Mode.pureFinalPicks.includes(special) : null,
+      pureStat4: special !== null && windowComplete ? stat4Mode.pureFinalPicks.includes(special) : null,
     };
 
     let ballDetails: FusionBallDetail[] | undefined;
@@ -880,6 +983,24 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     },
     windowRows,
     yearRows,
+    pureSummary: {
+      full5: {
+        focusFull: summarizePure(focusFullRows, 'full5'),
+        oos: summarizePure(oosRows, 'full5'),
+        focusYear: summarizePure(focusYearRows, 'full5'),
+        recent50: summarizePure(focusYearRows.slice(-50), 'full5'),
+        recent20: summarizePure(focusYearRows.slice(-20), 'full5'),
+        threeYear: summarizePure(threeYearRows.length > 0 ? threeYearRows : settledAll, 'full5'),
+      },
+      stat4: {
+        focusFull: summarizePure(focusFullRows, 'stat4'),
+        oos: summarizePure(oosRows, 'stat4'),
+        focusYear: summarizePure(focusYearRows, 'stat4'),
+        recent50: summarizePure(focusYearRows.slice(-50), 'stat4'),
+        recent20: summarizePure(focusYearRows.slice(-20), 'stat4'),
+        threeYear: summarizePure(threeYearRows.length > 0 ? threeYearRows : settledAll, 'stat4'),
+      },
+    },
     anchorHealth: {
       window: FUSION_ANCHOR_HEALTH_WINDOW,
       combinedCount: anchorRecent.length,

@@ -23,6 +23,7 @@ type LedgerRow = {
   settledAt: string | null;
   picks: number[];
   excluded: number[];
+  pureFinalPicks: number[] | null;
   signalSummary: {
     anchors: number[];
     zodiacs: string[];
@@ -32,6 +33,7 @@ type LedgerRow = {
   actual: number[] | null;
   special: number | null;
   hit: boolean | null;
+  pureHit: boolean | null;
   revised: boolean;
 };
 
@@ -44,6 +46,12 @@ type LedgerModeStats = {
   pendingCount: number;
   roi47: number;
   roi485: number;
+  pureCount?: number;
+  pureHitCount?: number;
+  pureHitRate?: number;
+  pureAvgPickCount?: number;
+  pureRoi47?: number;
+  pureRoi485?: number;
   currentMissStreak: number | null;
   longestMissStreak: number | null;
   currentHitStreak: number | null;
@@ -112,14 +120,33 @@ function DashboardBody({
   const [odds, setOdds] = useState<number>(48.5);
   const [filter, setFilter] = useState<'year2026' | 'focus151' | 'oos276' | 'failures' | 'all'>('focus151');
   const [limit, setLimit] = useState(35);
-  const [copiedType, setCopiedType] = useState<'picks' | 'excluded' | null>(null);
+  const [copiedType, setCopiedType] = useState<'picks' | 'excluded' | 'pureFinal' | null>(null);
 
   const otherMode: FusionModeKey = mode === 'full5' ? 'stat4' : 'full5';
   const modeTitle = mode === 'full5' ? '全 5 路融合（含 5 锚点）' : '纯统计 4 路（不含 5 锚点）';
   const current = data.current;
-  const currentPicks = current.modes[mode].picks;
-  const currentExcluded = current.modes[mode].excluded;
-  const currentExcludedTags = current.modes[mode].excludedTags;
+  const currentModePicks = current.modes[mode];
+  const currentPicks = currentModePicks.picks;
+  const currentExcluded = currentModePicks.excluded;
+  const currentExcludedTags = currentModePicks.excludedTags;
+  const currentAllKills = currentModePicks.allKillNumbers;
+  const currentFilteredDups = currentModePicks.filteredOutDuplicates;
+  const currentFilteredTags = currentModePicks.filteredTags;
+  const currentPureFinal = currentModePicks.pureFinalPicks;
+  const pureStats = data.pureSummary[mode];
+
+  const zodiacSummaryText = useMemo(() => {
+    const {a6Mid, a3Mid, adaptivePos3} = current.signals.zodiacSources;
+    const parts: string[] = [];
+    if (a6Mid && a3Mid && a6Mid === a3Mid) {
+      parts.push(`${a6Mid}（A6/A3同选）`);
+    } else {
+      if (a6Mid) parts.push(`${a6Mid}（A6位2）`);
+      if (a3Mid) parts.push(`${a3Mid}（A3位2）`);
+    }
+    if (adaptivePos3) parts.push(`${adaptivePos3}（自适应位3）`);
+    return parts.join('、') || '—';
+  }, [current.signals.zodiacSources]);
 
   const focusFull = data.focusFullSummary[mode];
   const oos = data.oosSummary[mode];
@@ -143,7 +170,7 @@ function DashboardBody({
     });
   }, [data.rows, data.focusYear, filter, mode]);
 
-  const handleCopy = async (numbers: number[], type: 'picks' | 'excluded') => {
+  const handleCopy = async (numbers: number[], type: 'picks' | 'excluded' | 'pureFinal') => {
     const text = numbers.map(pad2).join(' ');
     try {
       await navigator.clipboard.writeText(text);
@@ -245,6 +272,29 @@ function DashboardBody({
             </div>
           </div>
 
+          <div className="fp36-source-strip" aria-label="本期 4 路杀码源头速览">
+            <span className={`fp36-source-chip ${mode === 'stat4' ? 'is-dim' : ''}`}>
+              <b>5 锚点</b>
+              <code>[{current.signals.anchorNumbers.map(pad2).join(', ')}]</code>
+            </span>
+            <span className="fp36-source-chip">
+              <b>3 肖高亮</b>
+              <code>{zodiacSummaryText}</code>
+            </span>
+            <span className="fp36-source-chip">
+              <b>C6 半波</b>
+              <code>{current.signals.waveLabel}</code>
+            </span>
+            <span className="fp36-source-chip">
+              <b>H1 半头</b>
+              <code>{current.signals.headLabel}</code>
+            </span>
+            <span className="fp36-source-chip">
+              <b>去重总杀码</b>
+              <code>{currentAllKills.length} 码</code>
+            </span>
+          </div>
+
           <div className="fp36-block-label">
             <span>保留号码（36 码 · 按号升序）</span>
             <small>按杀码票数由少到多，同票按 15 期中频排位优先</small>
@@ -321,6 +371,110 @@ function DashboardBody({
         </aside>
       </section>
 
+      {/* 1.5 过滤重复后的最终纯净结果（36码剔除所有4路杀码源头重叠号） */}
+      <section className="pso-panel fp36-final-panel" aria-labelledby="fp36-final-heading">
+        <div className="fp36-final-head">
+          <div>
+            <span className="pso-eyebrow">
+              第 {periodText(data.target)} 期 · 去重过滤最终结果 · 0 杀票纯净池
+            </span>
+            <h2 id="fp36-final-heading">
+              最终结果（过滤重复后 · 共 {currentPureFinal.length} 码）
+            </h2>
+            <p className="pso-muted">
+              将上方「推荐保留 36 码」与「4 路杀码源头全部覆盖号码（去重共 {currentAllKills.length} 码）」再次比对，剔除所有重叠号码后得到的最纯净保留集合。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="fp36-copy-btn"
+            onClick={() => void handleCopy(currentPureFinal, 'pureFinal')}
+          >
+            {copiedType === 'pureFinal'
+              ? `已复制最终 ${currentPureFinal.length} 码 ✓`
+              : `一键复制最终 ${currentPureFinal.length} 码`}
+          </button>
+        </div>
+
+        <div className="fp36-filtered-row">
+          <span>
+            从 36 码中过滤掉与 4 路杀码重复的 <b>{currentFilteredDups.length} 码</b>：
+          </span>
+          {currentFilteredDups.length > 0 ? (
+            currentFilteredDups.map(num => {
+              const tags = currentFilteredTags[num] ?? [];
+              return (
+                <span key={num} className="fp36-dup-pill">
+                  {pad2(num)}
+                  <small>({tags.map(t => TAG_LABEL[t]).join('+') || '杀'})</small>
+                </span>
+              );
+            })
+          ) : (
+            <span className="pso-muted">本期 36 码与 4 路杀码零重叠，无需二次过滤。</span>
+          )}
+        </div>
+
+        <div className="fp36-picks-grid" role="group" aria-label={`过滤重复后的最终 ${currentPureFinal.length} 个号码`}>
+          {currentPureFinal.map(num => (
+            <span key={num} className={`fp36-ball ${colorClass(ballColorMap.get(num))}`}>
+              {pad2(num)}
+            </span>
+          ))}
+        </div>
+
+        <div className="fp36-final-kpis" aria-label="过滤重复后最终结果历史回测指标">
+          <div className="fp36-final-kpi">
+            <span>{data.focusYear} 融合段 (151期起)</span>
+            <strong>{pct(pureStats.focusFull.hitRate, pureStats.focusFull.count)}</strong>
+            <small>
+              {pureStats.focusFull.hits}/{pureStats.focusFull.count} · 均 {pureStats.focusFull.avgPickCount.toFixed(1)} 码 · 超随机{' '}
+              {signedPct(pureStats.focusFull.edge, pureStats.focusFull.count)}
+            </small>
+            <small>
+              最长连错 {streakText(pureStats.focusFull.longestMiss)} · 48.5倍ROI{' '}
+              {signedPct(pureStats.focusFull.roi485, pureStats.focusFull.count)}
+            </small>
+          </div>
+          <div className="fp36-final-kpi">
+            <span>{data.focusYear} 样本外 (276期起)</span>
+            <strong>{pct(pureStats.oos.hitRate, pureStats.oos.count)}</strong>
+            <small>
+              {pureStats.oos.hits}/{pureStats.oos.count} · 均 {pureStats.oos.avgPickCount.toFixed(1)} 码 · 超随机{' '}
+              {signedPct(pureStats.oos.edge, pureStats.oos.count)}
+            </small>
+            <small>
+              最长连错 {streakText(pureStats.oos.longestMiss)} · 48.5倍ROI{' '}
+              {signedPct(pureStats.oos.roi485, pureStats.oos.count)}
+            </small>
+          </div>
+          <div className="fp36-final-kpi">
+            <span>近 50 期 / 近 20 期</span>
+            <strong>{pct(pureStats.recent50.hitRate, pureStats.recent50.count)}</strong>
+            <small>
+              近50期 {pureStats.recent50.hits}/{pureStats.recent50.count} · 近20期{' '}
+              {pct(pureStats.recent20.hitRate, pureStats.recent20.count)} ({pureStats.recent20.hits}/
+              {pureStats.recent20.count})
+            </small>
+            <small>
+              近50期最长连错 {streakText(pureStats.recent50.longestMiss)}
+            </small>
+          </div>
+          <div className="fp36-final-kpi">
+            <span>跨年三年 (2024–{data.focusYear})</span>
+            <strong>{pct(pureStats.threeYear.hitRate, pureStats.threeYear.count)}</strong>
+            <small>
+              {pureStats.threeYear.hits}/{pureStats.threeYear.count} · 均 {pureStats.threeYear.avgPickCount.toFixed(1)} 码 · 超随机{' '}
+              {signedPct(pureStats.threeYear.edge, pureStats.threeYear.count)}
+            </small>
+            <small>
+              47倍ROI {signedPct(pureStats.threeYear.roi47, pureStats.threeYear.count)} · 48.5倍ROI{' '}
+              {signedPct(pureStats.threeYear.roi485, pureStats.threeYear.count)}
+            </small>
+          </div>
+        </div>
+      </section>
+
       {/* 2. 真前瞻实战留档战绩（后端不可变落盘） */}
       <section className="pso-panel fp36-ledger-panel" aria-labelledby="fp36-ledger-heading">
         <div className="fp36-ledger-head">
@@ -373,13 +527,18 @@ function DashboardBody({
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
-                <span>对照模式实战胜率</span>
-                <strong>{liveOther && liveOther.count > 0 ? pct(liveOther.hitRate) : '—'}</strong>
+                <span>最终纯净结果实战</span>
+                <strong>
+                  {liveMode.pureCount && liveMode.pureCount > 0
+                    ? pct(liveMode.pureHitRate ?? 0)
+                    : liveOther && liveOther.count > 0
+                      ? pct(liveOther.hitRate)
+                      : '待结算'}
+                </strong>
                 <small>
-                  {otherMode === 'full5' ? '全 5 路' : '纯统计 4 路'}
-                  {liveOther && liveOther.count > 0
-                    ? ` ${liveOther.hitCount}/${liveOther.count}`
-                    : ` · 待开奖 ${liveOther?.pendingCount ?? 0} 期`}
+                  {liveMode.pureCount && liveMode.pureCount > 0
+                    ? `命中 ${liveMode.pureHitCount}/${liveMode.pureCount} · 均 ${(liveMode.pureAvgPickCount ?? 0).toFixed(1)} 码`
+                    : `${otherMode === 'full5' ? '全 5 路' : '纯统计 4 路'}对照 · 待开奖 ${liveOther?.pendingCount ?? 0} 期`}
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
@@ -414,7 +573,8 @@ function DashboardBody({
                         <th>当期排除 13 码</th>
                         <th>信号摘要</th>
                         <th>开奖特码</th>
-                        <th>全 5 路结果</th>
+                        <th>全 5 路 (36码)</th>
+                        <th>最终纯净</th>
                         <th>纯统计 4 路</th>
                       </tr>
                     </thead>
@@ -450,6 +610,18 @@ function DashboardBody({
                               ) : (
                                 <span className={full5Row.hit ? 'pso-ok' : 'pso-bad'}>
                                   {full5Row.hit ? '命中' : '未中'}
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              {row.pureHit === null || row.pureHit === undefined ? (
+                                <span className="azo-pending">
+                                  {row.pureFinalPicks ? `${row.pureFinalPicks.length}码·待开` : '—'}
+                                </span>
+                              ) : (
+                                <span className={row.pureHit ? 'pso-ok' : 'pso-bad'}>
+                                  {row.pureHit ? '命中' : '未中'}
+                                  {row.pureFinalPicks ? `(${row.pureFinalPicks.length}码)` : ''}
                                 </span>
                               )}
                             </td>
@@ -852,7 +1024,8 @@ function DashboardBody({
                 <th>3 肖高亮</th>
                 <th>半波 / 半头</th>
                 <th>排除的 13 码（红标=误杀特码）</th>
-                <th>{mode === 'full5' ? '全 5 路' : '纯统计 4 路'}</th>
+                <th>{mode === 'full5' ? '36 码' : '4 路 36 码'}</th>
+                <th>最终纯净</th>
                 <th>对照</th>
               </tr>
             </thead>
@@ -860,7 +1033,9 @@ function DashboardBody({
               {visibleRows.slice(0, limit).map(row => {
                 const special = row.actual?.special ?? null;
                 const excl = row.modes[mode].excluded;
+                const pureCount = row.modes[mode].pureFinalPicks.length;
                 const hit = row.hits[mode];
+                const pureHit = mode === 'full5' ? row.hits.pureFull5 : row.hits.pureStat4;
                 const otherHit = row.hits[otherMode];
                 return (
                   <tr key={`${row.year}-${row.No}`} className={hit === false ? 'pso-failure' : ''}>
@@ -893,6 +1068,11 @@ function DashboardBody({
                       <span className={hit ? 'pso-ok' : 'pso-bad'}>{hit ? '命中' : '未中'}</span>
                     </td>
                     <td>
+                      <span className={pureHit ? 'pso-ok' : 'pso-bad'}>
+                        {pureHit ? '命中' : '未中'}({pureCount}码)
+                      </span>
+                    </td>
+                    <td>
                       <span className={otherHit ? 'pso-ok' : 'pso-bad'}>{otherHit ? '命中' : '未中'}</span>
                     </td>
                   </tr>
@@ -900,7 +1080,7 @@ function DashboardBody({
               })}
               {visibleRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8}>当前筛选条件下暂无记录。</td>
+                  <td colSpan={9}>当前筛选条件下暂无记录。</td>
                 </tr>
               ) : null}
             </tbody>
@@ -975,10 +1155,12 @@ export default function FusionPick36Page() {
                     full5: {
                       picks: computed.current.modes.full5.picks,
                       excluded: computed.current.modes.full5.excluded,
+                      pureFinalPicks: computed.current.modes.full5.pureFinalPicks,
                     },
                     stat4: {
                       picks: computed.current.modes.stat4.picks,
                       excluded: computed.current.modes.stat4.excluded,
+                      pureFinalPicks: computed.current.modes.stat4.pureFinalPicks,
                     },
                   },
                 }),

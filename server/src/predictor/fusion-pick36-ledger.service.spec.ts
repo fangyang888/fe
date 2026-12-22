@@ -33,6 +33,7 @@ describe('FusionPick36LedgerService', () => {
     const all = Array.from({ length: 49 }, (_, i) => ((i + shift) % 49) + 1);
     const picks = all.slice(0, 36).sort((a, b) => a - b);
     const excluded = all.slice(36);
+    const pureFinalPicks = picks.slice(0, 28);
     return {
       version: FUSION_PICK36_LEDGER_VERSION,
       source: { year: 2026, No: sourceNo },
@@ -45,8 +46,8 @@ describe('FusionPick36LedgerService', () => {
         headLabel: '0头双',
       },
       modes: {
-        full5: { picks, excluded },
-        stat4: { picks, excluded },
+        full5: { picks, excluded, pureFinalPicks },
+        stat4: { picks, excluded, pureFinalPicks },
       },
     };
   };
@@ -80,6 +81,8 @@ describe('FusionPick36LedgerService', () => {
     );
     expect(state.modes.full5.count).toBe(1);
     expect(state.modes.full5.hitCount).toBe(1);
+    expect(state.modes.full5.pureCount).toBe(1);
+    expect(state.modes.full5.pureHitCount).toBe(1);
     expect(state.modes.full5.pendingCount).toBe(1);
     expect(state.modes.full5.currentHitStreak).toBe(1);
 

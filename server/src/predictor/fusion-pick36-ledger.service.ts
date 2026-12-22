@@ -13,6 +13,7 @@ export type FusionLedgerModeKey = 'full5' | 'stat4';
 export type FusionLedgerModePayload = {
   picks: number[];
   excluded: number[];
+  pureFinalPicks?: number[];
 };
 
 export type FusionLedgerSignalSummary = {
@@ -70,12 +71,23 @@ const periodKey = (p: LedgerPeriod) => `${p.year}-${String(p.No).padStart(3, '0'
 
 const isValidPartition = (mode: unknown): mode is FusionLedgerModePayload => {
   if (!mode || typeof mode !== 'object') return false;
-  const { picks, excluded } = mode as Record<string, unknown>;
+  const { picks, excluded, pureFinalPicks } = mode as Record<string, unknown>;
   if (!Array.isArray(picks) || !Array.isArray(excluded)) return false;
   if (picks.length !== 36 || excluded.length !== 13) return false;
   const all = [...picks, ...excluded];
   if (all.some((n) => !Number.isInteger(n) || n < 1 || n > 49)) return false;
-  return new Set(all).size === 49;
+  if (new Set(all).size !== 49) return false;
+  if (pureFinalPicks !== undefined) {
+    if (!Array.isArray(pureFinalPicks)) return false;
+    const pickSet = new Set(picks);
+    if (
+      pureFinalPicks.some((n) => !Number.isInteger(n) || !pickSet.has(n)) ||
+      new Set(pureFinalPicks).size !== pureFinalPicks.length
+    ) {
+      return false;
+    }
+  }
+  return true;
 };
 
 const computeStreaks = (settledChronological: Array<{ hit: boolean }>) => {
@@ -212,10 +224,16 @@ export class FusionPick36LedgerService {
               full5: {
                 picks: [...candidate.modes.full5.picks].sort((a, b) => a - b),
                 excluded: [...candidate.modes.full5.excluded],
+                ...(candidate.modes.full5.pureFinalPicks
+                  ? { pureFinalPicks: [...candidate.modes.full5.pureFinalPicks].sort((a, b) => a - b) }
+                  : {}),
               },
               stat4: {
                 picks: [...candidate.modes.stat4.picks].sort((a, b) => a - b),
                 excluded: [...candidate.modes.stat4.excluded],
+                ...(candidate.modes.stat4.pureFinalPicks
+                  ? { pureFinalPicks: [...candidate.modes.stat4.pureFinalPicks].sort((a, b) => a - b) }
+                  : {}),
               },
             },
           };
@@ -269,6 +287,8 @@ export class FusionPick36LedgerService {
         const mode = record.modes[modeKey];
         const special = record.settlement?.special ?? null;
         const hit = special !== null ? mode.picks.includes(special) : null;
+        const purePicks = mode.pureFinalPicks ?? null;
+        const pureHit = special !== null && purePicks !== null ? purePicks.includes(special) : null;
         return {
           target: record.target,
           source: record.source,
@@ -276,10 +296,12 @@ export class FusionPick36LedgerService {
           settledAt: record.settlement?.settledAt ?? null,
           picks: mode.picks,
           excluded: mode.excluded,
+          pureFinalPicks: purePicks,
           signalSummary: record.signalSummary,
           actual: record.settlement?.actual ?? null,
           special,
           hit,
+          pureHit,
           revised: record.revised,
         };
       });
@@ -292,6 +314,14 @@ export class FusionPick36LedgerService {
       const hitRate = count > 0 ? hitCount / count : 0;
       const streaks = computeStreaks(settledChronological);
 
+      const pureSettled = entries.filter(
+        (e): e is typeof e & { pureHit: boolean; pureFinalPicks: number[] } =>
+          e.pureHit !== null && Array.isArray(e.pureFinalPicks),
+      );
+      const pureCount = pureSettled.length;
+      const pureHitCount = pureSettled.filter((e) => e.pureHit).length;
+      const pureTotalBalls = pureSettled.reduce((sum, e) => sum + e.pureFinalPicks.length, 0);
+
       return {
         key: modeKey,
         count,
@@ -301,6 +331,12 @@ export class FusionPick36LedgerService {
         pendingCount: entries.length - count,
         roi47: count > 0 ? (hitRate * 47) / 36 - 1 : 0,
         roi485: count > 0 ? (hitRate * 48.5) / 36 - 1 : 0,
+        pureCount,
+        pureHitCount,
+        pureHitRate: pureCount > 0 ? pureHitCount / pureCount : 0,
+        pureAvgPickCount: pureCount > 0 ? pureTotalBalls / pureCount : 0,
+        pureRoi47: pureTotalBalls > 0 ? (pureHitCount * 47 - pureTotalBalls) / pureTotalBalls : 0,
+        pureRoi485: pureTotalBalls > 0 ? (pureHitCount * 48.5 - pureTotalBalls) / pureTotalBalls : 0,
         ...streaks,
         rows: [...entries].reverse(),
       };

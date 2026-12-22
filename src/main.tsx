@@ -119,6 +119,7 @@ import ThreePathObservation from './ThreePathObservation';
 import AdaptiveZodiacObservation from './AdaptiveZodiacObservation';
 import ColorParityObservation from './ColorParityObservation';
 import HalfHeadObservation from './HalfHeadObservation';
+import FusionPick36 from './FusionPick36';
 import Likely32Lab from './Likely32Lab';
 import Likely32VectorTracker from './Likely32VectorTracker';
 import OnlineRiskRanking from './OnlineRiskRanking.jsx';
@@ -445,6 +446,12 @@ const routes = [
     label: '第7码头数单双排除',
     section: '杀码',
     element: <HalfHeadObservation />,
+  },
+  {
+    path: '/kill/fusion-pick36',
+    label: '多维融合 36 码',
+    section: '杀码',
+    element: <FusionPick36 />,
   },
   {
     path: '/kill/online-risk-ranking',

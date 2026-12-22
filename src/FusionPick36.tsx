@@ -1,0 +1,1114 @@
+import {useEffect, useMemo, useRef, useState} from 'react';
+import {Link, useLocation} from 'react-router-dom';
+import type {BallColor} from './lib/colorParityObservation';
+import type {
+  FusionKillTag,
+  FusionMetricSummary,
+  FusionModeKey,
+  FusionPick36Result,
+} from './lib/fusionPick36';
+import fusionWorkerUrl from './lib/fusionPick36.worker.ts?worker&url';
+import './PeakShapeObservation.css';
+import './AdaptiveZodiacObservation.css';
+import './ColorParityObservation.css';
+import './FusionPick36.css';
+
+const WORKER_URL = new URL(fusionWorkerUrl, import.meta.url);
+
+type LedgerPeriod = {year: number; No: number};
+type LedgerRow = {
+  target: LedgerPeriod;
+  source: LedgerPeriod;
+  savedAt: string;
+  settledAt: string | null;
+  picks: number[];
+  excluded: number[];
+  signalSummary: {
+    anchors: number[];
+    zodiacs: string[];
+    waveLabel: string;
+    headLabel: string;
+  } | null;
+  actual: number[] | null;
+  special: number | null;
+  hit: boolean | null;
+  revised: boolean;
+};
+
+type LedgerModeStats = {
+  key: FusionModeKey;
+  count: number;
+  hitCount: number;
+  missCount: number;
+  hitRate: number;
+  pendingCount: number;
+  roi47: number;
+  roi485: number;
+  currentMissStreak: number | null;
+  longestMissStreak: number | null;
+  currentHitStreak: number | null;
+  longestHitStreak: number | null;
+  rows: LedgerRow[];
+};
+
+type ForwardLedgerState = {
+  status: string;
+  version: string;
+  start: LedgerPeriod | null;
+  latestArchived: LedgerPeriod | null;
+  archivedThisCall: boolean;
+  skipReason: string | null;
+  message: string;
+  modes: Record<FusionModeKey, LedgerModeStats>;
+};
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const pad3 = (n: number) => String(n).padStart(3, '0');
+const periodText = (p: LedgerPeriod | null | undefined) => (p ? `${p.year}-${pad3(p.No)}` : '—');
+const pct = (value: number, count = 1) => (count > 0 ? `${(value * 100).toFixed(2)}%` : '—');
+const signedPct = (value: number, count = 1) =>
+  count > 0 ? `${value >= 0 ? '+' : ''}${(value * 100).toFixed(2)}%` : '—';
+const streakText = (v: number | null) => (v === null ? '—' : `${v} 期`);
+
+function colorClass(color: BallColor | null | undefined): string {
+  if (color === '红') return 'is-red';
+  if (color === '绿') return 'is-green';
+  if (color === '蓝') return 'is-blue';
+  return '';
+}
+
+const TAG_LABEL: Record<FusionKillTag, string> = {
+  anchor: '锚',
+  zodiac: '肖',
+  wave: '波',
+  head: '头',
+};
+
+const HEAD_TRIGGER_TEXT: Record<string, string> = {
+  'strong-gap5': '近5期强断档',
+  gap4: '近4期全断档',
+  'spec30-hot': '近30期特热回退',
+};
+
+const ODDS_OPTIONS = [47, 47.5, 48, 48.5] as const;
+
+function roiForSummary(s: FusionMetricSummary, odds: number, pickCount: number) {
+  if (s.count <= 0) return {roi: 0, netUnits: 0};
+  const cost = s.count * pickCount;
+  const payout = s.hits * odds;
+  return {roi: (payout - cost) / cost, netUnits: payout - cost};
+}
+
+function DashboardBody({
+  data,
+  ledger,
+  ledgerError,
+}: {
+  data: FusionPick36Result;
+  ledger: ForwardLedgerState | null;
+  ledgerError: string;
+}) {
+  const [mode, setMode] = useState<FusionModeKey>('full5');
+  const [odds, setOdds] = useState<number>(48.5);
+  const [filter, setFilter] = useState<'year2026' | 'focus151' | 'oos276' | 'failures' | 'all'>('focus151');
+  const [limit, setLimit] = useState(35);
+  const [copiedType, setCopiedType] = useState<'picks' | 'excluded' | null>(null);
+
+  const otherMode: FusionModeKey = mode === 'full5' ? 'stat4' : 'full5';
+  const modeTitle = mode === 'full5' ? '全 5 路融合（含 5 锚点）' : '纯统计 4 路（不含 5 锚点）';
+  const current = data.current;
+  const currentPicks = current.modes[mode].picks;
+  const currentExcluded = current.modes[mode].excluded;
+  const currentExcludedTags = current.modes[mode].excludedTags;
+
+  const focusFull = data.focusFullSummary[mode];
+  const oos = data.oosSummary[mode];
+  const threeYear = data.threeYearSummary[mode];
+  const yearStreak = data.streaks[mode];
+  const focusStreak = data.focusFullStreaks[mode];
+  const recent20 = data.windowRows.find(w => w.key === 'recent20')?.[mode];
+  const recent50 = data.windowRows.find(w => w.key === 'recent50')?.[mode];
+
+  const liveMode = ledger?.modes[mode] ?? null;
+  const liveOther = ledger?.modes[otherMode] ?? null;
+
+  const visibleRows = useMemo(() => {
+    const settled = data.rows.filter(r => r.actual !== null && r.windowComplete);
+    return [...settled].reverse().filter(row => {
+      if (filter === 'focus151') return row.year === data.focusYear && row.No >= 151;
+      if (filter === 'oos276') return row.year === data.focusYear && row.No >= 276;
+      if (filter === 'year2026') return row.year === data.focusYear;
+      if (filter === 'failures') return row.year === data.focusYear && row.hits[mode] === false;
+      return true;
+    });
+  }, [data.rows, data.focusYear, filter, mode]);
+
+  const handleCopy = async (numbers: number[], type: 'picks' | 'excluded') => {
+    const text = numbers.map(pad2).join(' ');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedType(type);
+      window.setTimeout(() => setCopiedType(prev => (prev === type ? null : prev)), 2000);
+    } catch {
+      /* Clipboard may be unavailable in restricted contexts. */
+    }
+  };
+
+  const ballColorMap = useMemo(() => {
+    const map = new Map<number, BallColor>();
+    for (const d of current.ballDetails ?? []) map.set(d.number, d.color);
+    return map;
+  }, [current.ballDetails]);
+
+  const breakEvenRate = data.pickCount / odds;
+  const focusRoi = roiForSummary(focusFull, odds, data.pickCount);
+  const oosRoi = roiForSummary(oos, odds, data.pickCount);
+  const threeYearRoi = roiForSummary(threeYear, odds, data.pickCount);
+  const liveRoi =
+    liveMode && liveMode.count > 0
+      ? {
+          roi: (liveMode.hitCount * odds - liveMode.count * data.pickCount) / (liveMode.count * data.pickCount),
+          netUnits: liveMode.hitCount * odds - liveMode.count * data.pickCount,
+        }
+      : null;
+
+  const integrity = data.integrity;
+  const hasGapWarning =
+    integrity.missingPeriods > 0 ||
+    integrity.duplicatePeriods > 0 ||
+    integrity.droppedAfterGap > 0 ||
+    integrity.rejected > 0;
+
+  return (
+    <>
+      {hasGapWarning && (
+        <div className="pso-message pso-warning" role="status">
+          数据连续性提示：检测到 {integrity.missingPeriods} 个缺期、{integrity.duplicatePeriods} 个重复期、
+          {integrity.rejected} 条异常记录
+          {integrity.droppedAfterGap > 0 && integrity.latestRaw
+            ? `（已跳过缺期后的 ${integrity.droppedAfterGap} 期，原始最新期 ${periodText(integrity.latestRaw)}）`
+            : ''}
+          。当前已按最长连续段（截至 {periodText(data.latest)}）计算，并暂停自动写入前瞻实战留档以免污染真前瞻口径。
+        </div>
+      )}
+
+      {/* 顶部模式切换栏 */}
+      <div className="fp36-head-controls">
+        <div className="fp36-mode-switch" role="group" aria-label="融合模式切换">
+          <button
+            type="button"
+            aria-pressed={mode === 'full5'}
+            className={mode === 'full5' ? 'is-active' : undefined}
+            onClick={() => setMode('full5')}
+          >
+            全 5 路融合（含 5 锚点）
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'stat4'}
+            className={mode === 'stat4' ? 'is-active' : undefined}
+            onClick={() => setMode('stat4')}
+          >
+            纯统计 4 路（不含 5 锚点）
+          </button>
+        </div>
+        <span className="pso-muted">
+          理论随机基准：<b>{pct(data.randomBaseline)}</b>（36/49） · 本地计算 {data.computeMs} ms
+        </span>
+      </div>
+
+      {/* 1. Hero 主卡片：36 码保留 + 13 码排除 + 4 格核心 KPI */}
+      <section className="pso-panel fp36-hero">
+        <div>
+          <div className="fp36-hero-top">
+            <div>
+              <span className="pso-eyebrow">
+                第 {periodText(data.target)} 期 · 待开奖 · {modeTitle}
+              </span>
+              <h2>下期推荐保留 36 码</h2>
+            </div>
+            <div className="fp36-copy-actions">
+              <button
+                type="button"
+                className="fp36-copy-btn"
+                onClick={() => void handleCopy(currentPicks, 'picks')}
+              >
+                {copiedType === 'picks' ? '已复制 36 码 ✓' : '一键复制 36 码'}
+              </button>
+              <button
+                type="button"
+                className="fp36-copy-btn is-secondary"
+                onClick={() => void handleCopy(currentExcluded, 'excluded')}
+              >
+                {copiedType === 'excluded' ? '已复制 13 码 ✓' : '复制排除 13 码'}
+              </button>
+            </div>
+          </div>
+
+          <div className="fp36-block-label">
+            <span>保留号码（36 码 · 按号升序）</span>
+            <small>按杀码票数由少到多，同票按 15 期中频排位优先</small>
+          </div>
+          <div className="fp36-picks-grid" role="group" aria-label="下期保留的 36 个号码">
+            {currentPicks.map(num => (
+              <span key={num} className={`fp36-ball ${colorClass(ballColorMap.get(num))}`}>
+                {pad2(num)}
+              </span>
+            ))}
+          </div>
+
+          <div className="fp36-block-label">
+            <span>精准排除号码（13 码 · 杀意由强到弱）</span>
+            <small>标签：锚=5锚点 · 肖=3肖高亮 · 波=C6半波 · 头=H1半头 · 尾=中频末尾</small>
+          </div>
+          <div className="fp36-excluded-grid" role="group" aria-label="下期排除的 13 个号码">
+            {currentExcluded.map(num => {
+              const tags = currentExcludedTags[num] ?? [];
+              return (
+                <div key={num} className="fp36-excl-chip">
+                  <strong>{pad2(num)}</strong>
+                  <div className="fp36-tag-row">
+                    {tags.length > 0 ? (
+                      tags.map(tag => (
+                        <span key={tag} className={`fp36-tag is-${tag}`}>
+                          {TAG_LABEL[tag]}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="fp36-tag is-tail">尾</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <aside className="cpo-hero-aside" aria-label="36 码核心回测指标">
+          <h3>核心历史指标（36 码）</h3>
+          <dl className="cpo-aside-grid">
+            <div className="is-accent">
+              <dt>{data.focusYear} 融合段（151期起）</dt>
+              <dd>{pct(focusFull.hitRate, focusFull.count)}</dd>
+              <small>
+                {focusFull.hits}/{focusFull.count} · 超随机 {signedPct(focusFull.edge, focusFull.count)}
+              </small>
+            </div>
+            <div>
+              <dt>样本外 (276期起) / 近20期</dt>
+              <dd>{pct(oos.hitRate, oos.count)}</dd>
+              <small>
+                276期起 {oos.hits}/{oos.count} · 近20期 {pct(recent20?.hitRate ?? 0, recent20?.count ?? 0)}
+              </small>
+            </div>
+            <div>
+              <dt>当前 / 最长连错 ({data.focusYear})</dt>
+              <dd>
+                {streakText(yearStreak.currentMiss)} / {streakText(yearStreak.allLongestMiss)}
+              </dd>
+              <small>
+                151期起最长连错 {streakText(focusStreak.allLongestMiss)} · 当前连对 {streakText(yearStreak.currentHit)}
+              </small>
+            </div>
+            <div>
+              <dt>跨年三年胜率 (2024–{data.focusYear})</dt>
+              <dd>{pct(threeYear.hitRate, threeYear.count)}</dd>
+              <small>
+                {threeYear.hits}/{threeYear.count} · 48.5倍ROI {signedPct(threeYear.roi485, threeYear.count)}
+              </small>
+            </div>
+          </dl>
+        </aside>
+      </section>
+
+      {/* 2. 真前瞻实战留档战绩（后端不可变落盘） */}
+      <section className="pso-panel fp36-ledger-panel" aria-labelledby="fp36-ledger-heading">
+        <div className="fp36-ledger-head">
+          <div>
+            <span className="pso-eyebrow">STRICT FORWARD-ONLY LIVE LEDGER</span>
+            <h2 id="fp36-ledger-heading">
+              {ledger?.start ? `${periodText(ledger.start)} 期起真前瞻实战战绩` : '真前瞻实战留档 · 等待首期开奖结算'}
+            </h2>
+            <p className="pso-muted">
+              {ledger?.message ??
+                '每期开奖入库前自动在服务端原子落盘 36 码预测快照，开奖后严格按首次入库结果结算，绝不事后补录。'}
+            </p>
+          </div>
+          <span
+            className={`fp36-ledger-status ${
+              ledgerError ? 'is-warn' : ledger?.latestArchived ? 'is-ok' : ''
+            }`}
+          >
+            {ledgerError
+              ? '服务端留档暂不可用'
+              : ledger?.archivedThisCall
+                ? `已新留档第 ${periodText(ledger.latestArchived)} 期`
+                : ledger?.latestArchived
+                  ? `最新留档：第 ${periodText(ledger.latestArchived)} 期`
+                  : '尚未写入留档'}
+          </span>
+        </div>
+
+        {ledgerError ? (
+          <p className="pso-muted" style={{marginTop: 10}}>
+            留档接口提示：{ledgerError}（不影响上方本地实时计算与历史回测）
+          </p>
+        ) : null}
+        {ledger?.skipReason ? (
+          <p className="pso-muted" style={{marginTop: 8}}>
+            本次留档说明：{ledger.skipReason}
+          </p>
+        ) : null}
+
+        {liveMode ? (
+          <>
+            <div className="fp36-ledger-kpis">
+              <div className="fp36-ledger-kpi is-accent">
+                <span>{mode === 'full5' ? '全 5 路' : '纯统计 4 路'}实战胜率</span>
+                <strong>{liveMode.count > 0 ? pct(liveMode.hitRate) : '待结算'}</strong>
+                <small>
+                  {liveMode.count > 0
+                    ? `命中 ${liveMode.hitCount}/${liveMode.count} · 较随机 ${signedPct(liveMode.hitRate - data.randomBaseline)}`
+                    : `已有 ${liveMode.pendingCount} 期留档等待开奖`}
+                </small>
+              </div>
+              <div className="fp36-ledger-kpi">
+                <span>对照模式实战胜率</span>
+                <strong>{liveOther && liveOther.count > 0 ? pct(liveOther.hitRate) : '—'}</strong>
+                <small>
+                  {otherMode === 'full5' ? '全 5 路' : '纯统计 4 路'}
+                  {liveOther && liveOther.count > 0
+                    ? ` ${liveOther.hitCount}/${liveOther.count}`
+                    : ` · 待开奖 ${liveOther?.pendingCount ?? 0} 期`}
+                </small>
+              </div>
+              <div className="fp36-ledger-kpi">
+                <span>实战当前 / 最长连错</span>
+                <strong>
+                  {streakText(liveMode.currentMissStreak)} / {streakText(liveMode.longestMissStreak)}
+                </strong>
+                <small>
+                  当前连对 {streakText(liveMode.currentHitStreak)} · 最长连对 {streakText(liveMode.longestHitStreak)}
+                </small>
+              </div>
+              <div className="fp36-ledger-kpi">
+                <span>实战折算 ROI（{odds} 倍）</span>
+                <strong>{liveRoi ? signedPct(liveRoi.roi) : '—'}</strong>
+                <small>
+                  {liveRoi
+                    ? `累计净盈亏 ${liveRoi.netUnits >= 0 ? '+' : ''}${liveRoi.netUnits.toFixed(1)} 份（每码1份）`
+                    : `盈亏平衡需 ${pct(breakEvenRate)}`}
+                </small>
+              </div>
+            </div>
+
+            {liveMode.rows.length > 0 ? (
+              <details className="fp36-details-49" open={liveMode.rows.length <= 10}>
+                <summary>查看全部 {liveMode.rows.length} 期真前瞻留档明细（最新在前）</summary>
+                <div className="pso-table-wrap" tabIndex={0} style={{marginTop: 10}}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>目标期</th>
+                        <th>留档时间</th>
+                        <th>当期排除 13 码</th>
+                        <th>信号摘要</th>
+                        <th>开奖特码</th>
+                        <th>全 5 路结果</th>
+                        <th>纯统计 4 路</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {liveMode.rows.map((row, idx) => {
+                        const full5Row = ledger?.modes.full5.rows[idx];
+                        const stat4Row = ledger?.modes.stat4.rows[idx];
+                        return (
+                          <tr key={periodText(row.target)} className={row.hit === false ? 'pso-failure' : ''}>
+                            <td>{periodText(row.target)}</td>
+                            <td>{new Date(row.savedAt).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'})}</td>
+                            <td>
+                              <div className="fp36-excl-inline">
+                                {row.excluded.map(n => (
+                                  <span key={n} className={row.special === n ? 'is-killed-special' : undefined}>
+                                    {pad2(n)}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="pso-muted">
+                              {row.signalSummary
+                                ? `${row.signalSummary.zodiacs.join('/')}肖 · ${row.signalSummary.waveLabel} · ${row.signalSummary.headLabel}`
+                                : '—'}
+                            </td>
+                            <td>
+                              {row.special !== null ? <b>{pad2(row.special)}</b> : <span className="azo-pending">待开奖</span>}
+                              {row.revised ? <small className="cpo-switch-tag">数据修订</small> : null}
+                            </td>
+                            <td>
+                              {full5Row?.hit === null || full5Row === undefined ? (
+                                <span className="azo-pending">待开奖</span>
+                              ) : (
+                                <span className={full5Row.hit ? 'pso-ok' : 'pso-bad'}>
+                                  {full5Row.hit ? '命中' : '未中'}
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              {stat4Row?.hit === null || stat4Row === undefined ? (
+                                <span className="azo-pending">待开奖</span>
+                              ) : (
+                                <span className={stat4Row.hit ? 'pso-ok' : 'pso-bad'}>
+                                  {stat4Row.hit ? '命中' : '未中'}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            ) : null}
+          </>
+        ) : null}
+      </section>
+
+      {/* 3. 本期 4 路杀码源头明细 + 5 锚点近 40 期健康度 */}
+      <section className="pso-panel">
+        <h2>第 {periodText(data.target)} 期 · 4 路杀码源头与锚点健康度</h2>
+        <p className="pso-muted">
+          所有杀码严格只读 {periodText(data.latest)} 期及之前数据。近 {data.anchorHealth.window} 期 5 码锚点合并特码不中率：
+          <b>{pct(data.anchorHealth.combinedSpecialMissRate, data.anchorHealth.combinedCount)}</b>（
+          {data.anchorHealth.combinedSpecialMissCount}/{data.anchorHealth.combinedCount}）。
+        </p>
+
+        <div className="fp36-signals-grid">
+          <article className={`fp36-signal-card ${mode === 'stat4' ? 'is-muted' : ''}`}>
+            <div className="fp36-signal-head">
+              <h3>① 5 码锚点</h3>
+              <span className="fp36-tag is-anchor">{mode === 'full5' ? '已启用' : '当前未启用'}</span>
+            </div>
+            <div className="fp36-signal-value">{current.signals.anchorNumbers.map(pad2).join(' · ')}</div>
+            <div className="fp36-health-list">
+              {data.anchorHealth.items.map(item => {
+                const detail = current.signals.anchors.find(a => a.key === item.key);
+                return (
+                  <div key={item.key} className="fp36-health-item">
+                    <span>
+                      <i className={`fp36-health-dot is-${item.status}`} aria-hidden="true" />
+                      {item.label} <b>{detail ? pad2(detail.number) : '—'}</b>
+                    </span>
+                    <span>
+                      特{item.specialMissCount}/{item.count}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </article>
+
+          <article className="fp36-signal-card">
+            <div className="fp36-signal-head">
+              <h3>② 3 肖高亮位</h3>
+              <span className="fp36-tag is-zodiac">去重 {current.signals.zodiacs.length} 肖</span>
+            </div>
+            <div className="fp36-signal-value">{current.signals.zodiacs.join(' · ') || '—'}</div>
+            <div className="fp36-signal-nums">
+              <div>
+                A6 位2(中)：<b>{current.signals.zodiacSources.a6Mid ?? '—'}</b> · A3 位2(中)：
+                <b>{current.signals.zodiacSources.a3Mid ?? '—'}</b> · 自适应 位3：
+                <b>{current.signals.zodiacSources.adaptivePos3 ?? '—'}</b>
+              </div>
+              <div>覆盖（{current.signals.zodiacNumbers.length}码）：{current.signals.zodiacNumbers.map(pad2).join(' ')}</div>
+            </div>
+          </article>
+
+          <article className="fp36-signal-card">
+            <div className="fp36-signal-head">
+              <h3>③ C6 半波排除</h3>
+              <span className="fp36-tag is-wave">{current.signals.waveNumbers.length} 码</span>
+            </div>
+            <div className="fp36-signal-value">{current.signals.waveLabel}</div>
+            <div className="fp36-signal-nums">
+              <div>预测不开概率：{pct(current.signals.waveExcludeProb)}</div>
+              <div>覆盖：{current.signals.waveNumbers.map(pad2).join(' ')}</div>
+            </div>
+          </article>
+
+          <article className="fp36-signal-card">
+            <div className="fp36-signal-head">
+              <h3>④ H1 半头排除</h3>
+              <span className="fp36-tag is-head">{HEAD_TRIGGER_TEXT[current.signals.headTriggerMode] ?? ''}</span>
+            </div>
+            <div className="fp36-signal-value">{current.signals.headLabel}</div>
+            <div className="fp36-signal-nums">
+              <div>覆盖（{current.signals.headNumbers.length}码）：{current.signals.headNumbers.map(pad2).join(' ')}</div>
+              <div>底层排位：15 期中频去重完整 49 码序列</div>
+            </div>
+          </article>
+        </div>
+
+        {current.ballDetails ? (
+          <details className="fp36-details-49">
+            <summary>查看本期 01～49 全部号码融合排位与杀票明细</summary>
+            <div className="pso-table-wrap" tabIndex={0} style={{marginTop: 10}}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>融合排名</th>
+                    <th>号码</th>
+                    <th>波色 / 生肖</th>
+                    <th>15期中频原排位</th>
+                    <th>杀票数</th>
+                    <th>命中杀码层</th>
+                    <th>36 码结论</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...current.ballDetails]
+                    .sort((a, b) => (mode === 'full5' ? a.full5Rank - b.full5Rank : a.stat4Rank - b.stat4Rank))
+                    .map(ball => {
+                      const kept = mode === 'full5' ? ball.keptFull5 : ball.keptStat4;
+                      const votes = mode === 'full5' ? ball.full5Votes : ball.stat4Votes;
+                      const rank = mode === 'full5' ? ball.full5Rank : ball.stat4Rank;
+                      const activeTags =
+                        mode === 'full5' ? ball.tags : ball.tags.filter(t => t !== 'anchor');
+                      return (
+                        <tr key={ball.number} className={!kept ? 'fp36-row-excluded' : undefined}>
+                          <td>#{rank}</td>
+                          <td>
+                            <b>{pad2(ball.number)}</b>
+                          </td>
+                          <td>
+                            {ball.color} · {ball.zodiac ? `${ball.zodiac}肖` : '—'}
+                          </td>
+                          <td>#{ball.mid15Rank}</td>
+                          <td>{votes} 票</td>
+                          <td>
+                            <div className="fp36-tag-row" style={{justifyContent: 'flex-start'}}>
+                              {activeTags.length > 0
+                                ? activeTags.map(tag => (
+                                    <span key={tag} className={`fp36-tag is-${tag}`}>
+                                      {TAG_LABEL[tag]}
+                                    </span>
+                                  ))
+                                : '无'}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={kept ? 'pso-ok' : 'pso-bad'}>{kept ? '保留' : '排除'}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        ) : null}
+      </section>
+
+      {/* 4. 多周期 & 跨年样本外对照双表 */}
+      <section className="pso-panel">
+        <h2>多周期与跨年样本外验证（36 码 · 随机基准 {pct(data.randomBaseline)}）</h2>
+        <p className="pso-muted">
+          2026-151 期起四路信号（含自适应生肖位3）完整齐备；2026-276 期起为向量模型研究截止后的真实样本外区间。
+        </p>
+        <div className="cpo-compare-tables">
+          <div className="cpo-table-box">
+            <h3>{data.focusYear} 年分阶段回测</h3>
+            <div className="pso-table-wrap" tabIndex={0}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>统计区间</th>
+                    <th>{mode === 'full5' ? '全 5 路' : '纯统计 4 路'}</th>
+                    <th>单用 15 期中频</th>
+                    <th>较随机超额</th>
+                    <th>最长连错</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.windowRows.map(row => {
+                    const cur = row[mode];
+                    const longestMiss = mode === 'full5' ? row.full5LongestMiss : row.stat4LongestMiss;
+                    return (
+                      <tr key={row.key} className={row.key === 'full151' ? 'is-emphasis-row' : ''}>
+                        <td>
+                          <b>{row.label}</b>
+                        </td>
+                        <td>
+                          <strong className="cpo-hi-rate">{pct(cur.hitRate, cur.count)}</strong>{' '}
+                          <span className="cpo-sub-cnt">
+                            ({cur.hits}/{cur.count})
+                          </span>
+                        </td>
+                        <td>
+                          {pct(row.mid15.hitRate, row.mid15.count)}{' '}
+                          <span className="cpo-sub-cnt">
+                            ({row.mid15.hits}/{row.mid15.count})
+                          </span>
+                        </td>
+                        <td>{signedPct(cur.edge, cur.count)}</td>
+                        <td>{streakText(longestMiss)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="cpo-table-box">
+            <h3>分年度跨年验证（2023–{data.focusYear}）</h3>
+            <div className="pso-table-wrap" tabIndex={0}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>年份</th>
+                    <th>全 5 路 (36码)</th>
+                    <th>纯统计 4 路</th>
+                    <th>单用 15 期中频</th>
+                    <th>最长连错 (5路/4路)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.yearRows.map(row => (
+                    <tr key={row.year} className={row.year === data.focusYear ? 'is-emphasis-row' : ''}>
+                      <td>
+                        <b>{row.year} 年</b>
+                      </td>
+                      <td>
+                        <strong className="cpo-hi-rate">{pct(row.full5.hitRate, row.full5.count)}</strong>{' '}
+                        <span className="cpo-sub-cnt">
+                          ({row.full5.hits}/{row.full5.count})
+                        </span>
+                      </td>
+                      <td>
+                        {pct(row.stat4.hitRate, row.stat4.count)}{' '}
+                        <span className="cpo-sub-cnt">
+                          ({row.stat4.hits}/{row.stat4.count})
+                        </span>
+                      </td>
+                      <td>{pct(row.mid15.hitRate, row.mid15.count)}</td>
+                      <td>
+                        {streakText(row.full5LongestMiss)} / {streakText(row.stat4LongestMiss)}
+                      </td>
+                    </tr>
+                  ))}
+                  <tr className="is-emphasis-row">
+                    <td>
+                      <b>2024–{data.focusYear} 合计</b>
+                    </td>
+                    <td>
+                      <strong className="cpo-hi-rate">
+                        {pct(data.threeYearSummary.full5.hitRate, data.threeYearSummary.full5.count)}
+                      </strong>{' '}
+                      <span className="cpo-sub-cnt">
+                        ({data.threeYearSummary.full5.hits}/{data.threeYearSummary.full5.count})
+                      </span>
+                    </td>
+                    <td>
+                      {pct(data.threeYearSummary.stat4.hitRate, data.threeYearSummary.stat4.count)}{' '}
+                      <span className="cpo-sub-cnt">
+                        ({data.threeYearSummary.stat4.hits}/{data.threeYearSummary.stat4.count})
+                      </span>
+                    </td>
+                    <td>{pct(data.threeYearSummary.mid15.hitRate, data.threeYearSummary.mid15.count)}</td>
+                    <td>近50期 {pct(recent50?.hitRate ?? 0, recent50?.count ?? 0)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. 赔率盈亏试算 + 历史连错记录 */}
+      <section className="pso-panel fp36-odds-panel">
+        <div>
+          <h2>赔率盈亏平衡与均注试算（36 码）</h2>
+          <p className="pso-muted">
+            当前赔率 <b>{odds} 倍</b> 下，每期均注 36 码需达到 <b>{pct(breakEvenRate)}</b> 胜率方能打平；中一期净赚{' '}
+            <b>+{(odds - data.pickCount).toFixed(1)}</b> 份，错一期亏 <b>-{data.pickCount}</b> 份。
+          </p>
+          <div className="fp36-odds-pills" role="group" aria-label="选择赔率">
+            {ODDS_OPTIONS.map(val => (
+              <button
+                key={val}
+                type="button"
+                className={odds === val ? 'is-active' : undefined}
+                onClick={() => setOdds(val)}
+              >
+                {val} 倍
+              </button>
+            ))}
+          </div>
+          <div className="fp36-roi-grid">
+            <div className="fp36-roi-card">
+              <span>{data.focusYear} 完整融合段 (151期起)</span>
+              <strong className={focusRoi.roi >= 0 ? 'is-pos' : 'is-neg'}>
+                {signedPct(focusRoi.roi, focusFull.count)}
+              </strong>
+              <small>
+                模拟净盈亏 {focusRoi.netUnits >= 0 ? '+' : ''}
+                {focusRoi.netUnits.toFixed(1)} 份 ({focusFull.count} 期)
+              </small>
+            </div>
+            <div className="fp36-roi-card">
+              <span>{data.focusYear} 研究后样本外 (276期起)</span>
+              <strong className={oosRoi.roi >= 0 ? 'is-pos' : 'is-neg'}>
+                {signedPct(oosRoi.roi, oos.count)}
+              </strong>
+              <small>
+                模拟净盈亏 {oosRoi.netUnits >= 0 ? '+' : ''}
+                {oosRoi.netUnits.toFixed(1)} 份 ({oos.count} 期)
+              </small>
+            </div>
+            <div className="fp36-roi-card">
+              <span>跨年三年汇总 (2024–{data.focusYear})</span>
+              <strong className={threeYearRoi.roi >= 0 ? 'is-pos' : 'is-neg'}>
+                {signedPct(threeYearRoi.roi, threeYear.count)}
+              </strong>
+              <small>
+                模拟净盈亏 {threeYearRoi.netUnits >= 0 ? '+' : ''}
+                {threeYearRoi.netUnits.toFixed(1)} 份 ({threeYear.count} 期)
+              </small>
+            </div>
+            <div className="fp36-roi-card">
+              <span>真前瞻实战留档</span>
+              <strong className={liveRoi && liveRoi.roi >= 0 ? 'is-pos' : liveRoi ? 'is-neg' : undefined}>
+                {liveRoi ? signedPct(liveRoi.roi) : '待开奖'}
+              </strong>
+              <small>
+                {liveRoi && liveMode
+                  ? `净盈亏 ${liveRoi.netUnits >= 0 ? '+' : ''}${liveRoi.netUnits.toFixed(1)} 份 (${liveMode.count} 期)`
+                  : '首个留档开奖后自动统计'}
+              </small>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <h2>{data.focusYear} 年连续未命中记录（≥ 2 期）</h2>
+          <p className="pso-muted">
+            {data.focusYear} 全年最长连错 <b>{streakText(yearStreak.allLongestMiss)}</b>，151 期起完整融合段最长连错{' '}
+            <b>{streakText(focusStreak.allLongestMiss)}</b>，共出现 <b>{yearStreak.missRuns.length}</b> 段连错。
+          </p>
+          {yearStreak.missRuns.length > 0 ? (
+            <ul className="fp36-miss-runs">
+              {[...yearStreak.missRuns].reverse().map(run => (
+                <li key={periodText(run.from)}>
+                  <span>
+                    {periodText(run.from)} → {periodText(run.through)}
+                  </span>
+                  <b>
+                    连错 {run.length} 期{run.ongoing ? ' · 持续中' : ''}
+                  </b>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="pso-muted" style={{marginTop: 12}}>
+              暂未出现连续 2 期及以上未命中。
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* 6. 逐期预测与回测明细表 */}
+      <section className="pso-panel">
+        <div className="pso-record-head">
+          <div>
+            <h2>逐期回测明细（36 码保留 / 13 码排除）</h2>
+          </div>
+          <label>
+            显示范围{' '}
+            <select
+              aria-label="显示范围"
+              value={filter}
+              onChange={e => {
+                setFilter(e.target.value as typeof filter);
+                setLimit(35);
+              }}
+            >
+              <option value="focus151">{data.focusYear} 完整融合段 (151期起)</option>
+              <option value="oos276">{data.focusYear} 样本外 (276期起)</option>
+              <option value="year2026">{data.focusYear} 全年</option>
+              <option value="failures">仅 {data.focusYear} 未命中期</option>
+              <option value="all">全部跨年历史 (2023–{data.focusYear})</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="pso-table-wrap" tabIndex={0} aria-label="多维融合 36 码逐期明细">
+          <table>
+            <thead>
+              <tr>
+                <th>期号</th>
+                <th>实际特码</th>
+                <th>5 锚点</th>
+                <th>3 肖高亮</th>
+                <th>半波 / 半头</th>
+                <th>排除的 13 码（红标=误杀特码）</th>
+                <th>{mode === 'full5' ? '全 5 路' : '纯统计 4 路'}</th>
+                <th>对照</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.slice(0, limit).map(row => {
+                const special = row.actual?.special ?? null;
+                const excl = row.modes[mode].excluded;
+                const hit = row.hits[mode];
+                const otherHit = row.hits[otherMode];
+                return (
+                  <tr key={`${row.year}-${row.No}`} className={hit === false ? 'pso-failure' : ''}>
+                    <td>{periodText(row)}</td>
+                    <td>
+                      {row.actual ? (
+                        <>
+                          <b>{pad2(row.actual.special)}</b> · {row.actual.specialColor}
+                          {row.actual.specialZodiac ?? ''}
+                        </>
+                      ) : (
+                        '待开奖'
+                      )}
+                    </td>
+                    <td className="pso-muted">{row.signals.anchorNumbers.map(pad2).join(' ')}</td>
+                    <td>{row.signals.zodiacs.join('·') || '—'}</td>
+                    <td>
+                      {row.signals.waveLabel} / {row.signals.headLabel}
+                    </td>
+                    <td>
+                      <div className="fp36-excl-inline">
+                        {excl.map(n => (
+                          <span key={n} className={special === n ? 'is-killed-special' : undefined}>
+                            {pad2(n)}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <span className={hit ? 'pso-ok' : 'pso-bad'}>{hit ? '命中' : '未中'}</span>
+                    </td>
+                    <td>
+                      <span className={otherHit ? 'pso-ok' : 'pso-bad'}>{otherHit ? '命中' : '未中'}</span>
+                    </td>
+                  </tr>
+                );
+              })}
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={8}>当前筛选条件下暂无记录。</td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="pso-record-footer">
+          <span>
+            显示 {Math.min(limit, visibleRows.length)} / {visibleRows.length} 条
+          </span>
+          {limit < visibleRows.length ? (
+            <button type="button" onClick={() => setLimit(v => v + 50)}>
+              再显示 50 条
+            </button>
+          ) : null}
+        </div>
+      </section>
+    </>
+  );
+}
+
+export default function FusionPick36Page() {
+  const location = useLocation();
+  const [result, setResult] = useState<FusionPick36Result | null>(null);
+  const [ledger, setLedger] = useState<ForwardLedgerState | null>(null);
+  const [ledgerError, setLedgerError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [updatedAt, setUpdatedAt] = useState('');
+  const lastSnapshot = useRef<string | null>(null);
+
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') setRefreshTick(v => v + 1);
+    };
+    const timer = window.setInterval(refreshWhenVisible, 60_000);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let disposed = false;
+    let worker: Worker | null = null;
+    const timeout = window.setTimeout(() => controller.abort('timeout'), 25_000);
+
+    async function syncLedger(computed: FusionPick36Result | null) {
+      try {
+        const res =
+          computed && computed.canRecordForward
+            ? await fetch('/api/kill/fusion-pick36/ledger/observe', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                cache: 'no-store',
+                signal: controller.signal,
+                body: JSON.stringify({
+                  version: computed.version,
+                  source: computed.latest,
+                  target: computed.target,
+                  historyDigest: computed.historyDigest,
+                  signalSummary: {
+                    anchors: computed.current.signals.anchorNumbers,
+                    zodiacs: computed.current.signals.zodiacs,
+                    waveLabel: computed.current.signals.waveLabel,
+                    headLabel: computed.current.signals.headLabel,
+                  },
+                  modes: {
+                    full5: {
+                      picks: computed.current.modes.full5.picks,
+                      excluded: computed.current.modes.full5.excluded,
+                    },
+                    stat4: {
+                      picks: computed.current.modes.stat4.picks,
+                      excluded: computed.current.modes.stat4.excluded,
+                    },
+                  },
+                }),
+              })
+            : await fetch('/api/kill/fusion-pick36/ledger', {
+                cache: 'no-store',
+                signal: controller.signal,
+              });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as ForwardLedgerState;
+        if (!disposed) {
+          setLedger(json);
+          setLedgerError('');
+        }
+      } catch (err) {
+        if (!disposed && !controller.signal.aborted) {
+          setLedgerError(err instanceof Error ? err.message : '留档接口请求失败');
+        }
+      }
+    }
+
+    async function load() {
+      setLoading(true);
+      setError('');
+      try {
+        const response = await fetch('/api/history', {cache: 'no-store', signal: controller.signal});
+        if (!response.ok) throw new Error(`历史数据读取失败（HTTP ${response.status}）`);
+        const snapshotText = await response.text();
+        if (disposed) return;
+
+        if (snapshotText === lastSnapshot.current && result) {
+          await syncLedger(result);
+          if (!disposed) {
+            setUpdatedAt(new Date().toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'}));
+            setLoading(false);
+          }
+          return;
+        }
+
+        const parsedHistory: unknown = JSON.parse(snapshotText);
+        worker = new Worker(WORKER_URL, {type: 'module'});
+        worker.onmessage = (event: MessageEvent<{result?: FusionPick36Result; error?: string}>) => {
+          if (disposed) return;
+          worker?.terminate();
+          if (event.data.result) {
+            const computed = event.data.result;
+            lastSnapshot.current = snapshotText;
+            setResult(computed);
+            setUpdatedAt(new Date().toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'}));
+            void syncLedger(computed).finally(() => {
+              if (!disposed) setLoading(false);
+            });
+          } else {
+            setError(event.data.error ?? '计算失败，请刷新重试');
+            setLoading(false);
+          }
+        };
+        worker.onerror = () => {
+          if (!disposed) {
+            setError('后台计算异常，请刷新重试');
+            setLoading(false);
+          }
+          worker?.terminate();
+        };
+        worker.postMessage({history: parsedHistory});
+      } catch (reason) {
+        if (!disposed) {
+          setError(
+            controller.signal.reason === 'timeout'
+              ? '读取超时，请点击刷新重试'
+              : reason instanceof Error
+                ? reason.message
+                : '加载失败',
+          );
+          setLoading(false);
+        }
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    }
+
+    void load();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+      worker?.terminate();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTick]);
+
+  return (
+    <main className="pso-page fp36-page">
+      <div className="pso-shell">
+        <header className="pso-head">
+          <div>
+            <span className="pso-eyebrow">ROUTE 2 · 36 码多维融合 · 真前瞻留档</span>
+            <h1>多维融合 36 码</h1>
+            <p>
+              以「15期中频去重」49 码排位为底，联合 5 码锚点、3 肖高亮位（A6/A3 位2 + 自适应位3）、C6 半波与 H1 半头排除，每期精准排除 13 码、稳定保留 36 码，并自动落盘统计真前瞻实战战绩。
+            </p>
+          </div>
+          <nav className="azo-history-actions" aria-label="页面操作">
+            <Link to={{pathname: '/history', search: location.search}}>去同步开奖</Link>
+            <button type="button" disabled={loading} onClick={() => setRefreshTick(v => v + 1)}>
+              {loading ? '计算中…' : '刷新数据'}
+            </button>
+          </nav>
+        </header>
+
+        {loading && !result ? (
+          <div className="pso-message" role="status">
+            正在读取跨年开奖数据并后台运行 5 路融合回测…
+          </div>
+        ) : null}
+
+        {error ? (
+          <div className="pso-message pso-error" role="alert">
+            加载失败：{error}
+          </div>
+        ) : null}
+
+        {result ? <DashboardBody data={result} ledger={ledger} ledgerError={ledgerError} /> : null}
+
+        {result ? (
+          <footer className="pso-footer">
+            最近检查 {updatedAt} · 连续历史截至 {periodText(result.latest)}（共 {result.integrity.usedCount} 期） · 规则版本 {result.version}
+          </footer>
+        ) : null}
+      </div>
+    </main>
+  );
+}

@@ -94,6 +94,8 @@ import { PreviousFourthService } from './previous-fourth.service';
 import { DualLinearAnchorController } from './dual-linear-anchor.controller';
 import { DualLinearAnchorService } from './dual-linear-anchor.service';
 import { DualLinearLedgerService } from './dual-linear-ledger.service';
+import { FusionPick36Controller } from './fusion-pick36.controller';
+import { FusionPick36LedgerService } from './fusion-pick36-ledger.service';
 
 @Module({
   imports: [HistoryModule, HistoryHkModule],
@@ -144,6 +146,7 @@ import { DualLinearLedgerService } from './dual-linear-ledger.service';
     OnlineRiskRankingController,
     PreviousFourthController,
     DualLinearAnchorController,
+    FusionPick36Controller,
   ],
   providers: [
     PredictorService,
@@ -193,6 +196,7 @@ import { DualLinearLedgerService } from './dual-linear-ledger.service';
     PreviousFourthService,
     DualLinearAnchorService,
     DualLinearLedgerService,
+    FusionPick36LedgerService,
   ],
 })
 export class PredictorModule {}

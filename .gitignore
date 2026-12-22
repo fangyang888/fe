@@ -4,6 +4,8 @@ server/dist
 logs
 /data/dual-linear-ledger/
 /server/data/dual-linear-ledger/
+/data/fusion-pick36-ledger/
+/server/data/fusion-pick36-ledger/
 
 /**/node_modules
 /uploads/

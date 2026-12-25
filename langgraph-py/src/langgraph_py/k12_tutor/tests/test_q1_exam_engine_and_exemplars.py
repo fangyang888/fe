@@ -384,12 +384,12 @@ class TestUpgradedMathQuestionGenerator(unittest.TestCase):
                         enable_critic=True,
                     )
 
-                    # 1) 验证三路 RAG（真题母题 + 教材/概念卡）与命题蓝图确实注入了 Prompt，且 UNIT_EXAM 启用 medium 推理深度
+                    # 1) 验证三路 RAG（真题母题 + 教材/概念卡）与命题蓝图确实注入了 Prompt，且常规单元卷采用 low 推理深度提速
                     first_user_prompt = mock_llm.calls[0].messages[1]["content"]
                     self.assertIn("命题蓝图", first_user_prompt)
                     self.assertIn("历年真题母题", first_user_prompt)
                     self.assertIn("果园上午摘了全部苹果的 2/8", first_user_prompt)
-                    self.assertEqual(mock_llm.calls[0].reasoning_effort, "medium")
+                    self.assertEqual(mock_llm.calls[0].reasoning_effort, "low")
                     self.assertTrue(len(bundle.exemplars_used) == 1)
                     self.assertTrue(bool(bundle.blueprint_summary))
                     if (REAL_K12_KB_DIR / "kb_meta.db").is_file():

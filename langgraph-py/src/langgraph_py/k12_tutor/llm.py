@@ -36,7 +36,7 @@ DEFAULT_GEMINI_STRONG_MODEL = "gemini-3.5-flash"
 DEFAULT_GEMINI_VISION_MODEL = DEFAULT_GEMINI_STRONG_MODEL
 
 DASHSCOPE_OPENAI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-DEFAULT_QWEN_FAST_MODEL = "qwen-turbo"
+DEFAULT_QWEN_FAST_MODEL = "qwen-flash"
 DEFAULT_QWEN_STRONG_MODEL = "qwen-plus"
 DEFAULT_QWEN_VISION_MODEL = "qwen-vl-plus"
 
@@ -274,7 +274,14 @@ class OpenAIK12LLM(BaseK12LLM):
         client_timeout: float | httpx.Timeout = (
             httpx.Timeout(timeout, connect=connect_timeout) if connect_timeout is not None else timeout
         )
-        self._client = OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=client_timeout)
+        # 关闭 OpenAI SDK 隐藏的默认 2 次网络重试：重试与主备切换由 FallbackK12LLM / complete_structured 统一接管，
+        # 避免超时或限流时被 SDK 静默放大为 3× 甚至 6× 阻塞时长。
+        self._client = OpenAI(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            timeout=client_timeout,
+            max_retries=0,
+        )
 
     def resolve_model(self, tier: ModelTier, *, has_image: bool = False) -> str:
         if has_image and self.vision_model:
@@ -312,9 +319,10 @@ class OpenAIK12LLM(BaseK12LLM):
 
         try:
             resp = self._client.chat.completions.create(**kwargs)
-        except Exception:
-            # 某些 OpenAI 兼容网关不支持 response_format 或 reasoning_effort，自动降级重试一次
-            if json_mode or "reasoning_effort" in kwargs:
+        except Exception as exc:
+            # 仅对不支持 response_format / reasoning_effort 的参数兼容错误做一次降级重试；
+            # 超时、建连失败、429 限流、5xx 或 401/403/404 绝不在此重复请求，立即交由 FallbackK12LLM 熔断切备！
+            if (json_mode or "reasoning_effort" in kwargs) and not _is_cooldown_error(exc):
                 kwargs.pop("response_format", None)
                 kwargs.pop("reasoning_effort", None)
                 resp = self._client.chat.completions.create(**kwargs)
@@ -658,7 +666,7 @@ def build_default_llm(
     primary_env = (os.getenv("K12_LLM_PRIMARY") or "").strip().lower()
     allow_gemini_cn = (os.getenv("K12_ALLOW_GEMINI_IN_CN") or "false").strip().lower() in ("1", "true", "yes")
     cooldown_sec = float(os.getenv("K12_LLM_COOLDOWN_SECONDS") or "60")
-    gemini_connect_timeout = float(os.getenv("GEMINI_CONNECT_TIMEOUT") or ("8" if region == "cn" else "10"))
+    gemini_connect_timeout = float(os.getenv("GEMINI_CONNECT_TIMEOUT") or ("5" if region == "cn" else "8"))
 
     if prefer_gemini is None:
         if region == "cn" or primary_env in ("qwen", "bailian", "dashscope"):
@@ -715,7 +723,7 @@ def build_exam_and_grading_llm(
     region = (deploy_region or os.getenv("K12_DEPLOY_REGION") or "global").strip().lower()
     primary_env = (os.getenv("K12_EXAM_LLM_PRIMARY") or "gemini").strip().lower()
     cooldown_sec = float(os.getenv("K12_LLM_COOLDOWN_SECONDS") or "60")
-    gemini_connect_timeout = float(os.getenv("GEMINI_CONNECT_TIMEOUT") or ("8" if region == "cn" else "10"))
+    gemini_connect_timeout = float(os.getenv("GEMINI_CONNECT_TIMEOUT") or ("5" if region == "cn" else "8"))
 
     exam_strong = (
         os.getenv("GEMINI_EXAM_MODEL")

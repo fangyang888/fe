@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -84,7 +84,19 @@ export function ExamPage() {
   const [report, setReport] = useState<ExamGradingReport | null>(null);
   const [reportPaper, setReportPaper] = useState<ExamPaper | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [grading, setGrading] = useState(false);
+
+  useEffect(() => {
+    if (!generating) {
+      setGenElapsedSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setGenElapsedSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
   const [entryMode, setEntryMode] = useState<"online" | "photo" | "exemplars">("online");
   const [printOpen, setPrintOpen] = useState(false);
   const exemplarCount = info?.exemplar_stats?.total_exemplars ?? 0;
@@ -134,7 +146,8 @@ export function ExamPage() {
         num_questions: action.numQuestions,
         region: selectedRegion,
         track: effectiveTrack,
-        synthesize_audio: ttsLive,
+        // 音频改为做题点击播放时按需合成（复用 L1/L2 缓存），避免出卷阶段串行等待云端 TTS
+        synthesize_audio: false,
       });
       applyGeneratedPaper(data);
       toast.success(`已生成考卷：${data.paper.title}`);
@@ -164,7 +177,8 @@ export function ExamPage() {
         focus_favorites: subject === "数学" ? focusFavorites : false,
         region: selectedRegion,
         track: effectiveTrack,
-        synthesize_audio: ttsLive,
+        // 音频改为做题点击播放时按需合成（复用 L1/L2 缓存），避免出卷阶段串行等待云端 TTS
+        synthesize_audio: false,
       });
       applyGeneratedPaper(data);
       toast.success(`已按自定义配置生成考卷：${data.paper.title}`);
@@ -578,7 +592,10 @@ export function ExamPage() {
             {generating ? (
               <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-sm text-slate-500">
                 <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-                正在按当前年级大纲出卷并进行 SymPy 确定性验算（Google Gemini 优先 → 自动兜底）...
+                <div>
+                  正在按当前年级大纲极速组卷并进行 SymPy 确定性验算
+                  {genElapsedSec > 0 ? `（已耗时 ${genElapsedSec}s）` : "..."}
+                </div>
               </div>
             ) : !examData ? (
               <div className="py-12 text-center text-sm text-slate-500 space-y-1.5">

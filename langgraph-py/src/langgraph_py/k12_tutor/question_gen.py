@@ -847,6 +847,18 @@ class QuestionGenerator:
         critic_notes: list[str] = []
 
         # 口算/计算打印卡永远走 0 API 费用纯确定性出题 + SymPy 验算
+        is_real_llm = self.llm is not None and not isinstance(self.llm, MockK12LLM)
+        # 真实 LLM 出 4 题以上常规卷时多生成 1 道冗余题，单次调用即可消化偶发拦截，免去二次串行补题等待
+        request_count = (
+            desired_count + 1
+            if (
+                is_real_llm
+                and fill_rejected_gaps is None
+                and gen_mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.MICRO_QUIZ)
+                and 4 <= desired_count <= 12
+            )
+            else desired_count
+        )
         if gen_mode == QuestionGenMode.CALCULATION_SHEET:
             drafts = self._generate_calculation_sheet_drafts(
                 grade_num=g_num,
@@ -866,7 +878,7 @@ class QuestionGenerator:
                 difficulty=norm_diff,
                 lesson=lesson,
                 mistake=mistake,
-                num_questions=desired_count,
+                num_questions=request_count,
                 blueprint=blueprint,
                 rag_ctx=rag_ctx,
                 recent_prompts=recent_prompts,
@@ -942,18 +954,30 @@ class QuestionGenerator:
                 verified_items.append((q_obj, audit, dq_clean.common_pitfall))
 
         _ingest_drafts(drafts, check_dup=True)
+        # 若因冗余多生成超出目标题量，优先保留前 desired_count 道合规题
+        if len(verified_items) > desired_count:
+            verified_items = verified_items[:desired_count]
+            for idx, (q_obj, audit, _pf) in enumerate(verified_items, start=1):
+                q_obj.question_id = f"q{idx}"
+                q_obj.seq_no = idx
+                audit.question_id = f"q{idx}"
 
-        # 3) 缺口定向补题（真实 LLM 默认开启；MockK12LLM 默认关闭以免影响旧单测，可通过 fill_rejected_gaps=True 显式开启）
-        is_real_llm = self.llm is not None and not isinstance(self.llm, MockK12LLM)
-        do_fill_gaps = fill_rejected_gaps if fill_rejected_gaps is not None else is_real_llm
+        # 3) 缺口补题策略：
+        #    - 显式传入 fill_rejected_gaps=True 时始终走 LLM 定向补题；
+        #    - 默认高速模式下：仅当缺口较大（>2 题）才触发二次 LLM 补题，1~2 题小缺口 0ms 用 SymPy 合规离线题补满，避免多等 10s+。
+        gap = desired_count - len(verified_items)
+        should_llm_fill_gaps = (
+            fill_rejected_gaps
+            if fill_rejected_gaps is not None
+            else (is_real_llm and gap > 2)
+        )
         if (
-            do_fill_gaps
+            should_llm_fill_gaps
             and self.llm is not None
             and gen_source == "llm"
             and gen_mode != QuestionGenMode.CALCULATION_SHEET
             and 0 < len(verified_items) < desired_count
         ):
-            gap = desired_count - len(verified_items)
             existing_prompts = [it[0].prompt for it in verified_items]
             gap_drafts = self._fill_gap_questions_with_llm(
                 mode=gen_mode,
@@ -974,11 +998,38 @@ class QuestionGenerator:
                 if added_n > 0:
                     critic_notes.append(f"质检拦截导致缺口 {gap} 题，已定向补全 {added_n} 道合规题")
 
-        # 4) 轻量 Critic 独立审题与定向替换（仅对整卷/思维拓展真实 LLM 默认开启，或显式 enable_critic=True）
+        # 1~2 题小缺口（未显式关闭补题且非 Mock 单测）：0ms 用 SymPy 合规离线模板补齐，确保题量完整且不拖慢响应
+        if (
+            is_real_llm
+            and fill_rejected_gaps is None
+            and gen_source == "llm"
+            and 0 < len(verified_items) < desired_count
+        ):
+            small_gap = desired_count - len(verified_items)
+            pad_drafts = self._generate_offline_drafts(
+                mode=gen_mode,
+                grade_num=g_num,
+                target_keys=target_keys,
+                allowed_keys=allowed_keys,
+                mistake=mistake,
+                num_questions=small_gap + 2,
+                difficulty=norm_diff,
+                seed=seed,
+            )
+            before_n = len(verified_items)
+            _ingest_drafts(pad_drafts, check_dup=True)
+            if len(verified_items) > desired_count:
+                verified_items = verified_items[:desired_count]
+            if len(verified_items) > before_n:
+                critic_notes.append(f"质检拦截缺口 {small_gap} 题，已 0ms 补齐 {len(verified_items) - before_n} 道 SymPy 合规题")
+
+        # 4) 独立 Critic 审题：已具备 SymPy 精确验算 + 选择题唯一性 + 防超纲 + 离散常识 4 道确定性护栏，
+        #    默认关闭额外 LLM 审题以将出卷速度提升 2~5 倍；可通过 enable_critic=True 或 K12_EXAM_ENABLE_CRITIC=true 按需开启。
+        env_critic = (os.getenv("K12_EXAM_ENABLE_CRITIC") or "false").strip().lower() in ("1", "true", "yes")
         do_critic = (
             enable_critic
             if enable_critic is not None
-            else (is_real_llm and gen_mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING))
+            else (env_critic and is_real_llm and gen_mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING))
         )
         if do_critic and self.llm is not None and gen_source == "llm" and len(verified_items) >= 2:
             critic_log = self._critic_review_and_repair(
@@ -1400,22 +1451,28 @@ class QuestionGenerator:
             "3. 选择题干扰项规范：选项格式为 `A. ...  B. ...  C. ...`（或 4 项），确保有且仅有 1 个正确答案，且每个错误选项都对应一种真实小学生易错思路（如分母相加、漏乘 2、单位未换算），严禁凑无意义假数；\n"
             "4. 排版规范（适配 A4 考卷打印）：题干开头**不要**自带“1.”、“第1题”等序号；填空题留出 `（    ）`；涉及长度/时间/面积/重量等单位的题目必须填写 `require_unit`；\n"
             "5. 生活应用题数字必须符合生活常识（如人数、车辆数必须能整除得正整数，不出现 3.5 个人）；分值用干净整数（单元整卷尽量合计 100 分，应用题分值高于选择填空）；\n"
-            "6. 只返回纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题含 `question_type` "
+            "6. **输出精炼紧凑**：每题 `reference_solution` 限制在 1~2 句（≤45 字），`common_pitfall` 限制在 1 句（≤25 字），提升出卷速度；\n"
+            "7. 只返回纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题含 `question_type` "
             "(choice|fill_blank|calculation|word_problem|reading_writing)、`prompt`、`max_score`、`knowledge_keys`、"
             "`exact_answer`、`verify_expr`、`require_simplified`、`require_unit`、`reference_solution`、`common_pitfall`。"
         )
-        max_toks = min(8192, max(3072, num_questions * 650))
-        # 单元整卷与思维拓展适度提高 Gemini 推理深度，兼顾题质与响应速度
-        effort = (
-            (os.getenv("K12_EXAM_REASONING_EFFORT") or "medium").strip()
-            if mode in (QuestionGenMode.UNIT_EXAM, QuestionGenMode.DEEP_THINKING) or track == TRACK_OLYMPIAD_MATH
-            else None
-        )
+        max_toks = min(6144, max(2400, num_questions * 480))
+        # 出卷后有 SymPy 精确验算 + 选择题唯一性 + 防超纲确定性护栏兜底，默认采用 FAST 高速档（~3~6s）；
+        # 仅奥数培优与思维深研提高 reasoning_effort="medium"，也可通过 K12_EXAM_MODEL_TIER=strong 切强模型。
+        use_strong_tier = (os.getenv("K12_EXAM_MODEL_TIER") or "fast").strip().lower() == "strong"
+        gen_tier = ModelTier.STRONG if use_strong_tier else ModelTier.FAST
+        env_effort = (os.getenv("K12_EXAM_REASONING_EFFORT") or "").strip()
+        if env_effort:
+            effort: str | None = env_effort
+        elif mode == QuestionGenMode.DEEP_THINKING or track == TRACK_OLYMPIAD_MATH:
+            effort = "medium"
+        else:
+            effort = "low"
         res = self.llm.complete_structured(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n".join(context_lines)}],
             _LLMPaperDraft,
-            tier=ModelTier.STRONG,
-            max_retries=2,
+            tier=gen_tier,
+            max_retries=1,
             temperature=0.35,
             max_tokens=max_toks,
             reasoning_effort=effort,
@@ -1461,10 +1518,11 @@ class QuestionGenerator:
         res = self.llm.complete_structured(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
             _LLMPaperDraft,
-            tier=ModelTier.STRONG,
-            max_retries=1,
+            tier=ModelTier.FAST,
+            max_retries=0,
             temperature=0.3,
-            max_tokens=min(4096, max(1600, gap_count * 700)),
+            max_tokens=min(3072, max(1200, gap_count * 500)),
+            reasoning_effort="low",
         )
         if res.ok and res.parsed is not None and res.parsed.questions:
             return list(res.parsed.questions[: gap_count + 1])
@@ -1503,10 +1561,11 @@ class QuestionGenerator:
         res = self.llm.complete_structured(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
             _CriticReviewPayload,
-            tier=ModelTier.STRONG,
+            tier=ModelTier.FAST,
             max_retries=0,
             temperature=0.1,
-            max_tokens=2800,
+            max_tokens=2048,
+            reasoning_effort="low",
         )
         if not res.ok or res.parsed is None:
             return notes

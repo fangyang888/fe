@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 import hashlib
 import os
@@ -728,6 +729,7 @@ class EnglishQuestionGenerator:
         region: str | None = None,
         track: str | None = None,
         fill_rejected_gaps: bool | None = None,
+        use_llm: bool = True,
     ) -> GeneratedEnglishPaperBundle:
         """按指定模式、地区与赛道结合 PEP 教材/概念卡/真题母题三路 RAG 与命题蓝图生成英语试卷。"""
         en_mode = mode if isinstance(mode, EnglishQuestionGenMode) else EnglishQuestionGenMode(str(mode))
@@ -829,7 +831,7 @@ class EnglishQuestionGenerator:
         }.get(norm_diff, "标准单元测试")
 
         # 注入完整本单元词卡 + 课文对话 + 三路 RAG（PEP 教材原文 / 概念卡语法陷阱 / 英语真题母题）+ 命题蓝图
-        if self.llm is not None:
+        if use_llm and self.llm is not None:
             allowed_str = ", ".join(allowed_keys)
             word_summary = ", ".join(
                 f"{w.word}({w.meaning_cn}, 例句:{w.example_sentence})" for w in pack.step2_word_cards[:16]
@@ -897,22 +899,28 @@ class EnglishQuestionGenerator:
                         "2) LISTENING_CHOICE 和 DICTATION 必须提供地道、自然的非空 `audio_script`；\n"
                         "3) 选择题干扰项必须取自同单元/同类词或真实中式英语易错陷阱（如 a/an、am/is/are、单复数、does/did 后动词原形），绝不用敷衍选项；\n"
                         "4) SENTENCE_ORDER 题干格式必须为 `连词成句：word1 / word2 / ... (?)`，词袋必须与 `exact_answer` 完全一致；\n"
-                        "5) 题干开头不要自带“1.”序号，分值使用干净整数（单元卷合计 100 分）；\n"
-                        "6) 仅输出纯 JSON 对象，含 `title` 和 `questions` 数组。"
+                        "5) 题干开头不要自带“1.”序号，分值使用干净整数（单元卷合计 100 分），`reference_solution` 简明扼要（≤40 字）；\n"
+                        "6) 仅输出纯 JSON 对象：`{\"title\": \"...\", \"questions\": [...]}`，每题必须包含字段："
+                        "`question_type` (listening_choice|dictation|choice|fill_blank|sentence_order|reading_writing)、"
+                        "`prompt`、`max_score`(正数)、`knowledge_keys`(字符串数组)、`exact_answer`、`audio_script`、`reference_solution`。"
                     ),
                 },
                 {"role": "user", "content": "\n".join(user_parts)},
             ]
-            max_toks = min(8192, max(3072, desired_n * 650))
-            effort = (
-                (os.getenv("K12_EXAM_REASONING_EFFORT") or "medium").strip()
-                if en_mode == EnglishQuestionGenMode.UNIT_EXAM or is_olympiad_en
-                else None
-            )
+            max_toks = min(6144, max(2400, desired_n * 480))
+            use_strong_tier = (os.getenv("K12_EXAM_MODEL_TIER") or "fast").strip().lower() == "strong"
+            en_tier = ModelTier.STRONG if use_strong_tier else ModelTier.FAST
+            env_effort = (os.getenv("K12_EXAM_REASONING_EFFORT") or "").strip()
+            if env_effort:
+                effort: str | None = env_effort
+            elif is_olympiad_en:
+                effort = "medium"
+            else:
+                effort = "low"
             res = self.llm.complete_structured(
                 messages,
                 _LLMEnglishPaperDraft,
-                tier=ModelTier.STRONG,
+                tier=en_tier,
                 max_retries=1,
                 max_tokens=max_toks,
                 reasoning_effort=effort,
@@ -970,11 +978,17 @@ class EnglishQuestionGenerator:
 
         _ingest_en_drafts(drafts)
 
-        # 若因超纲或选项质检被拦导致缺题，真实 LLM 默认做 1 轮缺口定向补题
+        # 若因超纲或选项质检被拦导致缺题：
+        # - 显式传入 fill_rejected_gaps=True 或缺口 >2 题时走快速 LLM 补题；
+        # - 1~2 题小缺口默认 0ms 用内置合规题补齐，避免额外 10s 等待。
         is_real_llm = self.llm is not None and not isinstance(self.llm, MockK12LLM)
-        do_fill_gaps = fill_rejected_gaps if fill_rejected_gaps is not None else is_real_llm
+        gap = desired_n - len(questions)
+        do_fill_gaps = (
+            fill_rejected_gaps
+            if fill_rejected_gaps is not None
+            else (is_real_llm and gap > 2)
+        )
         if do_fill_gaps and self.llm is not None and gen_source == "llm" and 0 < len(questions) < desired_n:
-            gap = desired_n - len(questions)
             gap_res = self.llm.complete_structured(
                 [
                     {
@@ -995,15 +1009,38 @@ class EnglishQuestionGenerator:
                     },
                 ],
                 _LLMEnglishPaperDraft,
-                tier=ModelTier.STRONG,
+                tier=ModelTier.FAST,
                 max_retries=0,
-                max_tokens=min(3072, max(1200, gap * 600)),
+                max_tokens=min(2400, max(1000, gap * 480)),
+                reasoning_effort="low",
             )
             if gap_res.ok and gap_res.parsed is not None and gap_res.parsed.questions:
                 before_n = len(questions)
                 _ingest_en_drafts(list(gap_res.parsed.questions[: gap + 1]))
                 if len(questions) > before_n:
                     critic_notes.append(f"英语质检拦截缺口 {gap} 题，已定向补齐 {len(questions) - before_n} 道合规题")
+
+        if is_real_llm and fill_rejected_gaps is None and gen_source == "llm" and 0 < len(questions) < desired_n:
+            small_gap = desired_n - len(questions)
+            _, pad_drafts = self._build_offline_drafts(
+                mode=en_mode,
+                grade_num=g_num,
+                semester=sem,
+                lesson=lesson,
+                words=pack.step2_word_cards,
+                dialogue_lines=dialogue_lines,
+                target_mistake=target_mistake,
+                count=small_gap + 2,
+            )
+            before_n = len(questions)
+            _ingest_en_drafts(pad_drafts)
+            if len(questions) > desired_n:
+                questions = questions[:desired_n]
+                for idx, q in enumerate(questions, start=1):
+                    q.question_id = f"en_q{idx}"
+                    q.seq_no = idx
+            if len(questions) > before_n:
+                critic_notes.append(f"英语质检缺口 {small_gap} 题，已 0ms 补齐 {len(questions) - before_n} 道合规题")
 
         # 如果 LLM 产出全部被超纲拦截，兜底补回离线合规卷
         if not questions:
@@ -1039,17 +1076,32 @@ class EnglishQuestionGenerator:
             questions=questions,
         )
 
-        # 可选：为所有听力/听写题生成或命中 L1/L2 音频缓存
+        # 可选：为所有听力/听写题并发生成或命中 L1/L2 音频缓存（避免逐题串行阻塞 15~30s）
         audio_assets: dict[str, AudioAsset] = {}
         if synthesize_audio and self.tts is not None:
-            for q in paper.questions:
-                if q.audio_script:
+            audio_qs = [q for q in paper.questions if q.audio_script]
+            if len(audio_qs) <= 1:
+                for q in audio_qs:
                     audio_assets[q.question_id] = self.tts.synthesize(
-                        q.audio_script,
+                        q.audio_script or "",
                         voice=q.audio_voice,
                         rate=q.audio_rate,
                         repeat=q.audio_repeat,
                     )
+            else:
+                tts_svc = self.tts
+
+                def _synth_q(q_item: ExamQuestion) -> tuple[str, AudioAsset]:
+                    return q_item.question_id, tts_svc.synthesize(
+                        q_item.audio_script or "",
+                        voice=q_item.audio_voice,
+                        rate=q_item.audio_rate,
+                        repeat=q_item.audio_repeat,
+                    )
+
+                with ThreadPoolExecutor(max_workers=min(4, len(audio_qs))) as pool:
+                    for qid, asset in pool.map(_synth_q, audio_qs):
+                        audio_assets[qid] = asset
 
         exemplars_summary = [
             {

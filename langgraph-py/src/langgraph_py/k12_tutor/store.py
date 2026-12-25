@@ -296,6 +296,19 @@ class K12StudyStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_runtime_sessions_type_student
                     ON runtime_sessions (session_type, student_id, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS lesson_pack_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    lesson_id TEXT NOT NULL,
+                    subject TEXT NOT NULL DEFAULT '数学',
+                    grade TEXT NOT NULL DEFAULT '',
+                    semester TEXT NOT NULL DEFAULT '',
+                    generator_mode TEXT NOT NULL DEFAULT 'llm',
+                    pack_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_lesson_pack_cache_lesson
+                    ON lesson_pack_cache (lesson_id, updated_at DESC);
                 """
             )
             # 兼容既有数据库的安全增量迁移（vocab_mastery SM-2 列）
@@ -1910,4 +1923,72 @@ class K12StudyStore:
     def delete_runtime_session(self, session_id: str) -> bool:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM runtime_sessions WHERE session_id = ?", (session_id,))
+        return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # 13. 分节互动微课持久化缓存（lesson_pack_cache，跨请求/跨学生/跨重启毫秒级复用）
+    # ------------------------------------------------------------------
+    def get_cached_lesson_pack(self, cache_key: str) -> dict[str, Any] | None:
+        if not cache_key:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT pack_json FROM lesson_pack_cache WHERE cache_key = ? LIMIT 1",
+                (cache_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(row["pack_json"] or "{}")
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def save_cached_lesson_pack(
+        self,
+        cache_key: str,
+        *,
+        lesson_id: str,
+        subject: str = "数学",
+        grade: str = "",
+        semester: str = "",
+        generator_mode: str = "llm",
+        pack_payload: dict[str, Any],
+        now: datetime | None = None,
+    ) -> None:
+        if not cache_key:
+            return
+        ts = _iso(_utc_now(now))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO lesson_pack_cache (
+                    cache_key, lesson_id, subject, grade, semester,
+                    generator_mode, pack_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    lesson_id = excluded.lesson_id,
+                    subject = excluded.subject,
+                    grade = excluded.grade,
+                    semester = excluded.semester,
+                    generator_mode = excluded.generator_mode,
+                    pack_json = excluded.pack_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    cache_key,
+                    lesson_id,
+                    subject,
+                    grade,
+                    semester,
+                    generator_mode,
+                    json.dumps(pack_payload, ensure_ascii=False),
+                    ts,
+                ),
+            )
+
+    def delete_cached_lesson_pack(self, cache_key: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM lesson_pack_cache WHERE cache_key = ?", (cache_key,))
         return cur.rowcount > 0

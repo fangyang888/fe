@@ -64,7 +64,8 @@ export function LessonsPage() {
   const syllabusQuery = useQuery({
     queryKey: ["syllabus", subject, grade, semester],
     queryFn: () => fetchSyllabus({ subject, grade, semester }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30 * 60 * 1000,
+    gcTime: 60 * 60 * 1000,
   });
 
   const lessons = syllabusQuery.data?.lessons || [];
@@ -131,7 +132,8 @@ export function LessonsPage() {
         show_answers: false,
       }),
     enabled: hasMatchingLesson,
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30 * 60 * 1000,
+    gcTime: 60 * 60 * 1000,
   });
 
   const handleSelectLesson = (lesson: LessonItem) => {

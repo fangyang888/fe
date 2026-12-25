@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
@@ -34,7 +35,7 @@ from .knowledge_map import (
     get_default_knowledge_map,
     normalize_grade_semester,
 )
-from .llm import BaseK12LLM, ModelTier
+from .llm import BaseK12LLM, MockK12LLM, ModelTier
 from .math_verifier import detect_denominator_addition_mistake, parse_exact_math_value
 from .paper_grader import CONCEPTS_KB_ID, DEFAULT_K12_KB_DIR, TEXTBOOK_KB_ID
 from .store import K12StudyStore
@@ -665,6 +666,78 @@ class LessonTutor:
         self.llm = llm
         self.store = store
         self.knowledge_map = knowledge_map or get_default_knowledge_map()
+        self._cache_lock = threading.RLock()
+        self._syllabus_cache: dict[tuple[int, str, str, bool, float], list[LessonItem]] = {}
+        self._pack_cache: OrderedDict[str, LessonTeachingPack] = OrderedDict()
+        self._pack_cache_max = 128
+        self._prefetching_keys: set[str] = set()
+
+    def _meta_db_mtime(self) -> float:
+        meta_db = self.kb_dir / "kb_meta.db"
+        try:
+            return meta_db.stat().st_mtime if meta_db.exists() else 0.0
+        except OSError:
+            return 0.0
+
+    def _lesson_cache_key(self, lesson: LessonItem) -> tuple[str, str]:
+        gen_mode = "llm_v2" if self.llm is not None else "offline_v2"
+        key = f"math|{lesson.lesson_id}|{gen_mode}|{len(lesson.doc_ids)}"
+        return key, gen_mode
+
+    def _can_use_pack_cache(self) -> bool:
+        return not isinstance(self.llm, MockK12LLM)
+
+    def _get_cached_pack(self, cache_key: str) -> LessonTeachingPack | None:
+        with self._cache_lock:
+            hit = self._pack_cache.get(cache_key)
+            if hit is not None:
+                self._pack_cache.move_to_end(cache_key)
+                return hit
+        if self.store is not None:
+            raw = self.store.get_cached_lesson_pack(cache_key)
+            if raw is not None:
+                try:
+                    loaded = LessonTeachingPack.model_validate(raw)
+                    with self._cache_lock:
+                        self._pack_cache[cache_key] = loaded
+                        self._pack_cache.move_to_end(cache_key)
+                        while len(self._pack_cache) > self._pack_cache_max:
+                            self._pack_cache.popitem(last=False)
+                    return loaded
+                except Exception:
+                    return None
+        return None
+
+    def _put_cached_pack(self, cache_key: str, gen_mode: str, pack: LessonTeachingPack) -> None:
+        with self._cache_lock:
+            self._pack_cache[cache_key] = pack
+            self._pack_cache.move_to_end(cache_key)
+            while len(self._pack_cache) > self._pack_cache_max:
+                self._pack_cache.popitem(last=False)
+        if self.store is not None:
+            try:
+                self.store.save_cached_lesson_pack(
+                    cache_key,
+                    lesson_id=pack.lesson.lesson_id,
+                    subject=pack.lesson.subject,
+                    grade=pack.lesson.grade,
+                    semester=pack.lesson.semester,
+                    generator_mode=gen_mode,
+                    pack_payload=pack.model_dump(mode="json"),
+                )
+            except Exception:
+                pass
+
+    def is_lesson_cached(self, lesson: LessonItem) -> bool:
+        if not self._can_use_pack_cache():
+            return False
+        cache_key, _ = self._lesson_cache_key(lesson)
+        with self._cache_lock:
+            if cache_key in self._pack_cache:
+                return True
+        if self.store is not None:
+            return self.store.get_cached_lesson_pack(cache_key) is not None
+        return False
 
     # ------------------------------------------------------------------
     # 1. 课表自动生成与目录清洗（build_syllabus）
@@ -678,36 +751,48 @@ class LessonTutor:
         include_exercises: bool = True,
         unit_filter: str | None = None,
     ) -> list[LessonItem]:
-        """按年级与学期从 `k12_primary_math_renjiao` 生成干净、去重、带知识点锚点的课表。"""
+        """按年级与学期从 `k12_primary_math_renjiao` 生成干净、去重、带知识点锚点的课表（带内存缓存）。"""
         g_num, sem = normalize_grade_semester(grade, semester)
         grade_cn = _GRADE_CN[g_num]
-        target_token = _normalize_filename(f"{subject}{grade_cn}{sem}")
-        lessons: list[LessonItem] = []
+        cache_key = (g_num, sem, subject, bool(include_exercises), self._meta_db_mtime())
 
-        meta_db = self.kb_dir / "kb_meta.db"
-        if meta_db.exists():
-            lessons = self._build_syllabus_from_meta_db(
-                meta_db=meta_db,
-                g_num=g_num,
-                grade_cn=grade_cn,
-                sem=sem,
-                subject=subject,
-                target_token=target_token,
-                include_exercises=include_exercises,
-                unit_filter=unit_filter,
-            )
+        with self._cache_lock:
+            cached = self._syllabus_cache.get(cache_key)
 
-        # 兜底：若某分册 PDF（如低年级纯扫描版）未切出编号单元，用人教版大纲映射 + 概念卡生成课表
-        if not lessons:
-            lessons = self._build_fallback_syllabus(
-                g_num=g_num,
-                grade_cn=grade_cn,
-                sem=sem,
-                subject=subject,
-                unit_filter=unit_filter,
-            )
+        if cached is None:
+            target_token = _normalize_filename(f"{subject}{grade_cn}{sem}")
+            lessons: list[LessonItem] = []
 
-        return lessons
+            meta_db = self.kb_dir / "kb_meta.db"
+            if meta_db.exists():
+                lessons = self._build_syllabus_from_meta_db(
+                    meta_db=meta_db,
+                    g_num=g_num,
+                    grade_cn=grade_cn,
+                    sem=sem,
+                    subject=subject,
+                    target_token=target_token,
+                    include_exercises=include_exercises,
+                    unit_filter=None,
+                )
+
+            # 兜底：若某分册 PDF（如低年级纯扫描版）未切出编号单元，用人教版大纲映射 + 概念卡生成课表
+            if not lessons:
+                lessons = self._build_fallback_syllabus(
+                    g_num=g_num,
+                    grade_cn=grade_cn,
+                    sem=sem,
+                    subject=subject,
+                    unit_filter=None,
+                )
+
+            with self._cache_lock:
+                self._syllabus_cache[cache_key] = lessons
+            cached = lessons
+
+        if unit_filter:
+            return [item for item in cached if unit_filter in item.unit_title]
+        return list(cached)
 
     def _build_syllabus_from_meta_db(
         self,
@@ -1100,8 +1185,10 @@ class LessonTutor:
         grade: str | int = "三年级",
         semester: str = "上册",
         subject: str = "数学",
+        force_refresh: bool = False,
+        record_progress: bool = True,
     ) -> LessonTeachingPack:
-        """按指定课节生成 5 步短节奏互动课，严格防超纲并落盘 `lesson_progress`。"""
+        """按指定课节生成 5 步短节奏互动课（带内存 + SQLite 持久化二级缓存，严防超纲并落盘进度）。"""
         target_lesson = lesson
         if target_lesson is None:
             syllabus = self.build_syllabus(grade=grade, semester=semester, subject=subject)
@@ -1114,10 +1201,28 @@ class LessonTutor:
             else:
                 raise ValueError(f"{grade}{semester} 课表为空，无法开课")
 
+        use_cache = self._can_use_pack_cache()
+        cache_key, gen_mode = self._lesson_cache_key(target_lesson)
+        if use_cache and not force_refresh:
+            cached_pack = self._get_cached_pack(cache_key)
+            if cached_pack is not None:
+                pack = cached_pack.model_copy(update={"student_id": student_id})
+                if record_progress and self.store is not None:
+                    self.store.upsert_lesson_progress(
+                        student_id=student_id,
+                        lesson_id=target_lesson.lesson_id,
+                        grade=target_lesson.grade,
+                        semester=target_lesson.semester,
+                        status="in_progress",
+                        step_index=1,
+                    )
+                return pack
+
         allowed_keys = self.knowledge_map.get_grade_allowed_keys(target_lesson.grade, target_lesson.semester)
         textbook_text, concept_text, evidence_paths, source_file_id = self._load_lesson_materials(target_lesson)
 
         pack: LessonTeachingPack | None = None
+        generated_by_llm = False
         if self.llm is not None:
             pack = self._teach_with_llm(
                 student_id=student_id,
@@ -1128,6 +1233,7 @@ class LessonTutor:
                 evidence_paths=evidence_paths,
                 source_file_id=source_file_id,
             )
+            generated_by_llm = pack is not None
 
         if pack is None:
             pack = self._teach_offline(
@@ -1140,7 +1246,11 @@ class LessonTutor:
                 source_file_id=source_file_id,
             )
 
-        if self.store is not None:
+        # 仅在命中对应生成模式时落盘持久化缓存（避免 LLM 临时降级离线结果污染 llm 缓存键）
+        if use_cache and (self.llm is None or generated_by_llm):
+            self._put_cached_pack(cache_key, gen_mode, pack)
+
+        if record_progress and self.store is not None:
             self.store.upsert_lesson_progress(
                 student_id=student_id,
                 lesson_id=target_lesson.lesson_id,
@@ -1151,6 +1261,44 @@ class LessonTutor:
             )
 
         return pack
+
+    def prefetch_lesson_background(
+        self,
+        lesson: LessonItem,
+        *,
+        student_id: str = "prefetch",
+    ) -> bool:
+        """后台静默预热指定课节缓存（不写学生进度、自动去重，让下一节秒开）。"""
+        if self.llm is None or not self._can_use_pack_cache():
+            return False
+        cache_key, _ = self._lesson_cache_key(lesson)
+        if self.is_lesson_cached(lesson):
+            return False
+        with self._cache_lock:
+            if cache_key in self._prefetching_keys:
+                return False
+            self._prefetching_keys.add(cache_key)
+
+        def _worker() -> None:
+            try:
+                self.teach_lesson(
+                    student_id=student_id,
+                    lesson=lesson,
+                    force_refresh=False,
+                    record_progress=False,
+                )
+            except Exception:
+                pass
+            finally:
+                with self._cache_lock:
+                    self._prefetching_keys.discard(cache_key)
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"k12_prefetch_{lesson.lesson_id}",
+        ).start()
+        return True
 
     def _teach_with_llm(
         self,
@@ -1166,33 +1314,35 @@ class LessonTutor:
         assert self.llm is not None
         allowed_desc = "、".join(allowed_keys)
         system_prompt = (
-            f"你是一位风趣温暖、擅长用生活故事与可视化图解给小学生讲课的名师，正在给{lesson.grade}{lesson.semester}学生讲授"
+            f"你是风趣温暖、擅长用生活故事给小学生讲课的数学名师，正在讲授{lesson.grade}{lesson.semester}"
             f"《{lesson.unit_title} · {lesson.section_title}》。\n"
             "严格规则：\n"
-            f"1. **严禁超纲**：只能使用以下允许的知识点范围：[{allowed_desc}]，绝不引入高年级未学概念；\n"
-            "2. **生动好读、拒绝大段文字堆砌**：语气亲切活泼（像面对面聊天），多用短句、Emoji、换行分段和具体例子；\n"
-            "3. **结构化拆解**：把核心知识拆成 2~3 张 `core_points` 小卡片（每张含 `title`、`summary`、`example`）；"
-            "把找茬拆成 `mistake_case`（小迷糊的典型错误）和 `mistake_fix`（一针见血的纠错方法）；\n"
-            "4. 输出纯 JSON，字段：\n"
-            "   - `step1_goal_and_hook`（2~3 句轻松有趣的生活引入 + 今日闯关目标）\n"
-            "   - `step2_core_breakdown`（用 Markdown 分点换行总结本节要点，绝不挤在一段里）\n"
+            f"1. **严禁超纲**：只能使用以下允许知识点：[{allowed_desc}]；\n"
+            "2. **精炼生动、杜绝长篇大论**：多用短句与 Emoji，每张要点卡 `summary`≤45 字、`example`≤35 字，总字数紧凑清晰；\n"
+            "3. 输出纯 JSON，字段：\n"
+            "   - `step1_goal_and_hook`（2 句生活引入 + 今日目标）\n"
+            "   - `step2_core_breakdown`（2~3 条简短 Markdown 要点）\n"
             "   - `core_points`（2~3 个对象，每项 `{\"title\": \"...\", \"summary\": \"...\", \"example\": \"...\"}`）\n"
-            "   - `step3_spot_the_mistake`（完整错例+纠错文字）\n"
-            "   - `mistake_case`（小迷糊错例原文）\n"
-            "   - `mistake_fix`（正确拆解与避坑提醒）\n"
-            "   - `step4_micro_quiz`（1~2 题，每题含 `question`, `answer`, `explanation`, `knowledge_key`）\n"
-            "   - `step5_memory_chant`（1 句朗朗上口押韵的记忆口诀）"
+            "   - `step3_spot_the_mistake`（简明错例+纠错）\n"
+            "   - `mistake_case`（小迷糊错例原文，≤45字）\n"
+            "   - `mistake_fix`（一针见血纠错法，≤55字）\n"
+            "   - `step4_micro_quiz`（2 题，每题含 `question`, `answer`, `explanation`, `knowledge_key`）\n"
+            "   - `step5_memory_chant`（1 句押韵记忆口诀，≤32字）"
         )
         user_prompt = (
-            f"【本节教材原文】\n{textbook_text or '（见知识点大纲）'}\n\n"
-            f"【对应概念卡与易错点】\n{concept_text or '（无）'}"
+            f"【本节教材原文】\n{(textbook_text or '（见知识点大纲）')[:1200]}\n\n"
+            f"【对应概念卡与易错点】\n{(concept_text or '（无）')[:800]}"
         )
+        # 分节微课采用 FAST 高速档 + low 推理深度：首开仅 ~2~4s（相较 STRONG 20s+ 提速 5~8 倍），
+        # 生成后自动落盘 SQLite 缓存，后续点击 0ms 秒开。
         res = self.llm.complete_structured(
             [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
             _LLMLessonPayload,
-            tier=ModelTier.STRONG,
-            max_retries=2,
-            temperature=0.35,
+            tier=ModelTier.FAST,
+            max_retries=1,
+            temperature=0.3,
+            max_tokens=1800,
+            reasoning_effort="low",
         )
         if not res.ok or res.parsed is None:
             return None

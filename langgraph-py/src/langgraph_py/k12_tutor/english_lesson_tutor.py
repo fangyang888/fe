@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -335,18 +337,29 @@ class EnglishLessonTutor:
         self.store = store
         self.tts = tts
         self.knowledge_map = knowledge_map or get_default_english_knowledge_map()
+        self._cache_lock = threading.RLock()
+        self._book_docs_cache: dict[tuple[int, str, float], tuple[str, list[tuple[str, str, str, int | None]]]] = {}
+        self._syllabus_cache: dict[tuple[int, str, bool, float], list[LessonItem]] = {}
 
-    def _lookup_textbook_file_and_unit_docs(
-        self,
-        grade_num: int,
-        semester: str,
-        unit_code: str,
-        unit_title: str,
-    ) -> tuple[str, list[str], list[int], list[str]]:
-        """从 `kb_meta.db` 只读检索对应 PEP 分册与单元的真实切片 `doc_ids` 与页码。"""
+    def _meta_db_mtime(self) -> float:
+        meta_db = self.kb_dir / "kb_meta.db"
+        try:
+            return meta_db.stat().st_mtime if meta_db.exists() else 0.0
+        except OSError:
+            return 0.0
+
+    def _load_book_docs(self, grade_num: int, semester: str) -> tuple[str, list[tuple[str, str, str, int | None]]]:
+        """一次性加载该册 PEP 英语课本全部文档切片并缓存，彻底消除每单元 N+1 全表扫描。"""
+        mtime = self._meta_db_mtime()
+        ck = (grade_num, semester, mtime)
+        with self._cache_lock:
+            cached = self._book_docs_cache.get(ck)
+        if cached is not None:
+            return cached
+
         meta_db = self.kb_dir / "kb_meta.db"
         if not meta_db.exists():
-            return "", [], [], []
+            return "", []
 
         grade_cn = _GRADE_CN.get(grade_num, "三年级")
         conn = sqlite3.connect(f"file:{meta_db}?mode=ro", uri=True, timeout=10.0)
@@ -361,38 +374,59 @@ class EnglishLessonTutor:
                 (ENGLISH_TEXTBOOK_KB_ID, f"%{grade_cn}%", f"%{semester}%"),
             ).fetchone()
             if not f_row:
-                return "", [], [], []
-
-            file_id = str(f_row["file_id"])
-            rows = conn.execute(
-                "SELECT doc_id, doc_json FROM kb_documents WHERE file_id = ? ORDER BY doc_id ASC",
-                (file_id,),
-            ).fetchall()
-
-            aliases = list(_UNIT_WORD_MAP.get(unit_code, (unit_code.lower(),)))
-            clean_title = re.sub(r"[!?.,'’]+", "", unit_title).strip().lower()
-            if clean_title and clean_title not in aliases:
-                aliases.append(clean_title)
-
-            doc_ids: list[str] = []
-            pages: list[int] = []
-            paths: list[str] = []
-            for r in rows:
-                d = json.loads(r["doc_json"])
-                bc = d.get("breadcrumbs") or []
-                bc_low = " ".join(str(x) for x in bc).lower()
-                if any(a in bc_low for a in aliases):
-                    doc_ids.append(str(r["doc_id"]))
+                result: tuple[str, list[tuple[str, str, str, int | None]]] = ("", [])
+            else:
+                file_id = str(f_row["file_id"])
+                rows = conn.execute(
+                    "SELECT doc_id, doc_json FROM kb_documents WHERE file_id = ? ORDER BY doc_id ASC",
+                    (file_id,),
+                ).fetchall()
+                parsed: list[tuple[str, str, str, int | None]] = []
+                for r in rows:
+                    d = json.loads(r["doc_json"])
+                    bc = d.get("breadcrumbs") or []
+                    bc_low = " ".join(str(x) for x in bc).lower()
                     path = " / ".join(str(x) for x in bc)
-                    if path and path not in paths:
-                        paths.append(path)
                     meta = d.get("metadata") or {}
-                    pno = meta.get("page_no") or meta.get("page_start") or meta.get("page")
-                    if isinstance(pno, int) and pno > 0 and pno not in pages:
-                        pages.append(pno)
-            return file_id, doc_ids[:8], sorted(pages)[:8], paths[:4]
+                    raw_pno = meta.get("page_no") or meta.get("page_start") or meta.get("page")
+                    pno = raw_pno if isinstance(raw_pno, int) and raw_pno > 0 else None
+                    parsed.append((str(r["doc_id"]), bc_low, path, pno))
+                result = (file_id, parsed)
         finally:
             conn.close()
+
+        with self._cache_lock:
+            self._book_docs_cache[ck] = result
+        return result
+
+    def _lookup_textbook_file_and_unit_docs(
+        self,
+        grade_num: int,
+        semester: str,
+        unit_code: str,
+        unit_title: str,
+    ) -> tuple[str, list[str], list[int], list[str]]:
+        """从缓存的 PEP 分册文档列表中毫秒级匹配对应单元 `doc_ids` 与页码。"""
+        file_id, parsed_docs = self._load_book_docs(grade_num, semester)
+        if not file_id:
+            return "", [], [], []
+
+        aliases = list(_UNIT_WORD_MAP.get(unit_code, (unit_code.lower(),)))
+        clean_title = re.sub(r"[!?.,'’]+", "", unit_title).strip().lower()
+        if clean_title and clean_title not in aliases:
+            aliases.append(clean_title)
+
+        doc_ids: list[str] = []
+        pages: list[int] = []
+        paths: list[str] = []
+        for doc_id, bc_low, path, pno in parsed_docs:
+            if any(a in bc_low for a in aliases):
+                doc_ids.append(doc_id)
+                if path and path not in paths:
+                    paths.append(path)
+                if pno is not None and pno not in pages:
+                    pages.append(pno)
+        return file_id, doc_ids[:8], sorted(pages)[:8], paths[:4]
 
     def build_syllabus(
         self,
@@ -401,10 +435,16 @@ class EnglishLessonTutor:
         *,
         include_exercises: bool = True,
     ) -> list[LessonItem]:
-        """生成指定小学年级学期（PEP 三年级起点）清洗后的英语课表。"""
+        """生成指定小学年级学期（PEP 三年级起点）清洗后的英语课表（带内存缓存）。"""
         g_num, sem = normalize_grade_semester(grade, semester)
         if g_num < 3:
             g_num, sem = 3, "上册"
+        ck = (g_num, sem, bool(include_exercises), self._meta_db_mtime())
+        with self._cache_lock:
+            cached = self._syllabus_cache.get(ck)
+        if cached is not None:
+            return list(cached)
+
         grade_cn = _GRADE_CN.get(g_num, "三年级")
         units = self.knowledge_map.list_units_for_term(g_num, sem)
 
@@ -451,7 +491,9 @@ class EnglishLessonTutor:
                         breadcrumbs_path=paths[0] if paths else f"英语·{grade_cn}{sem} / {full_unit_title}",
                     )
                 )
-        return lessons
+        with self._cache_lock:
+            self._syllabus_cache[ck] = lessons
+        return list(lessons)
 
     def _build_default_content_for_lesson(
         self,
@@ -595,15 +637,23 @@ class EnglishLessonTutor:
         grammar_chants = pick_grammar_chants(list(lesson.knowledge_keys), limit=4)
         word_families = pick_word_families_for_words([w.word for w in words], limit=3)
 
-        # 如注入了 TTS 且请求立即预热音频，则自动合成词卡（原速/0.75x慢速）与多角色对话并命中 L1/L2 缓存
+        # 如注入了 TTS 且请求立即预热音频，则并发合成词卡（原速/0.75x慢速）与多角色对话并命中 L1/L2 缓存
         dialogue_audio: DialogueAudioBundle | None = None
         if synthesize_audio and self.tts is not None:
-            for wc in words:
-                a_norm = self.tts.synthesize(wc.word, voice="teacher_bilingual", rate=1.0)
-                a_slow = self.tts.synthesize(wc.word, voice="teacher_bilingual", rate=0.75)
-                wc.audio_key_normal = a_norm.cache_key
-                wc.audio_key_slow = a_slow.cache_key
-            dialogue_audio = self.tts.synthesize_dialogue(turns, rate=1.0, merge_wav=False)
+            tts_svc = self.tts
+
+            def _synth_word(wc_item: WordCard) -> None:
+                a_norm = tts_svc.synthesize(wc_item.word, voice="teacher_bilingual", rate=1.0)
+                a_slow = tts_svc.synthesize(wc_item.word, voice="teacher_bilingual", rate=0.75)
+                wc_item.audio_key_normal = a_norm.cache_key
+                wc_item.audio_key_slow = a_slow.cache_key
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                word_futs = [pool.submit(_synth_word, wc) for wc in words]
+                dlg_fut = pool.submit(tts_svc.synthesize_dialogue, turns, rate=1.0, merge_wav=False)
+                for f in word_futs:
+                    f.result()
+                dialogue_audio = dlg_fut.result()
 
         # 查真实教材页码与证据路径
         u_match = re.match(r"^(Unit\s+\d+|Recycle(?:\s+\d+)?)", lesson.unit_title, re.IGNORECASE)

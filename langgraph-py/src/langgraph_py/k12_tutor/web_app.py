@@ -283,6 +283,7 @@ class _TextbookPageRenderer:
         self._lock = threading.RLock()
         self._file_paths: dict[str, Path] = {}
         self._page_text_index: dict[str, list[str]] = {}
+        self._located_pages_cache: dict[tuple[str, str, str, int], list[int]] = {}
         self._image_cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
         self._max_cached = max_cached_images
 
@@ -336,7 +337,13 @@ class _TextbookPageRenderer:
         unit_title: str = "",
         max_pages: int = 2,
     ) -> list[int]:
-        """定位本节对应的 1~2 页真实课本页码（1-based，自动跳过封面与目录页）。"""
+        """定位本节对应的 1~2 页真实课本页码（1-based，自动跳过封面与目录页，结果按章节缓存）。"""
+        loc_key = (file_id, (section_title or "").strip(), (unit_title or "").strip(), int(max_pages))
+        with self._lock:
+            cached_pages = self._located_pages_cache.get(loc_key)
+            if cached_pages is not None:
+                return list(cached_pages)
+
         texts = self._get_page_texts(file_id)
         if not texts:
             return []
@@ -362,6 +369,8 @@ class _TextbookPageRenderer:
                 scored.append((score, idx + 1))
 
         if not scored:
+            with self._lock:
+                self._located_pages_cache[loc_key] = []
             return []
         scored.sort(key=lambda x: (-x[0], x[1]))
         first_page = scored[0][1]
@@ -370,7 +379,10 @@ class _TextbookPageRenderer:
             # 若下一页也在高匹配里，或者紧邻主课页，顺手带出方便孩子连看
             if any(p == first_page + 1 for _, p in scored[:4]):
                 result.append(first_page + 1)
-        return result[:max_pages]
+        final_pages = result[:max_pages]
+        with self._lock:
+            self._located_pages_cache[loc_key] = final_pages
+        return list(final_pages)
 
     def render_jpeg(self, file_id: str, page_no: int, *, scale: float = 1.45) -> bytes | None:
         key = (file_id, page_no)
@@ -898,25 +910,27 @@ def create_k12_web_app(
         semester = request.query_params.get("semester") or "上册"
         include_ex = (request.query_params.get("include_exercises") or "true").lower() != "false"
         unit_filter = request.query_params.get("unit_filter") or None
-        with op_lock:
+
+        def _load_syl() -> tuple[list[Any], list[str]]:
             if _is_en_subj(subject):
-                lessons = en_tutor.build_syllabus(
+                items = en_tutor.build_syllabus(
                     grade=grade,
                     semester=semester,
                     include_exercises=include_ex,
                 )
                 if unit_filter:
                     uf = unit_filter.strip().lower()
-                    lessons = [it for it in lessons if uf in it.unit_title.lower()]
-                allowed = ekm.get_grade_allowed_keys(grade, semester)
-            else:
-                lessons = tutor.build_syllabus(
-                    grade=grade,
-                    semester=semester,
-                    include_exercises=include_ex,
-                    unit_filter=unit_filter,
-                )
-                allowed = km.get_grade_allowed_keys(grade, semester)
+                    items = [it for it in items if uf in it.unit_title.lower()]
+                return items, ekm.get_grade_allowed_keys(grade, semester)
+            items = tutor.build_syllabus(
+                grade=grade,
+                semester=semester,
+                include_exercises=include_ex,
+                unit_filter=unit_filter,
+            )
+            return items, km.get_grade_allowed_keys(grade, semester)
+
+        lessons, allowed = await _run_sync(_load_syl)
         return JSONResponse(
             {
                 "subject": "英语" if _is_en_subj(subject) else "数学",
@@ -957,6 +971,7 @@ def create_k12_web_app(
         lesson_id = body.get("lesson_id")
         show_answers = bool(body.get("show_answers", False))
         synthesize_audio = bool(body.get("synthesize_audio", False))
+        force_refresh = bool(body.get("force_refresh", False))
         try:
             if _is_en_subj(subject) or (isinstance(lesson_id, str) and lesson_id.startswith("en_")):
                 en_pack = await _run_sync(
@@ -993,6 +1008,7 @@ def create_k12_web_app(
                 lesson_id=lesson_id,
                 grade=grade,
                 semester=semester,
+                force_refresh=force_refresh,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1015,6 +1031,16 @@ def create_k12_web_app(
                 }
                 for p in pages
             ]
+
+        # 后台静默预热相邻下一课节（不阻塞当前响应、不写进度、已缓存自动跳过），让点“下一节”秒开
+        if resolved_llm is not None:
+            try:
+                syl = tutor.build_syllabus(grade=grade, semester=semester, subject="数学")
+                cur_idx = next((i for i, item in enumerate(syl) if item.lesson_id == pack.lesson.lesson_id), -1)
+                if 0 <= cur_idx < len(syl) - 1:
+                    tutor.prefetch_lesson_background(syl[cur_idx + 1], student_id="prefetch")
+            except Exception:
+                pass
 
         return JSONResponse(
             {
@@ -1132,6 +1158,7 @@ def create_k12_web_app(
                 synthesize_audio=synthesize_audio,
                 region=region_in,
                 track=track_in,
+                use_llm=(preset != "english_g3_demo"),
             )
             if custom_title:
                 en_bundle.paper.title = custom_title

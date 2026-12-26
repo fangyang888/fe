@@ -96,6 +96,8 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
       result.current.modes.full5.protectionPicks.every(n => (detailsByNum.get(n)?.full5Votes ?? 0) > 0),
     ).toBe(true);
     expect(result.executionGuide.full5.recent20Count).toBeLessThanOrEqual(20);
+    expect(result.layerWeights).toHaveLength(10);
+    expect(result.layerWeights.every(w => w.dynamicWeight > 0)).toBe(true);
   });
 
   it('computes exact break-even tiered protection stake plan', () => {
@@ -137,6 +139,7 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
     expect(before.current.signals.fnh7Numbers).toHaveLength(7);
     expect(before.current.signals.mirrorTop2).toHaveLength(2);
     expect(before.current.signals.specGap34Numbers.length).toBeGreaterThanOrEqual(1);
+    expect(before.layerWeights).toHaveLength(10);
 
     const settled = after.rows.find(r => r.year === 2026 && r.No === 171);
     expect(settled).toBeDefined();

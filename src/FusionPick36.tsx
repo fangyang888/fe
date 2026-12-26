@@ -35,6 +35,8 @@ type LedgerRow = {
     specGap34?: number[];
     shieldTail2?: number[];
     shieldBand7?: number[];
+    shieldBig4Side?: 'big' | 'small' | null;
+    shieldHead2Head?: number | null;
     zodiacs: string[];
     waveLabel: string;
     headLabel: string;
@@ -107,6 +109,8 @@ const TAG_LABEL: Record<FusionKillTag, string> = {
   head: '头',
   shieldTail2: '盾·2尾',
   shieldBand7: '盾·七段',
+  shieldBig4: '盾·大小',
+  shieldHead2: '盾·大头',
 };
 
 const BAND7_LABELS = ['1段(01-07)', '2段(08-14)', '3段(15-21)', '4段(22-28)', '5段(29-35)', '6段(36-42)', '7段(43-49)'];
@@ -164,7 +168,7 @@ function DashboardBody({
   >(null);
 
   const otherMode: FusionModeKey = mode === 'full5' ? 'stat4' : 'full5';
-  const modeTitle = mode === 'full5' ? 'V3 攻防双核（7 洁锚 + 向量共振）' : 'V3 纯 0 公式双核（不含锚点 / 五不中）';
+  const modeTitle = mode === 'full5' ? 'V4 攻防双核（动态权重 + 四重盾）' : 'V4 纯 0 公式双核（不含锚点 / 五不中）';
   const location = useLocation();
   const current = data.current;
   const currentModePicks = current.modes[mode];
@@ -294,7 +298,7 @@ function DashboardBody({
             className={mode === 'full5' ? 'is-active' : undefined}
             onClick={() => setMode('full5')}
           >
-            V3 攻防双核（推荐）
+            V4 攻防双核（推荐）
           </button>
           <button
             type="button"
@@ -302,7 +306,7 @@ function DashboardBody({
             className={mode === 'stat4' ? 'is-active' : undefined}
             onClick={() => setMode('stat4')}
           >
-            V3 纯 0 公式双核（不含锚点 / 五不中）
+            V4 纯 0 公式双核（不含锚点 / 五不中）
           </button>
         </div>
         <span className="pso-muted">
@@ -371,15 +375,24 @@ function DashboardBody({
               </code>
             </span>
             <span className="fp36-source-chip is-shield-chip">
-              <b>保码盾</b>
+              <b>四重保码盾</b>
               <code>
-                {current.signals.shieldTail2Tails.length > 0
-                  ? `${current.signals.shieldTail2Tails.map(tl => `${tl}尾`).join('、')}`
-                  : '无2尾'}
-                {' · '}
-                {current.signals.shieldBand7Bands.length > 0
-                  ? current.signals.shieldBand7Bands.map(b => `${b + 1}段`).join('、')
-                  : '无断七段'}
+                {[
+                  current.signals.shieldTail2Tails.length > 0
+                    ? `2尾(${current.signals.shieldTail2Tails.join(',')})`
+                    : null,
+                  current.signals.shieldBand7Bands.length > 0
+                    ? `七段(${current.signals.shieldBand7Bands.map(b => b + 1).join(',')})`
+                    : null,
+                  current.signals.shieldBig4Side
+                    ? `连4${current.signals.shieldBig4Side === 'big' ? '大' : '小'}`
+                    : null,
+                  current.signals.shieldHead2Head !== null
+                    ? `连2·${current.signals.shieldHead2Head}头`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '本期无触发'}
               </code>
             </span>
             <span className="fp36-source-chip">
@@ -392,7 +405,7 @@ function DashboardBody({
 
           <div className="fp36-block-label">
             <span>保留号码（36 码 · 按号升序）</span>
-            <small>72% 攻防净票 + 28% 连续多向量（Mid15f3 + 12肖A6/A3 + C6全波 + H1全头）双核共振排序</small>
+            <small>72% 因果动态 EWMA 攻防净票 + 28% 连续多向量（Mid15f3 + 12肖A6/A3 + C6全波 + H1全头）双核共振</small>
           </div>
           <div className="fp36-picks-grid" role="group" aria-label="下期保留的 36 个号码">
             {currentPicks.map(num => (
@@ -481,8 +494,8 @@ function DashboardBody({
             </h2>
             <p className="pso-muted">
               {mode === 'full5'
-                ? '从 V3 双核 36 码里去掉与「4 核心锚点 / 半头 / 冷镜像」重复的号码后，再把剩下的号拆成「核心号（买满）」和「保护号（少买一点刚好保本）」。'
-                : 'V3 纯 0 公式双核从 36 码里去掉与「半头 / 冷镜像」重复的号码后，再拆成「核心号（买满）」和「保护号（刚好保本）」。'}
+                ? '从 V4 双核 36 码里去掉与「4 核心锚点 / 半头 / 冷镜像」重复的号码后，再把剩下的号拆成「核心号（买满）」和「保护号（少买一点刚好保本）」。'
+                : 'V4 纯 0 公式双核从 36 码里去掉与「半头 / 冷镜像」重复的号码后，再拆成「核心号（买满）」和「保护号（刚好保本）」。'}
             </p>
           </div>
           <button
@@ -853,7 +866,7 @@ function DashboardBody({
           <>
             <div className="fp36-ledger-kpis">
               <div className="fp36-ledger-kpi is-accent">
-                <span>{mode === 'full5' ? 'V3 攻防双核' : 'V3 0 公式'}实战胜率</span>
+                <span>{mode === 'full5' ? 'V4 攻防双核' : 'V4 0 公式'}实战胜率</span>
                 <strong>{liveMode.count > 0 ? pct(liveMode.hitRate) : '待结算'}</strong>
                 <small>
                   {liveMode.count > 0
@@ -873,7 +886,7 @@ function DashboardBody({
                 <small>
                   {liveMode.pureCount && liveMode.pureCount > 0
                     ? `命中 ${liveMode.pureHitCount}/${liveMode.pureCount} · 均 ${(liveMode.pureAvgPickCount ?? 0).toFixed(1)} 码`
-                    : `${otherMode === 'full5' ? 'V3 攻防双核' : 'V3 0 公式'}对照 · 待开奖 ${liveOther?.pendingCount ?? 0} 期`}
+                    : `${otherMode === 'full5' ? 'V4 攻防双核' : 'V4 0 公式'}对照 · 待开奖 ${liveOther?.pendingCount ?? 0} 期`}
                 </small>
               </div>
               <div className="fp36-ledger-kpi">
@@ -908,9 +921,9 @@ function DashboardBody({
                         <th>当期排除 13 码</th>
                         <th>信号摘要</th>
                         <th>开奖特码</th>
-                        <th>V3 双核 (36码)</th>
+                        <th>V4 双核 (36码)</th>
                         <th>方案 A 最终</th>
-                        <th>V3 0 公式</th>
+                        <th>V4 0 公式</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -981,14 +994,26 @@ function DashboardBody({
         ) : null}
       </section>
 
-      {/* 3. 本期 V3 攻防源头明细 + 保码免疫盾 + 7 洁锚近 40 期健康度 */}
+      {/* 3. 本期 V4 攻防源头明细 + 四重保码盾 + 因果动态权重 + 7 洁锚健康度 */}
       <section className="pso-panel">
-        <h2>第 {periodText(data.target)} 期 · V3 攻防源头、保码盾与 7 洁锚健康度</h2>
+        <h2>第 {periodText(data.target)} 期 · V4 攻防源头、四重盾与因果动态权重</h2>
         <p className="pso-muted">
-          所有攻防信号严格只读 {periodText(data.latest)} 期及之前数据（共去重攻杀候选 <b>{currentAllKills.length}</b> 码），与连续多向量（Mid15f3 + 12肖 A6/A3 + C6全波 + H1全头）按 72/28 双核共振。近 {data.anchorHealth.window} 期 7 洁锚合并特码不中率：
+          所有攻防信号与 EWMA 层权重严格只读 {periodText(data.latest)} 期及之前数据（共去重攻杀候选 <b>{currentAllKills.length}</b> 码），按 72/28 双核共振。近 {data.anchorHealth.window} 期 7 洁锚合并特码不中率：
           <b>{pct(data.anchorHealth.combinedSpecialMissRate, data.anchorHealth.combinedCount)}</b>（
           {data.anchorHealth.combinedSpecialMissCount}/{data.anchorHealth.combinedCount}）。
         </p>
+
+        <div className="fp36-ewma-strip" aria-label="各攻杀层当前因果动态权重">
+          <span className="fp36-ewma-title">当前 EWMA 动态票重：</span>
+          {data.layerWeights.map(item => (
+            <span
+              key={item.key}
+              className={`fp36-ewma-pill ${mode === 'stat4' && (item.key === 'anchor' || item.key === 'fnh7') ? 'is-dim' : ''}`}
+            >
+              {item.label} <b>{item.dynamicWeight.toFixed(2)}</b>
+            </span>
+          ))}
+        </div>
 
         <div className="fp36-signals-grid">
           <article className={`fp36-signal-card ${mode === 'stat4' ? 'is-muted' : ''}`}>
@@ -1073,17 +1098,26 @@ function DashboardBody({
 
           <article className="fp36-signal-card is-shield-card">
             <div className="fp36-signal-head">
-              <h3>④ 保码免疫盾 (-0.5票/项)</h3>
-              <span className="fp36-tag is-shieldTail2">防误杀反弹</span>
+              <h3>④ 四重保码免疫盾 (-0.5票/项)</h3>
+              <span className="fp36-tag is-shieldTail2">反弹 + 顺势双防</span>
             </div>
             <div className="fp36-signal-value">
-              {current.signals.shieldTail2Tails.length > 0
-                ? current.signals.shieldTail2Tails.map(tl => `${tl}尾`).join('·')
-                : '无2尾'}{' '}
-              ｜{' '}
-              {current.signals.shieldBand7Bands.length > 0
-                ? current.signals.shieldBand7Bands.map(b => `${b + 1}段`).join('·')
-                : '无断七段'}
+              {[
+                current.signals.shieldTail2Tails.length > 0
+                  ? current.signals.shieldTail2Tails.map(tl => `${tl}尾`).join('·')
+                  : '无2尾',
+                current.signals.shieldBand7Bands.length > 0
+                  ? current.signals.shieldBand7Bands.map(b => `${b + 1}段`).join('·')
+                  : '无断七段',
+                current.signals.shieldBig4Side
+                  ? `连4${current.signals.shieldBig4Side === 'big' ? '大' : '小'}`
+                  : null,
+                current.signals.shieldHead2Head !== null
+                  ? `连2·${current.signals.shieldHead2Head}头`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' ｜ ')}
             </div>
             <div className="fp36-signal-nums">
               <div>
@@ -1094,6 +1128,22 @@ function DashboardBody({
                 七段断3+期反弹盾（
                 {current.signals.shieldBand7Bands.map(b => BAND7_LABELS[b]).join('、') || '本期无'}）：
                 {current.signals.shieldBand7Numbers.map(pad2).join(' ') || '本期无'}
+              </div>
+              <div>
+                双顺势盾：连4同大小{' '}
+                <b>
+                  {current.signals.shieldBig4Side === 'big'
+                    ? '大码(25-49)'
+                    : current.signals.shieldBig4Side === 'small'
+                      ? '小码(01-24)'
+                      : '未触发'}
+                </b>{' '}
+                · 连2同大头{' '}
+                <b>
+                  {current.signals.shieldHead2Head !== null
+                    ? `${current.signals.shieldHead2Head}头(${current.signals.shieldHead2Numbers.map(pad2).join(' ')})`
+                    : '未触发'}
+                </b>
               </div>
             </div>
           </article>
@@ -1136,7 +1186,7 @@ function DashboardBody({
 
         {current.ballDetails ? (
           <details className="fp36-details-49">
-            <summary>查看本期 01～49 全部号码 V3 双核排位与攻防票明细</summary>
+            <summary>查看本期 01～49 全部号码 V4 双核排位与动态攻防票明细</summary>
             <div className="pso-table-wrap" tabIndex={0} style={{marginTop: 10}}>
               <table>
                 <thead>
@@ -1145,7 +1195,7 @@ function DashboardBody({
                     <th>号码</th>
                     <th>波色 / 生肖</th>
                     <th>双核分</th>
-                    <th>净杀票</th>
+                    <th>动态净票</th>
                     <th>命中攻防标签</th>
                     <th>36 码结论</th>
                   </tr>
@@ -1162,7 +1212,7 @@ function DashboardBody({
                         mode === 'full5'
                           ? ball.tags
                           : ball.tags.filter(t => t !== 'anchor' && t !== 'fnh7');
-                      const voteStr = Number.isInteger(votes) ? String(votes) : votes.toFixed(1);
+                      const voteStr = votes.toFixed(2);
                       return (
                         <tr key={ball.number} className={!kept ? 'fp36-row-excluded' : undefined}>
                           <td>#{rank}</td>
@@ -1212,7 +1262,7 @@ function DashboardBody({
                 <thead>
                   <tr>
                     <th>统计区间</th>
-                    <th>{mode === 'full5' ? 'V3 攻防双核' : 'V3 0 公式'}</th>
+                    <th>{mode === 'full5' ? 'V4 攻防双核' : 'V4 0 公式'}</th>
                     <th>单用 15 期中频</th>
                     <th>较随机超额</th>
                     <th>最长连错</th>
@@ -1256,8 +1306,8 @@ function DashboardBody({
                 <thead>
                   <tr>
                     <th>年份</th>
-                    <th>V3 攻防双核 (36码)</th>
-                    <th>V3 0 公式双核</th>
+                    <th>V4 攻防双核 (36码)</th>
+                    <th>V4 0 公式双核</th>
                     <th>单用 15 期中频</th>
                     <th>最长连错 (双核/0公式)</th>
                   </tr>
@@ -1441,7 +1491,7 @@ function DashboardBody({
                 <th>3 肖高亮</th>
                 <th>半波 / 半头</th>
                 <th>排除的 13 码（红标=误杀特码）</th>
-                <th>{mode === 'full5' ? 'V3 36码' : '0公式 36码'}</th>
+                <th>{mode === 'full5' ? 'V4 36码' : '0公式 36码'}</th>
                 <th>方案 A 最终</th>
                 <th>对照</th>
               </tr>
@@ -1576,6 +1626,8 @@ export default function FusionPick36Page() {
                     specGap34: computed.current.signals.specGap34Numbers,
                     shieldTail2: computed.current.signals.shieldTail2Tails,
                     shieldBand7: computed.current.signals.shieldBand7Bands,
+                    shieldBig4Side: computed.current.signals.shieldBig4Side,
+                    shieldHead2Head: computed.current.signals.shieldHead2Head,
                     zodiacs: computed.current.signals.zodiacs,
                     waveLabel: computed.current.signals.waveLabel,
                     headLabel: computed.current.signals.headLabel,
@@ -1686,10 +1738,10 @@ export default function FusionPick36Page() {
       <div className="pso-shell">
         <header className="pso-head">
           <div>
-            <span className="pso-eyebrow">ROUTE 2 · V3 攻防双核共振 · 真前瞻留档</span>
-            <h1>多维融合 36 码（V3 攻防双核）</h1>
+            <span className="pso-eyebrow">ROUTE 2 · V4 动态权重 + 四重盾双核 · 真前瞻留档</span>
+            <h1>多维融合 36 码（V4 攻防双核）</h1>
             <p>
-              72% 攻防净票（7 洁锚 + 五不中 7 码 + 冷镜像 + 断 3 金尾 + 15期特热/S34/66~95冷区 + 3肖/C6/H1，配断2期尾与七段断3+期保码免疫盾）与 28% 连续多向量（Mid15f3 + 全12肖 A6/A3 + C6全波 + H1全头）双核共振，每期精准排除 13 码、保留 36 码并自动落盘统计真前瞻战绩。
+              72% 因果动态 EWMA 攻防净票（7 洁锚 + 五不中 7 码 + 冷镜像 + 断 3 金尾 + 15期特热/S34/66~95冷区 + 3肖/C6/H1，配断2期尾、七段断3+、连4同大小、连2同大头四重保码免疫盾）与 28% 连续多向量双核共振，每期精准排除 13 码、保留 36 码并自动落盘统计真前瞻战绩。
             </p>
           </div>
           <nav className="azo-history-actions" aria-label="页面操作">
@@ -1702,7 +1754,7 @@ export default function FusionPick36Page() {
 
         {loading && !result ? (
           <div className="pso-message" role="status">
-            正在读取跨年开奖数据并后台运行 V3 攻防双核融合回测…
+            正在读取跨年开奖数据并后台运行 V4 动态权重双核回测…
           </div>
         ) : null}
 

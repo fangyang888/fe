@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import { join, resolve } from 'path';
 
-export const FUSION_PICK36_LEDGER_VERSION = 'fusion36-v3-dualcore-a7-s15-s34-shield-v3';
+export const FUSION_PICK36_LEDGER_VERSION = 'fusion36-v4-ewma-momentum-shield-v4';
 
 export type LedgerPeriod = { year: number; No: number };
 export type LedgerDraw = LedgerPeriod & { numbers: number[] };
@@ -25,6 +25,8 @@ export type FusionLedgerSignalSummary = {
   specGap34?: number[];
   shieldTail2?: number[];
   shieldBand7?: number[];
+  shieldBig4Side?: 'big' | 'small' | null;
+  shieldHead2Head?: number | null;
   zodiacs: string[];
   waveLabel: string;
   headLabel: string;

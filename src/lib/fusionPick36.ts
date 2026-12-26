@@ -42,7 +42,7 @@ import {
 } from './halfHeadObservation';
 import {buildFiveNoHit} from './fiveNoHit';
 
-export const FUSION_PICK36_VERSION = 'fusion36-v3-dualcore-a7-s15-s34-shield-v3';
+export const FUSION_PICK36_VERSION = 'fusion36-v4-ewma-momentum-shield-v4';
 export const FUSION_PICK_COUNT = 36;
 export const FUSION_EXCLUDE_COUNT = 49 - FUSION_PICK_COUNT; // 13
 export const FUSION_RANDOM_BASELINE = FUSION_PICK_COUNT / 49;
@@ -50,6 +50,8 @@ export const FUSION_FOCUS_YEAR = 2026;
 export const FUSION_FULL_START_NO = 151;
 export const FUSION_OOS_START_NO = 276;
 export const FUSION_ANCHOR_HEALTH_WINDOW = 40;
+export const FUSION_EWMA_DECAY = 0.994;
+export const FUSION_EWMA_GAIN = 12;
 
 export type FusionModeKey = 'full5' | 'stat4';
 export type FusionKillTag =
@@ -64,8 +66,28 @@ export type FusionKillTag =
   | 'wave'
   | 'head'
   | 'shieldTail2'
-  | 'shieldBand7';
+  | 'shieldBand7'
+  | 'shieldBig4'
+  | 'shieldHead2';
 export type FusionWeatherLevel = 'tailwind' | 'normal' | 'scattered';
+
+export type FusionLayerWeightItem = {
+  key:
+    | 'anchor'
+    | 'fnh7'
+    | 'mirror'
+    | 'goldTail'
+    | 'specHot15'
+    | 'specGap34'
+    | 'specCold66'
+    | 'zodiac'
+    | 'wave'
+    | 'head';
+  label: string;
+  baseWeight: number;
+  dynamicWeight: number;
+  ewmaEdge: number;
+};
 
 export type FusionExecutionGuide = {
   weather: FusionWeatherLevel;
@@ -179,6 +201,10 @@ export type FusionSignals = {
   shieldTail2Numbers: number[];
   shieldBand7Bands: number[];
   shieldBand7Numbers: number[];
+  shieldBig4Side: 'big' | 'small' | null;
+  shieldBig4Numbers: number[];
+  shieldHead2Head: number | null;
+  shieldHead2Numbers: number[];
   zodiacSources: {
     a6Mid: Zodiac | null;
     a3Mid: Zodiac | null;
@@ -338,6 +364,7 @@ export type FusionPick36Result = {
     combinedSpecialMissRate: number;
     items: AnchorHealthItem[];
   };
+  layerWeights: FusionLayerWeightItem[];
 };
 
 type RichDraw = Draw & {
@@ -693,6 +720,31 @@ function queryZodiacDualAt(
   return out;
 }
 
+const EWMA_LAYER_META: ReadonlyArray<{
+  key: FusionLayerWeightItem['key'];
+  label: string;
+  baseWeight: number;
+  gainScale: number;
+}> = [
+  {key: 'anchor', label: '7 洁锚', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'fnh7', label: '五不中 7 码', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'mirror', label: '冷镜像 2 码', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'goldTail', label: '断 3 期金尾', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'specHot15', label: '15期特码热球', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'specGap34', label: '前3/4期特 S34', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'specCold66', label: '66~95期冷区', baseWeight: 0.5, gainScale: 0.65},
+  {key: 'zodiac', label: '3 肖高亮', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'wave', label: 'C6 半波', baseWeight: 1.0, gainScale: 1.0},
+  {key: 'head', label: 'H1 半头', baseWeight: 1.0, gainScale: 1.0},
+];
+
+function computeEwmaWeights(edges: Float64Array): number[] {
+  return EWMA_LAYER_META.map((meta, idx) => {
+    const raw = meta.baseWeight + FUSION_EWMA_GAIN * meta.gainScale * edges[idx];
+    return Math.max(meta.baseWeight * 0.4, Math.min(meta.baseWeight * 1.8, raw));
+  });
+}
+
 function computeAnchorsAt(draws: RichDraw[], t: number): AnchorDetail[] {
   const out: AnchorDetail[] = [];
   if (t >= 14) {
@@ -961,6 +1013,8 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
   const lastSpec = new Int32Array(50).fill(-1);
   const lastTail = new Int32Array(10).fill(-1);
   const lastBand7 = new Int32Array(7).fill(-1);
+  // Strictly causal per-layer EWMA excess special-miss edge tracker (V4)
+  const ewmaLayerEdge = new Float64Array(EWMA_LAYER_META.length);
 
   const pushRollingAux = (idx: number) => {
     const d = draws[idx];
@@ -1003,7 +1057,11 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
   const colorDraws = draws.map(toColorDraw);
   const headDraws = draws.map(toHeadDraw);
 
-  const computeRowAt = (t: number, stepIndex: number, includeBallDetails: boolean): {ctx: number[]; row: FusionRow} => {
+  const computeRowAt = (
+    t: number,
+    stepIndex: number,
+    includeBallDetails: boolean,
+  ): {ctx: number[]; row: FusionRow; attackSets: Array<Set<number>>} => {
     const actualDraw = t < draws.length ? draws[t] : null;
     const issue = actualDraw ? {year: actualDraw.year, No: actualDraw.No} : target;
     const issueStr = `${issue.year}-${issue.No}`;
@@ -1100,9 +1158,11 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     });
     const specCold66Set = new Set(specCold66Numbers);
 
-    // 1f. V3 Protect Shields (-0.5 kill vote each, 5/5-period positive rebound guards!)
-    //     - shieldTail2: tail absent exactly 2 draws (strong draw-3 rebound)
+    // 1f. V4 Four Protect Shields (-0.5 kill vote each, cross-year verified):
+    //     - shieldTail2: tail absent exactly 2 draws (draw-3 rebound)
     //     - shieldBand7: 7-ball band absent >= 3 draws
+    //     - shieldBig4: 4+ consecutive specials on same big(>=25)/small(<=24) side (momentum continuation)
+    //     - shieldHead2: 2+ consecutive specials on same tens-head 0..4 (momentum continuation)
     const shieldTail2Tails = Array.from({length: 10}, (_, tl) => tl).filter(
       tl => (lastTail[tl] < 0 ? 99 : t - 1 - lastTail[tl]) === 2,
     );
@@ -1120,6 +1180,32 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       shieldBand7BandSet.has(band7Of(n)),
     );
     const shieldBand7Set = new Set(shieldBand7Numbers);
+
+    const s1 = d1.specialNumber;
+    const s2 = d2.specialNumber;
+    const isBig1 = s1 >= 25;
+    const shieldBig4Triggered =
+      t >= 4 &&
+      (s2 >= 25) === isBig1 &&
+      (draws[t - 3].specialNumber >= 25) === isBig1 &&
+      (draws[t - 4].specialNumber >= 25) === isBig1;
+    const shieldBig4Side: 'big' | 'small' | null = shieldBig4Triggered
+      ? isBig1
+        ? 'big'
+        : 'small'
+      : null;
+    const shieldBig4Numbers = shieldBig4Triggered
+      ? Array.from({length: 49}, (_, i) => i + 1).filter(n => (n >= 25) === isBig1)
+      : [];
+    const shieldBig4Set = new Set(shieldBig4Numbers);
+
+    const head1 = Math.floor(s1 / 10);
+    const shieldHead2Triggered = Math.floor(s2 / 10) === head1;
+    const shieldHead2Head: number | null = shieldHead2Triggered ? head1 : null;
+    const shieldHead2Numbers = shieldHead2Triggered
+      ? Array.from({length: 49}, (_, i) => i + 1).filter(n => Math.floor(n / 10) === head1)
+      : [];
+    const shieldHead2Set = new Set(shieldHead2Numbers);
 
     // 2. Zodiacs (A6 mid + A3 mid + adaptive pos3)
     const crossEntry = crossMapByKey.get(issueStr);
@@ -1157,9 +1243,10 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     const headNumbers = [...HALF_HEAD_CLASSES[h1Forecast.pickIdx].numbers];
     const headSet = new Set(headNumbers);
 
-    // 5. V3 Attack/Shield Net Kill Votes + Continuous Multi-Vector Resonance Core (72/28 Dual-Core)
+    // 5. V4 Causal EWMA Dynamic Attack/Shield Votes + Continuous Multi-Vector Resonance Core (72/28 Dual-Core)
+    const layerDynW = computeEwmaWeights(ewmaLayerEdge);
     const tagsByBall: Record<number, FusionKillTag[]> = {};
-    const full5Votes = new Float64Array(49); // net kill votes (higher = kill)
+    const full5Votes = new Float64Array(49); // dynamic net kill votes (higher = kill)
     const stat4Votes = new Float64Array(49);
     const keepVoteFull = new Float64Array(50); // higher = keep
     const keepVoteStat = new Float64Array(50);
@@ -1172,51 +1259,51 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
 
       if (anchorCountByBall[n] > 0) {
         tags.push('anchor');
-        atkFull += anchorCountByBall[n];
+        atkFull += layerDynW[0] * anchorCountByBall[n];
       }
       if (fnh7Set.has(n)) {
         tags.push('fnh7');
-        atkFull += 1;
+        atkFull += layerDynW[1];
       }
       if (mirrorSet.has(n)) {
         tags.push('mirror');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[2];
+        atkStat += layerDynW[2];
       }
       if (goldTailNumSet.has(n)) {
         tags.push('goldTail');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[3];
+        atkStat += layerDynW[3];
       }
       if (specHot15Set.has(n)) {
         tags.push('specHot15');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[4];
+        atkStat += layerDynW[4];
       }
       if (specGap34Set.has(n)) {
         tags.push('specGap34');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[5];
+        atkStat += layerDynW[5];
       }
       if (specCold66Set.has(n)) {
         tags.push('specCold66');
-        atkFull += 0.5;
-        atkStat += 0.5;
+        atkFull += layerDynW[6];
+        atkStat += layerDynW[6];
       }
       if (zodiacSet.has(n)) {
         tags.push('zodiac');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[7];
+        atkStat += layerDynW[7];
       }
       if (waveSet.has(n)) {
         tags.push('wave');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[8];
+        atkStat += layerDynW[8];
       }
       if (headSet.has(n)) {
         tags.push('head');
-        atkFull += 1;
-        atkStat += 1;
+        atkFull += layerDynW[9];
+        atkStat += layerDynW[9];
       }
       if (shieldTail2Set.has(n)) {
         tags.push('shieldTail2');
@@ -1224,6 +1311,14 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       }
       if (shieldBand7Set.has(n)) {
         tags.push('shieldBand7');
+        shield += 0.5;
+      }
+      if (shieldBig4Set.has(n)) {
+        tags.push('shieldBig4');
+        shield += 0.5;
+      }
+      if (shieldHead2Set.has(n)) {
+        tags.push('shieldHead2');
         shield += 0.5;
       }
 
@@ -1461,6 +1556,10 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
         shieldTail2Numbers,
         shieldBand7Bands,
         shieldBand7Numbers,
+        shieldBig4Side,
+        shieldBig4Numbers,
+        shieldHead2Head,
+        shieldHead2Numbers,
         zodiacSources: {
           a6Mid: crossEntry?.a6Mid ?? null,
           a3Mid: crossEntry?.a3Mid ?? null,
@@ -1481,15 +1580,40 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       ballDetails,
     };
 
-    return {ctx, row};
+    const attackSets = [
+      anchorSet,
+      fnh7Set,
+      mirrorSet,
+      goldTailNumSet,
+      specHot15Set,
+      specGap34Set,
+      specCold66Set,
+      zodiacSet,
+      waveSet,
+      headSet,
+    ];
+
+    return {ctx, row, attackSets};
   };
 
   const rows: FusionRow[] = [];
   for (let t = 10; t < draws.length; t++) {
     const stepIndex = t - 10;
-    const {ctx, row} = computeRowAt(t, stepIndex, false);
+    const {ctx, row, attackSets} = computeRowAt(t, stepIndex, false);
     rows.push(row);
     // Update state strictly AFTER producing predictions for draw t
+    if (row.windowComplete) {
+      const sp = draws[t].specialNumber;
+      for (let li = 0; li < attackSets.length; li++) {
+        const sz = attackSets[li].size;
+        if (sz > 0) {
+          const missed = attackSets[li].has(sp) ? 0 : 1;
+          const perBallEdge = (missed - (1 - sz / 49)) / Math.sqrt(sz);
+          ewmaLayerEdge[li] =
+            FUSION_EWMA_DECAY * ewmaLayerEdge[li] + (1 - FUSION_EWMA_DECAY) * perBallEdge;
+        }
+      }
+    }
     flatVectors.set(ctx, stepIndex * DIM);
     specials[stepIndex] = draws[t].specialNumber;
     featureTracker.push(draws[t]);
@@ -1497,6 +1621,14 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
   }
 
   const {row: current} = computeRowAt(draws.length, totalSteps, true);
+  const currentLayerWeightsRaw = computeEwmaWeights(ewmaLayerEdge);
+  const layerWeights: FusionLayerWeightItem[] = EWMA_LAYER_META.map((meta, idx) => ({
+    key: meta.key,
+    label: meta.label,
+    baseWeight: meta.baseWeight,
+    dynamicWeight: currentLayerWeightsRaw[idx],
+    ewmaEdge: ewmaLayerEdge[idx],
+  }));
 
   // Summaries & breakdowns
   const settledAll = rows.filter(r => r.actual !== null && r.windowComplete);
@@ -1681,5 +1813,6 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
         anchorRecent.length > 0 ? combinedSpecialMissCount / anchorRecent.length : 0,
       items: anchorItems,
     },
+    layerWeights,
   };
 }

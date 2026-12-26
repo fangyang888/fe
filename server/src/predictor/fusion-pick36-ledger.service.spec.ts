@@ -48,6 +48,8 @@ describe('FusionPick36LedgerService', () => {
         specGap34: [24, 38],
         shieldTail2: [1, 6],
         shieldBand7: [2],
+        shieldBig4Side: 'big',
+        shieldHead2Head: 2,
         zodiacs: ['羊', '猴'],
         waveLabel: '红单',
         headLabel: '0头双',

@@ -40,8 +40,9 @@ import {
   type HalfHeadTriggerMode,
   type ParsedHalfHeadDraw,
 } from './halfHeadObservation';
+import {buildFiveNoHit} from './fiveNoHit';
 
-export const FUSION_PICK36_VERSION = 'fusion36-mid15-anchor5-z3hi-c6-h1-v1';
+export const FUSION_PICK36_VERSION = 'fusion36-v3-dualcore-a7-s15-s34-shield-v3';
 export const FUSION_PICK_COUNT = 36;
 export const FUSION_EXCLUDE_COUNT = 49 - FUSION_PICK_COUNT; // 13
 export const FUSION_RANDOM_BASELINE = FUSION_PICK_COUNT / 49;
@@ -51,7 +52,19 @@ export const FUSION_OOS_START_NO = 276;
 export const FUSION_ANCHOR_HEALTH_WINDOW = 40;
 
 export type FusionModeKey = 'full5' | 'stat4';
-export type FusionKillTag = 'anchor' | 'zodiac' | 'wave' | 'head';
+export type FusionKillTag =
+  | 'anchor'
+  | 'fnh7'
+  | 'mirror'
+  | 'goldTail'
+  | 'specHot15'
+  | 'specGap34'
+  | 'specCold66'
+  | 'zodiac'
+  | 'wave'
+  | 'head'
+  | 'shieldTail2'
+  | 'shieldBand7';
 export type FusionWeatherLevel = 'tailwind' | 'normal' | 'scattered';
 
 export type FusionExecutionGuide = {
@@ -118,7 +131,7 @@ export function computeTieredStakePlan(params: {
 }
 
 export type AnchorDetail = {
-  key: 'L14' | 'L100' | 'A14Phase' | 'Q53' | 'Prev7Quad';
+  key: 'L14' | 'L100' | 'A14Phase' | 'Prev7Quad' | 'L63' | 'DT2234' | 'Xor4';
   label: string;
   formula: string;
   number: number;
@@ -142,8 +155,10 @@ export type FusionBallDetail = {
   mid15Rank: number; // 1..49
   full5Rank: number; // 1..49
   stat4Rank: number; // 1..49
-  full5Votes: number;
-  stat4Votes: number;
+  full5Votes: number; // net kill votes (attacks - shields)
+  stat4Votes: number; // net kill votes without formula attacks
+  full5Score: number; // Dual-Core 72/28 composite score (higher = safer keep)
+  stat4Score: number; // 0-formula Dual-Core 72/28 score
   tags: FusionKillTag[];
   keptFull5: boolean;
   keptStat4: boolean;
@@ -152,6 +167,18 @@ export type FusionBallDetail = {
 export type FusionSignals = {
   anchors: AnchorDetail[];
   anchorNumbers: number[];
+  coreAnchorNumbers: number[];
+  fnh7Numbers: number[];
+  mirrorTop2: number[];
+  goldTails: number[];
+  goldTailNumbers: number[];
+  specHot15Numbers: number[];
+  specGap34Numbers: number[];
+  specCold66Numbers: number[];
+  shieldTail2Tails: number[];
+  shieldTail2Numbers: number[];
+  shieldBand7Bands: number[];
+  shieldBand7Numbers: number[];
   zodiacSources: {
     a6Mid: Zodiac | null;
     a3Mid: Zodiac | null;
@@ -478,42 +505,250 @@ function parseRichHistory(input: unknown): {draws: RichDraw[]; integrity: Fusion
   };
 }
 
+const CORE_ANCHOR_KEYS = new Set<AnchorDetail['key']>(['L14', 'L100', 'A14Phase', 'Prev7Quad']);
+const ZOD_DUAL_WINDOWS: ReadonlyArray<{L: number; S: number}> = [
+  {L: 12, S: 4},
+  {L: 24, S: 6},
+  {L: 36, S: 9},
+];
+const slot12Of = (n: number) => (n - 1) % 12;
+const band7Of = (n: number) => Math.floor((n - 1) / 7);
+
+function zNormalize49(arr: Float64Array): Float64Array {
+  let sum = 0;
+  for (let x = 1; x <= 49; x++) sum += arr[x];
+  const mean = sum / 49;
+  let sq = 0;
+  for (let x = 1; x <= 49; x++) {
+    const d = arr[x] - mean;
+    sq += d * d;
+  }
+  const sd = Math.sqrt(sq / 49) || 1;
+  const out = new Float64Array(50);
+  for (let x = 1; x <= 49; x++) out[x] = (arr[x] - mean) / sd;
+  return out;
+}
+
+function unitNormalizeVec(vec: Float64Array): Float64Array {
+  let sq = 0;
+  for (let i = 0; i < vec.length; i++) sq += vec[i] * vec[i];
+  const norm = Math.max(1e-12, Math.sqrt(sq));
+  const out = new Float64Array(vec.length);
+  for (let i = 0; i < vec.length; i++) out[i] = vec[i] / norm;
+  return out;
+}
+
+function centeredUnitInto(src: Float64Array, dst: Float64Array, offset: number): void {
+  const len = src.length;
+  let mean = 0;
+  for (let i = 0; i < len; i++) mean += src[i];
+  mean /= len;
+  let sq = 0;
+  for (let i = 0; i < len; i++) {
+    const c = src[i] - mean;
+    dst[offset + i] = c;
+    sq += c * c;
+  }
+  if (sq > 1e-18) {
+    const inv = 1 / Math.sqrt(sq);
+    for (let i = 0; i < len; i++) dst[offset + i] *= inv;
+  }
+}
+
+function buildZodiacDualWindowVectors(
+  draws: RichDraw[],
+  L: number,
+  S: number,
+): Array<Float64Array | null> {
+  const nDraws = draws.length;
+  const out: Array<Float64Array | null> = new Array(nDraws + 1).fill(null);
+  const specCnt = new Float64Array(12);
+  const allCnt = new Float64Array(12);
+  const recCnt = new Float64Array(12);
+
+  for (let t = 0; t <= nDraws; t++) {
+    if (t >= L) {
+      const vec = new Float64Array(48);
+      const miss = new Float64Array(12);
+      for (let c = 0; c < 12; c++) {
+        let gap = L;
+        for (let k = 1; k <= L; k++) {
+          if (slot12Of(draws[t - k].specialNumber) === c) {
+            gap = k - 1;
+            break;
+          }
+        }
+        miss[c] = gap;
+      }
+      centeredUnitInto(specCnt, vec, 0);
+      centeredUnitInto(allCnt, vec, 12);
+      centeredUnitInto(recCnt, vec, 24);
+      centeredUnitInto(miss, vec, 36);
+      out[t] = unitNormalizeVec(vec);
+    }
+    if (t === nDraws) break;
+    const d = draws[t];
+    specCnt[slot12Of(d.specialNumber)] += 1;
+    for (const num of d.numbers) allCnt[slot12Of(num)] += 1;
+    recCnt[slot12Of(d.specialNumber)] += 1;
+    if (t >= S) recCnt[slot12Of(draws[t - S].specialNumber)] -= 1;
+    if (t >= L) {
+      const old = draws[t - L];
+      specCnt[slot12Of(old.specialNumber)] -= 1;
+      for (const num of old.numbers) allCnt[slot12Of(num)] -= 1;
+    }
+  }
+  return out;
+}
+
+function queryZodiacDualAt(
+  zodMats: Array<Array<Float64Array | null>>,
+  draws: RichDraw[],
+  zodCounts: number[],
+  t: number,
+): Float64Array {
+  const a6Borda = new Float64Array(12);
+  const a3Mean = new Float64Array(12);
+  let ok = 0;
+
+  for (let w = 0; w < ZOD_DUAL_WINDOWS.length; w++) {
+    const L = ZOD_DUAL_WINDOWS[w].L;
+    const vecs = zodMats[w];
+    const ctx = vecs[t];
+    if (!ctx) continue;
+    const maxIdx = t - L;
+    if (maxIdx < L) continue;
+
+    const cands: Array<{idx: number; sim: number}> = [];
+    for (let i = L; i <= maxIdx; i++) {
+      const vi = vecs[i];
+      if (!vi) continue;
+      let dot = 0;
+      for (let j = 0; j < 48; j++) dot += vi[j] * ctx[j];
+      cands.push({idx: i, sim: dot});
+    }
+    cands.sort((a, b) => b.sim - a.sim || b.idx - a.idx);
+
+    const chosen: Array<{idx: number; sim: number}> = [];
+    for (let p = 0; p < cands.length; p++) {
+      const idx = cands[p].idx;
+      let sep = true;
+      for (let q = 0; q < chosen.length; q++) {
+        if (Math.abs(chosen[q].idx - idx) < 3) {
+          sep = false;
+          break;
+        }
+      }
+      if (sep) {
+        chosen.push(cands[p]);
+        if (chosen.length === 96) break;
+      }
+    }
+    if (chosen.length < 24) continue;
+
+    const scoreTopK = (K: number) => {
+      const len = Math.min(K, chosen.length);
+      const topSim = chosen[0].sim;
+      let mass = 0;
+      const ws = new Float64Array(len);
+      for (let i = 0; i < len; i++) {
+        const wt = Math.exp((chosen[i].sim - topSim) / 0.2);
+        ws[i] = wt;
+        mass += wt;
+      }
+      const scale = len / mass;
+      const hits = new Float64Array(12);
+      for (let i = 0; i < len; i++) {
+        hits[slot12Of(draws[chosen[i].idx].specialNumber)] += ws[i] * scale;
+      }
+      const norm = new Float64Array(12);
+      for (let c = 0; c < 12; c++) {
+        const pr = zodCounts[c] / 49;
+        norm[c] = (hits[c] + 24 * pr) / (len + 24) / pr;
+      }
+      return norm;
+    };
+
+    const s64 = scoreTopK(64);
+    const s96 = scoreTopK(96);
+    ok += 1;
+    const ord = Array.from({length: 12}, (_, i) => i).sort((a, b) => s64[a] - s64[b] || a - b);
+    for (let i = 0; i < 12; i++) a6Borda[ord[i]] += i;
+    for (let c = 0; c < 12; c++) a3Mean[c] += Math.log(s96[c]);
+  }
+
+  const a6 = new Float64Array(50);
+  const a3 = new Float64Array(50);
+  if (ok > 0) {
+    for (let x = 1; x <= 49; x++) {
+      const c = slot12Of(x);
+      a6[x] = a6Borda[c] / ok;
+      a3[x] = a3Mean[c] / ok;
+    }
+  }
+  const z6 = zNormalize49(a6);
+  const z3 = zNormalize49(a3);
+  const out = new Float64Array(50);
+  for (let x = 1; x <= 49; x++) out[x] = 0.55 * z6[x] + 0.45 * z3[x];
+  return out;
+}
+
 function computeAnchorsAt(draws: RichDraw[], t: number): AnchorDetail[] {
-  if (t < 100) return [];
-  const d14 = draws[t - 14];
-  const d100 = draws[t - 100];
-  const d53 = draws[t - 53];
-  const d1 = draws[t - 1];
-
-  const xL14 = d14.numbers[0];
-  const xL100 = d100.numbers[6];
-  const xA14 = d14.numbers[3];
-  const qPrev = d1.No;
-  const xQ53 = d53.numbers[1];
-  const xP7 = d1.numbers[6];
-
-  return [
-    {key: 'L14', label: '14期双锚点', formula: `2×${xL14}+15`, number: wrap49(2 * xL14 + 15)},
-    {key: 'L100', label: '100期双锚点', formula: `48×${xL100}`, number: wrap49(48 * xL100)},
-    {
+  const out: AnchorDetail[] = [];
+  if (t >= 14) {
+    const xL14 = draws[t - 14].numbers[0];
+    out.push({key: 'L14', label: '14期双锚点', formula: `2×${xL14}+15`, number: wrap49(2 * xL14 + 15)});
+  }
+  if (t >= 100) {
+    const xL100 = draws[t - 100].numbers[6];
+    out.push({key: 'L100', label: '100期双锚点', formula: `48×${xL100}`, number: wrap49(48 * xL100)});
+  }
+  if (t >= 14) {
+    const xA14 = draws[t - 14].numbers[3];
+    const qPrev = draws[t - 1].No;
+    out.push({
       key: 'A14Phase',
       label: '14期+期号相位',
       formula: `-3×${xA14}+2×${qPrev}-19`,
       number: wrap49(-3 * xA14 + 2 * qPrev - 19),
-    },
-    {
-      key: 'Q53',
-      label: '53期二次锚点',
-      formula: `2×${xQ53}²+3×${xQ53}-7`,
-      number: wrap49(2 * xQ53 * xQ53 + 3 * xQ53 - 7),
-    },
-    {
+    });
+  }
+  if (t >= 1) {
+    const xP7 = draws[t - 1].numbers[6];
+    out.push({
       key: 'Prev7Quad',
       label: '上期七码四倍',
       formula: `4×${xP7}-2`,
       number: wrap49(4 * xP7 - 2),
-    },
-  ];
+    });
+  }
+  if (t >= 63) {
+    const xL63 = draws[t - 63].numbers[0];
+    out.push({key: 'L63', label: '63期首位线性', formula: `3×${xL63}+38`, number: wrap49(3 * xL63 + 38)});
+  }
+  if (t >= 34) {
+    const x22 = draws[t - 22].numbers[5];
+    const y34 = draws[t - 34].numbers[5];
+    out.push({
+      key: 'DT2234',
+      label: '22/34双时间',
+      formula: `${x22}+2×${y34}+47`,
+      number: wrap49(x22 + 2 * y34 + 47),
+    });
+  }
+  if (t >= 105) {
+    const a = draws[t - 67].numbers[2];
+    const b = draws[t - 70].numbers[5];
+    const c = draws[t - 105].numbers[1];
+    const d = draws[t - 36].numbers[1];
+    out.push({
+      key: 'Xor4',
+      label: '四锚点XOR',
+      formula: `(7×${a}^6×${b}^5×${c}^6×${d})+17`,
+      number: wrap49(((7 * a) ^ (6 * b) ^ (5 * c) ^ (6 * d)) + 17),
+    });
+  }
+  return out;
 }
 
 function summarize(rows: FusionRow[], key: FusionModeKey | 'mid15'): FusionMetricSummary {
@@ -677,14 +912,93 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     // Graceful fallback if input contains no 2026 zodiac metadata.
   }
 
-  // Vector + mid15Deov streaming setup (strictly causal)
+  // Precompute strictly causal Five-No-Hit v2 Top-7 kill balls (active when history >= 292 draws)
+  const fnh7ByKey = new Map<string, number[]>();
+  try {
+    const fnh = buildFiveNoHit(input);
+    for (const row of fnh.rows) {
+      fnh7ByKey.set(`${row.year}-${row.No}`, row.picks7);
+    }
+    fnh7ByKey.set(`${fnh.current.year}-${fnh.current.No}`, fnh.current.picks7);
+  } catch {
+    // Graceful fallback when history has fewer than 292 draws (e.g. short unit tests).
+  }
+
+  // Vector + mid15Deov + V3 Dual-Core (continuous vectors + attack/shield rolling state, strictly causal)
   const totalSteps = draws.length - 10;
   const DIM = 343;
   const flatVectors = new Float64Array((totalSteps + 1) * DIM);
   const specials = new Uint8Array(totalSteps);
   const similarities = new Float64Array(totalSteps);
   const featureTracker = createFeatureTracker();
-  for (let t = 0; t < 10; t++) featureTracker.push(draws[t]);
+
+  const ballWaveIdx = new Int32Array(50);
+  const ballHeadIdx = new Int32Array(50);
+  for (let n = 1; n <= 49; n++) {
+    const lbl = halfWaveLabelOf(n, standardColorForNumber(n)!);
+    ballWaveIdx[n] = HALF_WAVE_CLASSES.findIndex(c => c.label === lbl);
+    ballHeadIdx[n] = halfHeadIndexOf(n);
+  }
+  const zodCounts = Array.from({length: 12}, (_, s) => {
+    let cnt = 0;
+    for (let n = 1; n <= 49; n++) if (slot12Of(n) === s) cnt += 1;
+    return cnt;
+  });
+  const headCounts = HALF_HEAD_CLASSES.map(c => c.numbers.length);
+  const waveCounts = HALF_WAVE_CLASSES.map(c => c.ballCount);
+  const zodDualMats = ZOD_DUAL_WINDOWS.map(({L, S}) => buildZodiacDualWindowVectors(draws, L, S));
+
+  const ballTot = new Int32Array(50);
+  const freq100 = new Int32Array(50);
+  const f3 = new Int32Array(50);
+  const f15 = new Int32Array(50);
+  const f20 = new Int32Array(50);
+  const s15 = new Int32Array(50);
+  const s20 = new Int32Array(50);
+  const hhAll4 = new Int32Array(10);
+  const hhAll5 = new Int32Array(10);
+  const hhSpec30 = new Int32Array(10);
+  const lastSpec = new Int32Array(50).fill(-1);
+  const lastTail = new Int32Array(10).fill(-1);
+  const lastBand7 = new Int32Array(7).fill(-1);
+
+  const pushRollingAux = (idx: number) => {
+    const d = draws[idx];
+    for (const n of d.numbers) {
+      ballTot[n] += 1;
+      freq100[n] += 1;
+      f3[n] += 1;
+      f15[n] += 1;
+      f20[n] += 1;
+      hhAll4[ballHeadIdx[n]] += 1;
+      hhAll5[ballHeadIdx[n]] += 1;
+      lastTail[n % 10] = idx;
+      lastBand7[band7Of(n)] = idx;
+    }
+    const sp = d.specialNumber;
+    lastSpec[sp] = idx;
+    s15[sp] += 1;
+    s20[sp] += 1;
+    hhSpec30[ballHeadIdx[sp]] += 1;
+
+    if (idx >= 3) for (const oldN of draws[idx - 3].numbers) f3[oldN] -= 1;
+    if (idx >= 4) for (const oldN of draws[idx - 4].numbers) hhAll4[ballHeadIdx[oldN]] -= 1;
+    if (idx >= 5) for (const oldN of draws[idx - 5].numbers) hhAll5[ballHeadIdx[oldN]] -= 1;
+    if (idx >= 15) {
+      for (const oldN of draws[idx - 15].numbers) f15[oldN] -= 1;
+      s15[draws[idx - 15].specialNumber] -= 1;
+    }
+    if (idx >= 20) {
+      for (const oldN of draws[idx - 20].numbers) f20[oldN] -= 1;
+      s20[draws[idx - 20].specialNumber] -= 1;
+    }
+    if (idx >= 30) hhSpec30[ballHeadIdx[draws[idx - 30].specialNumber]] -= 1;
+    if (idx >= 100) for (const oldN of draws[idx - 100].numbers) freq100[oldN] -= 1;
+  };
+  for (let t = 0; t < 10; t++) {
+    featureTracker.push(draws[t]);
+    pushRollingAux(t);
+  }
 
   const colorDraws = draws.map(toColorDraw);
   const headDraws = draws.map(toHeadDraw);
@@ -719,7 +1033,8 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       true,
     );
 
-    const warmupReady = stepIndex >= VECTOR_SWAP_WARMUP && t >= 100 && t >= HALF_HEAD_H1_CONFIG.warmupWindow;
+    const warmupReady =
+      stepIndex >= VECTOR_SWAP_WARMUP && t >= 105 && t >= HALF_HEAD_H1_CONFIG.warmupWindow;
     const mid15FullOrder = midFreqNoSpecRanking(
       recent40,
       items,
@@ -731,9 +1046,80 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     const mid15Rank = new Int32Array(49);
     for (let i = 0; i < 49; i++) mid15Rank[mid15FullOrder[i] - 1] = i;
 
-    // 1. Anchors (5 formulas)
+    // 1. 7 Clean Full-Range Anchors (all bijective/uniform mod 49; per-anchor collision counting)
     const anchors = computeAnchorsAt(draws, t);
-    const anchorSet = new Set(anchors.map(a => a.number));
+    const anchorCountByBall = new Int32Array(50);
+    const anchorSet = new Set<number>();
+    const coreAnchorSet = new Set<number>();
+    for (const a of anchors) {
+      anchorCountByBall[a.number] += 1;
+      anchorSet.add(a.number);
+      if (CORE_ANCHOR_KEYS.has(a.key)) coreAnchorSet.add(a.number);
+    }
+
+    // 1b. Five-No-Hit v2 Extended 7 Balls (strictly causal Triple-Vector Fusion Top-7)
+    const fnh7Numbers = [...(fnh7ByKey.get(issueStr) ?? [])].sort((a, b) => a - b);
+    const fnh7Set = new Set(fnh7Numbers);
+
+    // 1c. Top-2 Coldest 2-Draw Mirrors (50 - x, excluding previous draw)
+    const d1 = draws[t - 1];
+    const d2 = draws[t - 2];
+    const prev1Set = new Set(d1.numbers);
+    const union2 = [...new Set([...d1.numbers, ...d2.numbers])];
+    const mirrorTop2 = [...new Set(union2.map(n => 50 - n))]
+      .filter(n => !prev1Set.has(n))
+      .sort((a, b) => ballTot[a] - ballTot[b] || freq100[a] - freq100[b] || a - b)
+      .slice(0, 2)
+      .sort((a, b) => a - b);
+    const mirrorSet = new Set(mirrorTop2);
+
+    // 1d. Gold Tail (exact 3-draw absent tail, upgraded to full +1 vote)
+    const goldTails = Array.from({length: 10}, (_, tl) => tl).filter(
+      tl => (lastTail[tl] < 0 ? 99 : t - 1 - lastTail[tl]) === 3,
+    );
+    const goldTailSet = new Set(goldTails);
+    const goldTailNumbers = Array.from({length: 49}, (_, i) => i + 1).filter(n =>
+      goldTailSet.has(n % 10),
+    );
+    const goldTailNumSet = new Set(goldTailNumbers);
+
+    // 1e. V3 Special-Specific Attack Kills (all multi-year verified)
+    //     - specHot15: special appeared >= 2 times in last 15 draws (+1 vote)
+    //     - specGap34: special ball from t-3 and t-4 (+1 vote)
+    //     - specCold66: special dormant 66..95 draws (+0.5 vote)
+    const specHot15Numbers = Array.from({length: 49}, (_, i) => i + 1).filter(n => s15[n] >= 2);
+    const specHot15Set = new Set(specHot15Numbers);
+    const specGap34Numbers =
+      t >= 4
+        ? [...new Set([draws[t - 3].specialNumber, draws[t - 4].specialNumber])].sort((a, b) => a - b)
+        : [];
+    const specGap34Set = new Set(specGap34Numbers);
+    const specCold66Numbers = Array.from({length: 49}, (_, i) => i + 1).filter(n => {
+      const g = lastSpec[n] < 0 ? 999 : t - lastSpec[n];
+      return g >= 66 && g <= 95;
+    });
+    const specCold66Set = new Set(specCold66Numbers);
+
+    // 1f. V3 Protect Shields (-0.5 kill vote each, 5/5-period positive rebound guards!)
+    //     - shieldTail2: tail absent exactly 2 draws (strong draw-3 rebound)
+    //     - shieldBand7: 7-ball band absent >= 3 draws
+    const shieldTail2Tails = Array.from({length: 10}, (_, tl) => tl).filter(
+      tl => (lastTail[tl] < 0 ? 99 : t - 1 - lastTail[tl]) === 2,
+    );
+    const shieldTail2TailSet = new Set(shieldTail2Tails);
+    const shieldTail2Numbers = Array.from({length: 49}, (_, i) => i + 1).filter(n =>
+      shieldTail2TailSet.has(n % 10),
+    );
+    const shieldTail2Set = new Set(shieldTail2Numbers);
+
+    const shieldBand7Bands = Array.from({length: 7}, (_, b) => b).filter(
+      b => (lastBand7[b] < 0 ? 99 : t - 1 - lastBand7[b]) >= 3,
+    );
+    const shieldBand7BandSet = new Set(shieldBand7Bands);
+    const shieldBand7Numbers = Array.from({length: 49}, (_, i) => i + 1).filter(n =>
+      shieldBand7BandSet.has(band7Of(n)),
+    );
+    const shieldBand7Set = new Set(shieldBand7Numbers);
 
     // 2. Zodiacs (A6 mid + A3 mid + adaptive pos3)
     const crossEntry = crossMapByKey.get(issueStr);
@@ -771,63 +1157,190 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     const headNumbers = [...HALF_HEAD_CLASSES[h1Forecast.pickIdx].numbers];
     const headSet = new Set(headNumbers);
 
-    // Build per-ball tags & composite ordering
+    // 5. V3 Attack/Shield Net Kill Votes + Continuous Multi-Vector Resonance Core (72/28 Dual-Core)
     const tagsByBall: Record<number, FusionKillTag[]> = {};
-    const full5Votes = new Int32Array(49);
-    const stat4Votes = new Int32Array(49);
+    const full5Votes = new Float64Array(49); // net kill votes (higher = kill)
+    const stat4Votes = new Float64Array(49);
+    const keepVoteFull = new Float64Array(50); // higher = keep
+    const keepVoteStat = new Float64Array(50);
 
     for (let n = 1; n <= 49; n++) {
       const tags: FusionKillTag[] = [];
-      if (anchorSet.has(n)) tags.push('anchor');
-      if (zodiacSet.has(n)) tags.push('zodiac');
-      if (waveSet.has(n)) tags.push('wave');
-      if (headSet.has(n)) tags.push('head');
+      let atkFull = 0;
+      let atkStat = 0;
+      let shield = 0;
+
+      if (anchorCountByBall[n] > 0) {
+        tags.push('anchor');
+        atkFull += anchorCountByBall[n];
+      }
+      if (fnh7Set.has(n)) {
+        tags.push('fnh7');
+        atkFull += 1;
+      }
+      if (mirrorSet.has(n)) {
+        tags.push('mirror');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (goldTailNumSet.has(n)) {
+        tags.push('goldTail');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (specHot15Set.has(n)) {
+        tags.push('specHot15');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (specGap34Set.has(n)) {
+        tags.push('specGap34');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (specCold66Set.has(n)) {
+        tags.push('specCold66');
+        atkFull += 0.5;
+        atkStat += 0.5;
+      }
+      if (zodiacSet.has(n)) {
+        tags.push('zodiac');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (waveSet.has(n)) {
+        tags.push('wave');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (headSet.has(n)) {
+        tags.push('head');
+        atkFull += 1;
+        atkStat += 1;
+      }
+      if (shieldTail2Set.has(n)) {
+        tags.push('shieldTail2');
+        shield += 0.5;
+      }
+      if (shieldBand7Set.has(n)) {
+        tags.push('shieldBand7');
+        shield += 0.5;
+      }
+
+      const netFull = atkFull - shield;
+      const netStat = atkStat - shield;
       tagsByBall[n] = tags;
-      full5Votes[n - 1] = tags.length;
-      stat4Votes[n - 1] = tags.length - (anchorSet.has(n) ? 1 : 0);
+      full5Votes[n - 1] = netFull;
+      stat4Votes[n - 1] = netStat;
+      keepVoteFull[n] = -netFull;
+      keepVoteStat[n] = -netStat;
     }
 
-    const full5Order = Array.from({length: 49}, (_, i) => i + 1).sort(
-      (a, b) => full5Votes[a - 1] - full5Votes[b - 1] || mid15Rank[a - 1] - mid15Rank[b - 1],
-    );
-    const stat4Order = Array.from({length: 49}, (_, i) => i + 1).sort(
-      (a, b) => stat4Votes[a - 1] - stat4Votes[b - 1] || mid15Rank[a - 1] - mid15Rank[b - 1],
-    );
+    // Continuous Multi-Vector Resonance Core (Mid15f3 + ZodDual A6/A3 + C6Wave + H1Cont)
+    const len15 = Math.min(15, t);
+    const len20 = Math.min(20, t);
+    const m15 = (len15 * 7) / 49;
+    const m20 = (len20 * 7) / 49;
+    const scM15f3 = new Float64Array(50);
+    const waveLogits = new Float64Array(50);
+    const scH1Cont = new Float64Array(50);
+    let maxWaveLogit = -Infinity;
+    for (let x = 1; x <= 49; x++) {
+      const d15 = Math.abs(f15[x] - m15) + 0.75 * s15[x];
+      const d20 = Math.abs(f20[x] - m20) + 0.5 * s20[x];
+      const burst = f3[x] >= 2 ? 0.5 : 0;
+      scM15f3[x] = -(d15 + burst);
+      const lg = -0.8 * (0.5 * d15 + 0.5 * d20 + burst);
+      waveLogits[x] = lg;
+      if (lg > maxWaveLogit) maxWaveLogit = lg;
+      const hx = ballHeadIdx[x];
+      const gPen = t >= 5 && hhAll5[hx] === 0 ? 1.5 : t >= 4 && hhAll4[hx] === 0 ? 0.9 : 0;
+      scH1Cont[x] = -gPen - 0.5 * (hhSpec30[hx] / headCounts[hx]);
+    }
+    const wProb = new Float64Array(6);
+    let wMass = 0;
+    for (let x = 1; x <= 49; x++) {
+      const wt = Math.exp(waveLogits[x] - maxWaveLogit);
+      wMass += wt;
+      wProb[ballWaveIdx[x]] += wt;
+    }
+    const scC6Wave = new Float64Array(50);
+    for (let x = 1; x <= 49; x++) {
+      const wi = ballWaveIdx[x];
+      scC6Wave[x] = Math.log(wProb[wi] / wMass / (waveCounts[wi] / 49));
+    }
+
+    const zM15f3 = zNormalize49(scM15f3);
+    const zC6Wave = zNormalize49(scC6Wave);
+    const zH1Cont = zNormalize49(scH1Cont);
+    const zZodDual = queryZodiacDualAt(zodDualMats, draws, zodCounts, t);
+    const contRaw = new Float64Array(50);
+    for (let x = 1; x <= 49; x++) {
+      contRaw[x] = 0.32 * zM15f3[x] + 0.32 * zZodDual[x] + 0.18 * zC6Wave[x] + 0.18 * zH1Cont[x];
+    }
+    const zCont = zNormalize49(contRaw);
+    const zKeepFull = zNormalize49(keepVoteFull);
+    const zKeepStat = zNormalize49(keepVoteStat);
+
+    const full5Dual = new Float64Array(50);
+    const stat4Dual = new Float64Array(50);
+    for (let x = 1; x <= 49; x++) {
+      full5Dual[x] = 0.72 * zKeepFull[x] + 0.28 * zCont[x];
+      stat4Dual[x] = 0.72 * zKeepStat[x] + 0.28 * zCont[x];
+    }
+
+    const full5Order = Array.from({length: 49}, (_, i) => i + 1).sort((a, b) => {
+      const sd = full5Dual[b] - full5Dual[a];
+      return Math.abs(sd) > 1e-12 ? sd : a - b;
+    });
+    const stat4Order = Array.from({length: 49}, (_, i) => i + 1).sort((a, b) => {
+      const sd = stat4Dual[b] - stat4Dual[a];
+      return Math.abs(sd) > 1e-12 ? sd : a - b;
+    });
 
     const buildModePicks = (
       ordered: number[],
-      votesArr: Int32Array,
-      includeAnchorTag: boolean,
+      votesArr: Float64Array,
+      includeFormulaTags: boolean,
     ): FusionModePicks => {
+      const filterTags = (tags: FusionKillTag[]) =>
+        includeFormulaTags ? tags : tags.filter(tag => tag !== 'anchor' && tag !== 'fnh7');
+
       const picks = ordered.slice(0, FUSION_PICK_COUNT).sort((a, b) => a - b);
       // Excluded ordered strongest-kill first (reverse of tail)
       const excluded = ordered.slice(FUSION_PICK_COUNT).reverse();
       const excludedTags: Record<number, FusionKillTag[]> = {};
       for (const n of excluded) {
-        excludedTags[n] = includeAnchorTag
-          ? tagsByBall[n]
-          : tagsByBall[n].filter(tag => tag !== 'anchor');
+        excludedTags[n] = filterTags(tagsByBall[n]);
       }
 
       const activeKillSet = new Set<number>([
-        ...(includeAnchorTag ? anchorSet : []),
+        ...(includeFormulaTags ? anchorSet : []),
+        ...(includeFormulaTags ? fnh7Set : []),
+        ...mirrorSet,
+        ...goldTailNumSet,
+        ...specHot15Set,
+        ...specGap34Set,
+        ...specCold66Set,
         ...zodiacSet,
         ...waveSet,
         ...headSet,
       ]);
       const allKillNumbers = [...activeKillSet].sort((a, b) => a - b);
 
-      // Scheme A secondary filter: only remove leftover anchor + head overlaps (protect against zodiac/wave over-killing)
+      // Scheme A secondary filter: remove leftover core 4-anchor + head + cold mirror overlaps (highest ROI & OOS stability)
       const secondaryFilterSet = new Set<number>([
-        ...(includeAnchorTag ? anchorSet : []),
+        ...(includeFormulaTags ? coreAnchorSet : []),
         ...headSet,
+        ...mirrorSet,
       ]);
       const secondaryFilterNumbers = [...secondaryFilterSet].sort((a, b) => a - b);
       const filteredOutDuplicates = picks.filter(n => secondaryFilterSet.has(n));
       const filteredTags: Record<number, FusionKillTag[]> = {};
       for (const n of filteredOutDuplicates) {
         const tags: FusionKillTag[] = [];
-        if (includeAnchorTag && anchorSet.has(n)) tags.push('anchor');
+        if (includeFormulaTags && coreAnchorSet.has(n)) tags.push('anchor');
+        if (mirrorSet.has(n)) tags.push('mirror');
         if (headSet.has(n)) tags.push('head');
         filteredTags[n] = tags;
       }
@@ -837,13 +1350,11 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       const protectionPicks: number[] = [];
       const protectionTags: Record<number, FusionKillTag[]> = {};
       for (const n of pureFinalPicks) {
-        if (votesArr[n - 1] === 0) {
+        if (votesArr[n - 1] <= 0) {
           corePicks.push(n);
         } else {
           protectionPicks.push(n);
-          protectionTags[n] = includeAnchorTag
-            ? tagsByBall[n]
-            : tagsByBall[n].filter(tag => tag !== 'anchor');
+          protectionTags[n] = filterTags(tagsByBall[n]);
         }
       }
 
@@ -911,6 +1422,8 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
         stat4Rank: stat4RankMap[n - 1],
         full5Votes: full5Votes[n - 1],
         stat4Votes: stat4Votes[n - 1],
+        full5Score: full5Dual[n],
+        stat4Score: stat4Dual[n],
         tags: tagsByBall[n],
         keptFull5: full5KeptSet.has(n),
         keptStat4: stat4KeptSet.has(n),
@@ -936,6 +1449,18 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
       signals: {
         anchors,
         anchorNumbers: [...anchorSet].sort((a, b) => a - b),
+        coreAnchorNumbers: [...coreAnchorSet].sort((a, b) => a - b),
+        fnh7Numbers,
+        mirrorTop2,
+        goldTails,
+        goldTailNumbers,
+        specHot15Numbers,
+        specGap34Numbers,
+        specCold66Numbers,
+        shieldTail2Tails,
+        shieldTail2Numbers,
+        shieldBand7Bands,
+        shieldBand7Numbers,
         zodiacSources: {
           a6Mid: crossEntry?.a6Mid ?? null,
           a3Mid: crossEntry?.a3Mid ?? null,
@@ -968,6 +1493,7 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     flatVectors.set(ctx, stepIndex * DIM);
     specials[stepIndex] = draws[t].specialNumber;
     featureTracker.push(draws[t]);
+    pushRollingAux(t);
   }
 
   const {row: current} = computeRowAt(draws.length, totalSteps, true);
@@ -1022,14 +1548,16 @@ export function buildFusionPick36(input: unknown): FusionPick36Result {
     };
   });
 
-  // Rolling 40-draw anchor health monitor
+  // Rolling 40-draw clean 7-anchor health monitor
   const anchorRecent = settledAll.slice(-FUSION_ANCHOR_HEALTH_WINDOW);
   const anchorKeys: Array<{key: AnchorDetail['key']; label: string}> = [
     {key: 'L14', label: '14期双锚点'},
     {key: 'L100', label: '100期双锚点'},
     {key: 'A14Phase', label: '14期+期号相位'},
-    {key: 'Q53', label: '53期二次锚点'},
     {key: 'Prev7Quad', label: '上期七码四倍'},
+    {key: 'L63', label: '63期首位线性'},
+    {key: 'DT2234', label: '22/34双时间'},
+    {key: 'Xor4', label: '四锚点XOR'},
   ];
   let combinedSpecialMissCount = 0;
   for (const r of anchorRecent) {

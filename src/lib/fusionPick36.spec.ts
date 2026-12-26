@@ -72,20 +72,28 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
         expect(pureFinalPicks.every(n => !filterSet.has(n))).toBe(true);
         expect(filteredOutDuplicates.every(n => filterSet.has(n))).toBe(true);
         expect(new Set([...pureFinalPicks, ...filteredOutDuplicates]).size).toBe(36);
-        // Core (0-vote) + protection (>=1-vote) partition pureFinalPicks cleanly
+        // Core (<=0 net kill votes, including shielded balls) + protection (>0 net kill votes) partition pureFinalPicks cleanly
         expect(corePicks.length + protectionPicks.length).toBe(pureFinalPicks.length);
         expect([...corePicks, ...protectionPicks].sort((a, b) => a - b)).toEqual(pureFinalPicks);
       }
       expect(row.mid15Picks).toHaveLength(36);
+      if (row.windowComplete) {
+        expect(row.signals.anchors).toHaveLength(7);
+      } else {
+        expect(row.signals.anchors.length).toBeLessThanOrEqual(7);
+      }
+      expect(row.signals.coreAnchorNumbers.length).toBeLessThanOrEqual(4);
+      expect(row.signals.mirrorTop2.length).toBeLessThanOrEqual(2);
+      expect(row.signals.specGap34Numbers.length).toBeLessThanOrEqual(2);
     }
     expect(result.current.ballDetails).toHaveLength(49);
-    // Verify current ballDetails vote counts match core/protection split
+    // Verify current ballDetails net vote counts match core/protection split
     const detailsByNum = new Map(result.current.ballDetails!.map(d => [d.number, d]));
-    expect(result.current.modes.full5.corePicks.every(n => detailsByNum.get(n)?.full5Votes === 0)).toBe(
+    expect(result.current.modes.full5.corePicks.every(n => (detailsByNum.get(n)?.full5Votes ?? 1) <= 0)).toBe(
       true,
     );
     expect(
-      result.current.modes.full5.protectionPicks.every(n => (detailsByNum.get(n)?.full5Votes ?? 0) >= 1),
+      result.current.modes.full5.protectionPicks.every(n => (detailsByNum.get(n)?.full5Votes ?? 0) > 0),
     ).toBe(true);
     expect(result.executionGuide.full5.recent20Count).toBeLessThanOrEqual(20);
   });
@@ -125,6 +133,10 @@ describe('buildFusionPick36 multi-signal 36-number engine', () => {
     expect(before.current.year).toBe(2026);
     expect(before.current.No).toBe(171);
     expect(before.current.hasAdaptiveZodiac).toBe(true);
+    expect(before.current.signals.anchors).toHaveLength(7);
+    expect(before.current.signals.fnh7Numbers).toHaveLength(7);
+    expect(before.current.signals.mirrorTop2).toHaveLength(2);
+    expect(before.current.signals.specGap34Numbers.length).toBeGreaterThanOrEqual(1);
 
     const settled = after.rows.find(r => r.year === 2026 && r.No === 171);
     expect(settled).toBeDefined();

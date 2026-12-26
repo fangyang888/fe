@@ -192,6 +192,43 @@
   background: rgba(245, 158, 11, 0.22);
 }
 
+.fp36-tag.is-fnh7 {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.24);
+}
+
+.fp36-tag.is-mirror {
+  color: #f5d0fe;
+  background: rgba(217, 70, 239, 0.24);
+}
+
+.fp36-tag.is-goldTail {
+  color: #fef08a;
+  background: rgba(234, 179, 8, 0.2);
+}
+
+.fp36-tag.is-specHot15 {
+  color: #fed7aa;
+  background: rgba(234, 88, 12, 0.28);
+}
+
+.fp36-tag.is-specGap34 {
+  color: #fecdd3;
+  background: rgba(225, 29, 72, 0.26);
+}
+
+.fp36-tag.is-specCold66 {
+  color: #e2e8f0;
+  background: rgba(71, 85, 105, 0.36);
+}
+
+.fp36-tag.is-shieldTail2,
+.fp36-tag.is-shieldBand7 {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.24);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
 .fp36-tag.is-zodiac {
   color: #ddd6fe;
   background: rgba(139, 92, 246, 0.26);
@@ -289,10 +326,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Signal source cards */
+/* Signal source cards (6 cards -> 3x2 grid on desktop) */
 .fp36-signals-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-top: 14px;
 }
@@ -310,6 +347,16 @@
 .fp36-signal-card.is-muted {
   opacity: 0.56;
   border-style: dashed;
+}
+
+.fp36-signal-card.is-shield-card {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: linear-gradient(155deg, rgba(6, 78, 59, 0.24), #0d1318);
+}
+
+.fp36-source-chip.is-shield-chip code {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
 }
 
 .fp36-signal-head {
@@ -337,6 +384,16 @@
   color: #9db1be;
   line-height: 1.6;
   font-variant-numeric: tabular-nums;
+}
+
+.fp36-signal-nums a {
+  color: #7dd3fc;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.fp36-signal-nums a:hover {
+  text-decoration: underline;
 }
 
 .fp36-health-list {

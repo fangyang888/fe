@@ -68,7 +68,6 @@ const waveIdxOf = (n: number): number => {
 
 const ZOD_COUNTS = Array.from({length: 12}, (_, s) => ALL49.filter(n => slot12(n) === s).length);
 const HEAD_COUNTS = Array.from({length: 10}, (_, s) => ALL49.filter(n => halfHeadIdxOf(n) === s).length);
-const WAVE_COUNTS = Array.from({length: 6}, (_, s) => ALL49.filter(n => waveIdxOf(n) === s).length);
 
 // 12 clean full-range uniform formulas (zero degenerate quadratic anchors)
 const U12_FNS: ReadonlyArray<(d: ParsedTrackerDraw[], t: number) => number> = [
@@ -761,7 +760,7 @@ export function buildLikely32Tracker(input: unknown): TrackerResult {
     const scC6Wave = new Float64Array(50);
     for (let x = 1; x <= 49; x++) {
       const wi = waveIdxOf(x);
-      scC6Wave[x] = Math.log(wProb[wi] / wMass / (WAVE_COUNTS[wi] / 49));
+      scC6Wave[x] = Math.log(wProb[wi] / wMass / (HALF_WAVE_CLASSES[wi].ballCount / 49));
     }
 
     const zM15 = zNormalize49(scM15);

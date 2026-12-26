@@ -524,7 +524,7 @@
       background: #eff6ff;
       font-size: 12px;
     }
-    .proto-preview-bar.show { display: flex; }
+    .proto-preview-bar.show { display: flex; flex-wrap: wrap; }
     .proto-preview-bar img {
       width: 44px;
       height: 44px;
@@ -532,6 +532,70 @@
       border-radius: 6px;
       border: 1px solid var(--border);
       background: #fff;
+    }
+    .proto-platform-switch {
+      display: inline-flex;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 2px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .proto-platform-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .proto-platform-btn:hover { color: var(--text); background: #f1f5f9; }
+    .proto-platform-btn.active[data-target="react"] {
+      background: #2563eb;
+      color: #fff;
+      box-shadow: 0 1px 3px rgba(37, 99, 235, 0.28);
+    }
+    .proto-platform-btn.active[data-target="harmony"] {
+      background: #0f766e;
+      color: #fff;
+      box-shadow: 0 1px 3px rgba(15, 118, 110, 0.28);
+    }
+    .page-type-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 11px;
+      margin: 6px 0 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      font-size: 12px;
+    }
+    .page-type-tag {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+    .page-type-tag.h5_web { background: #dbeafe; color: #1e40af; }
+    .page-type-tag.harmony_native { background: #ccfbf1; color: #115e59; }
+    .page-type-tag.mobile_generic { background: #f1f5f9; color: #334155; }
+    .page-type-tag.unknown { background: #f1f5f9; color: #64748b; }
+    .platform-warn-box {
+      border: 1px solid #f59e0b;
+      background: #fffbeb;
+      color: #92400e;
+      border-radius: 9px;
+      padding: 9px 12px;
+      margin: 8px 0 12px;
+      font-size: 12.5px;
+      line-height: 1.55;
     }
     .proto-user-img {
       max-width: 240px;
@@ -746,8 +810,12 @@
           <button class="btn" id="wikiLintBtn" style="padding:8px 10px;" title="体检 Wiki（断链 / 孤儿页 / 重复 / 超期）" onclick="runWikiLint()">🩺 巡检</button>
         </div>
         <div id="uiCompActionRow" style="display:none;gap:6px;">
-          <button class="btn" id="uiCompBrowseBtn" style="flex:1;" onclick="openUiComponentBrowser()">🧩 组件库 (0)</button>
+          <button class="btn" id="uiCompBrowseBtn" style="flex:1;" onclick="openUiComponentBrowser('react')">🌐 H5 组件库 (0)</button>
           <button class="btn" id="uiCompSyncBtn" style="padding:8px 10px;" title="从组件文档站重新抓取 React Mobile + React MY 示例截图与 Props" onclick="syncUiComponents()">↻ 抓取</button>
+        </div>
+        <div id="harmonyUiActionRow" style="display:none;gap:6px;">
+          <button class="btn" id="harmonyUiBrowseBtn" style="flex:1;" onclick="openUiComponentBrowser('harmony')">📱 鸿蒙组件库 (0)</button>
+          <button class="btn" id="harmonyUiSyncBtn" style="padding:8px 10px;" title="基于本地 ArkTS 源码与真机截图重新解析刷新鸿蒙 UIKit/SDK 组件库" onclick="syncHarmonyUiComponents()">↻ 刷新</button>
         </div>
       </div>
     </aside>
@@ -782,8 +850,8 @@
               <div class="quick-card-q">知识库里关于 JavaScript 闭包或异步事件循环的核心知识点有哪些？</div>
             </div>
             <div class="quick-card" onclick="document.getElementById('protoFileInput').click()">
-              <div class="quick-card-tag">🧩 原型图组件识别</div>
-              <div class="quick-card-q">点击上传或直接 Ctrl+V 粘贴移动端原型图，自动核验可复用组件与 Props</div>
+              <div class="quick-card-tag">🧩 原型图组件识别（H5 / 鸿蒙分开）</div>
+              <div class="quick-card-q">点击上传或直接 Ctrl+V 粘贴原型图，选择「H5 页面」或「鸿蒙原生」独立识别组件与 Props</div>
             </div>
           </div>
         </div>
@@ -792,9 +860,13 @@
       <footer class="composer-wrap">
         <div class="proto-preview-bar" id="protoPreviewBar">
           <img id="protoPreviewImg" alt="原型预览" />
-          <div style="flex:1;min-width:0;">
+          <div style="flex:1;min-width:160px;">
             <div style="font-weight:600;color:var(--text);" id="protoPreviewName">已附加原型截图</div>
-            <div style="color:var(--text-muted);font-size:11.5px;">可直接发送全页识别，或在下方补充关注重点（如「重点看底部弹窗和按钮」）</div>
+            <div style="color:var(--text-muted);font-size:11.5px;" id="protoPreviewSub">请先确认页面类型（H5 与鸿蒙分开分析）后发送</div>
+          </div>
+          <div class="proto-platform-switch" role="group" aria-label="选择页面端别（H5 与鸿蒙独立分析）">
+            <button type="button" class="proto-platform-btn" id="protoTargetReact" data-target="react" onclick="setProtoTarget('react')">🌐 H5 页面 (React)</button>
+            <button type="button" class="proto-platform-btn active" id="protoTargetHarmony" data-target="harmony" onclick="setProtoTarget('harmony')">📱 鸿蒙原生 (ArkUI)</button>
           </div>
           <button class="btn" style="padding:4px 9px;font-size:12px;" onclick="clearAttachedPrototype()">✕ 移除</button>
         </div>
@@ -833,14 +905,18 @@
 
   <script>
     const THREAD_ID_STORAGE_KEY = 'dev_kb_thread_id';
+    const PROTO_TARGET_STORAGE_KEY = 'dev_kb_proto_target';
     let currentMode = 'agent';
     let selectedKbId = '';
     let isBusy = false;
     let currentThreadId = '';
     let wikiEnabled = false;
     let uiComponentsEnabled = false;
+    let harmonyUiEnabled = false;
     let attachedProtoDataUrl = '';
     let attachedProtoName = '';
+    let selectedProtoTarget = 'harmony';
+    let currentGalleryPlatform = 'react';
     let cachedUiCatalog = [];
 
     function generateThreadId() {
@@ -1252,9 +1328,21 @@
         if (uiRow && uiBtn) {
           if (uiComponentsEnabled) {
             uiRow.style.display = 'flex';
-            uiBtn.textContent = `🧩 组件库 (${Number(data.ui_component_count || 0)})`;
+            uiBtn.textContent = `🌐 H5 组件库 (${Number(data.ui_component_count || 0)})`;
           } else {
             uiRow.style.display = 'none';
+          }
+        }
+
+        const hmRow = document.getElementById('harmonyUiActionRow');
+        const hmBtn = document.getElementById('harmonyUiBrowseBtn');
+        harmonyUiEnabled = Boolean(data.harmony_ui_enabled);
+        if (hmRow && hmBtn) {
+          if (harmonyUiEnabled) {
+            hmRow.style.display = 'flex';
+            hmBtn.textContent = `📱 鸿蒙组件库 (${Number(data.harmony_ui_component_count || 0)})`;
+          } else {
+            hmRow.style.display = 'none';
           }
         }
 
@@ -1449,11 +1537,38 @@
       document.getElementById('imgLightbox').classList.remove('open');
     }
 
+    function setProtoTarget(target) {
+      selectedProtoTarget = target === 'react' ? 'react' : 'harmony';
+      try {
+        localStorage.setItem(PROTO_TARGET_STORAGE_KEY, selectedProtoTarget);
+      } catch (e) {}
+      const btnReact = document.getElementById('protoTargetReact');
+      const btnHarmony = document.getElementById('protoTargetHarmony');
+      if (btnReact) btnReact.classList.toggle('active', selectedProtoTarget === 'react');
+      if (btnHarmony) btnHarmony.classList.toggle('active', selectedProtoTarget === 'harmony');
+      const sub = document.getElementById('protoPreviewSub');
+      if (sub) {
+        sub.textContent = selectedProtoTarget === 'harmony'
+          ? '当前独立分析模式：📱 鸿蒙原生页面 → 仅匹配 Harmony UIKit / SDK，输出 ArkTS 代码与页面形态判别'
+          : '当前独立分析模式：🌐 H5 页面 → 仅匹配 React Mobile / React MY，输出 TSX 代码与页面形态判别';
+      }
+    }
+
+    (function initProtoTarget() {
+      let saved = 'harmony';
+      try {
+        const v = localStorage.getItem(PROTO_TARGET_STORAGE_KEY);
+        if (v === 'react' || v === 'harmony') saved = v;
+      } catch (e) {}
+      setProtoTarget(saved);
+    })();
+
     function attachPrototypeDataUrl(dataUrl, name) {
       attachedProtoDataUrl = dataUrl;
       attachedProtoName = name || '粘贴的原型截图.png';
       document.getElementById('protoPreviewImg').src = dataUrl;
       document.getElementById('protoPreviewName').textContent = `🖼️ ${attachedProtoName}`;
+      setProtoTarget(selectedProtoTarget);
       document.getElementById('protoPreviewBar').classList.add('show');
       document.getElementById('input').focus();
     }
@@ -1521,8 +1636,28 @@
         custom_build: '🧱 建议自研',
       };
 
+      const isHarmony = report.platform === 'harmony';
+      const targetPlatform = isHarmony ? 'harmony' : 'react';
+      const codeLang = isHarmony ? 'arkts' : 'tsx';
+      const pageTypeLabels = {
+        h5_web: '🌐 H5 / Web 页面',
+        harmony_native: '📱 鸿蒙原生页面 (ArkUI)',
+        mobile_generic: '📲 通用移动端页面',
+        unknown: '❔ 未明确判别',
+      };
+      const detectedType = report.detected_page_type || 'unknown';
+      const detectedLabel = pageTypeLabels[detectedType] || escapeHtml(detectedType);
+      const pageTypeHtml = (report.detected_page_type && report.detected_page_type !== 'unknown') || report.page_type_reason
+        ? `<div class="page-type-banner">
+            <span style="color:var(--text-muted);">页面形态判别：</span>
+            <span class="page-type-tag ${escapeHtml(detectedType)}">${detectedLabel}</span>
+            ${report.page_type_reason ? `<span style="color:#475569;">${escapeHtml(report.page_type_reason)}</span>` : ''}
+          </div>`
+        : '';
+
       let html = `
-        <h3 style="margin-top:0;">🧩 原型图组件复用识别报告</h3>
+        <h3 style="margin-top:0;">${isHarmony ? '📱 鸿蒙原生 (ArkUI) 原型图组件复用识别报告' : '🌐 H5 React 原型图组件复用识别报告'}</h3>
+        ${pageTypeHtml}
         <div class="match-kpi-row">
           <div class="match-kpi">检测区域<strong>${total}</strong></div>
           <div class="match-kpi" style="border-color:#bbf7d0;background:#f0fdf4;">可直接复用<strong>${report.direct_reuse_count || 0}</strong></div>
@@ -1533,7 +1668,7 @@
       `;
 
       if (report.warnings && report.warnings.length) {
-        html += `<blockquote>⚠️ ${escapeHtml(report.warnings.join('；'))}</blockquote>`;
+        html += `<div class="platform-warn-box">${report.warnings.map(w => `<div>⚠️ ${escapeHtml(w)}</div>`).join('')}</div>`;
       }
 
       const matches = Array.isArray(report.matches) ? report.matches : [];
@@ -1547,8 +1682,8 @@
         const cropUrl = reg.crop_rel_path ? `${assetPrefix}/${reg.crop_rel_path}` : '';
         const refShots = Array.isArray(m.matched_screenshots) ? m.matched_screenshots : [];
         const compLink = m.matched_component_id
-          ? `<button class="source-chip" style="padding:3px 9px;font-size:12px;" onclick="openUiComponentDetail('${escapeHtml(m.matched_component_id)}')">📦 ${escapeHtml(m.matched_component_name || m.matched_component_id)} · ${escapeHtml(m.package_name || '')}</button>` +
-            (m.doc_url ? ` <a href="${escapeHtml(m.doc_url)}" target="_blank" rel="noopener" style="font-size:12px;color:var(--accent);text-decoration:none;margin-left:6px;">在线文档 ↗</a>` : '')
+          ? `<button class="source-chip" style="padding:3px 9px;font-size:12px;" onclick="openUiComponentDetail('${escapeHtml(m.matched_component_id)}', '${targetPlatform}')">📦 ${escapeHtml(m.matched_component_name || m.matched_component_id)} · ${escapeHtml(m.package_name || '')}</button>` +
+            (m.doc_url && /^https?:\/\//i.test(m.doc_url) ? ` <a href="${escapeHtml(m.doc_url)}" target="_blank" rel="noopener" style="font-size:12px;color:var(--accent);text-decoration:none;margin-left:6px;">在线文档 ↗</a>` : (m.doc_url ? ` <span style="font-size:11.5px;color:var(--text-muted);margin-left:6px;">源码：<code>${escapeHtml(m.doc_url)}</code></span>` : ''))
           : '';
 
         let visualHtml = '';
@@ -1575,7 +1710,7 @@
 
         let codeHtml = '';
         if (m.jsx_snippet) {
-          codeHtml = `<div class="code-wrap"><div class="code-head"><span>tsx</span><button class="copy-btn" onclick="copyCode(this)">复制</button></div><pre><code>${escapeHtml(m.jsx_snippet)}</code></pre></div>`;
+          codeHtml = `<div class="code-wrap"><div class="code-head"><span>${codeLang}</span><button class="copy-btn" onclick="copyCode(this)">复制</button></div><pre><code>${escapeHtml(m.jsx_snippet)}</code></pre></div>`;
         }
 
         html += `
@@ -1606,7 +1741,7 @@
         btn.disabled = true;
         btn.textContent = '⏳';
       }
-      showToast('🧩 正在从组件文档站抓取 React Mobile + React MY 文档、截图与视觉描述，请稍候...', 6000);
+      showToast('🌐 正在从组件文档站抓取 H5 React Mobile + React MY 文档、截图与视觉描述，请稍候...', 6000);
       try {
         const res = await fetch('/api/ui-components/sync', {
           method: 'POST',
@@ -1614,11 +1749,11 @@
           body: JSON.stringify({ sections: ['react-components', 'react-my'], enable_vision_caption: true }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '同步组件库失败');
+        if (!res.ok) throw new Error(data.error || '同步 H5 组件库失败');
         if (data.warning) {
           showToast(`⚠️ ${data.warning}`, 5500);
         } else {
-          showToast(`✅ 组件库同步完成：${data.crawled_count} 个组件 · ${data.screenshot_count} 张截图`, 5000);
+          showToast(`✅ H5 组件库同步完成：${data.crawled_count} 个组件 · ${data.screenshot_count} 张截图`, 5000);
         }
         await loadInfo();
       } catch (e) {
@@ -1627,6 +1762,37 @@
         if (btn) {
           btn.disabled = false;
           btn.textContent = '↻ 抓取';
+        }
+      }
+    }
+
+    async function syncHarmonyUiComponents() {
+      const btn = document.getElementById('harmonyUiSyncBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳';
+      }
+      showToast('📱 正在基于本地 ArkTS 源码与真机截图刷新鸿蒙 UIKit/SDK 组件库，请稍候...', 6000);
+      try {
+        const res = await fetch('/api/harmony-ui/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enable_vision_caption: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '刷新鸿蒙组件库失败');
+        if (data.warning) {
+          showToast(`⚠️ ${data.warning}`, 5500);
+        } else {
+          showToast(`✅ 鸿蒙组件库刷新完成：${data.crawled_count} 个组件 · ${data.screenshot_count} 张真机截图`, 5000);
+        }
+        await loadInfo();
+      } catch (e) {
+        showToast('❌ ' + e.message, 5000);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '↻ 刷新';
         }
       }
     }
@@ -1640,14 +1806,18 @@
         return blob.includes(q);
       });
       if (!filtered.length) {
-        return '<p style="color:var(--text-muted);">未匹配到组件，可清空搜索词或点击侧边栏「↻ 抓取」同步组件站。</p>';
+        const hint = currentGalleryPlatform === 'harmony'
+          ? '未匹配到鸿蒙组件，可清空搜索词或点击侧边栏「↻ 刷新」同步鸿蒙 UIKit。'
+          : '未匹配到 H5 组件，可清空搜索词或点击侧边栏「↻ 抓取」同步组件站。';
+        return `<p style="color:var(--text-muted);">${hint}</p>`;
       }
+      const plat = currentGalleryPlatform;
       return '<div class="comp-gallery">' + filtered.map(c => {
         const thumb = c.preview_urls && c.preview_urls[0]
           ? `<img class="comp-thumb" src="${escapeHtml(c.preview_urls[0])}" loading="lazy" />`
           : '<div class="comp-thumb" style="display:grid;place-items:center;color:var(--text-muted);font-size:12px;">暂无截图</div>';
         const tag = c.is_overlay ? ' · 浮层' : '';
-        return `<div class="comp-card" onclick="openUiComponentDetail('${escapeHtml(c.component_id)}')">
+        return `<div class="comp-card" onclick="openUiComponentDetail('${escapeHtml(c.component_id)}', '${plat}')">
           ${thumb}
           <div style="font-weight:700;font-size:13px;">${escapeHtml(c.display_title)}</div>
           <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(c.section_label)} / ${escapeHtml(c.category || 'General')}${tag} · ${c.props_count} Props · ${c.screenshots_count} 图</div>
@@ -1656,25 +1826,40 @@
       }).join('') + '</div>';
     }
 
-    async function openUiComponentBrowser() {
+    async function openUiComponentBrowser(platform = 'react') {
+      currentGalleryPlatform = platform === 'harmony' ? 'harmony' : 'react';
+      const isHarmony = currentGalleryPlatform === 'harmony';
+      const apiUrl = isHarmony ? '/api/harmony-ui/catalog' : '/api/ui-components/catalog';
+
       document.getElementById('docModal').classList.add('open');
-      document.getElementById('drawerTitle').textContent = '🧩 公司 React UI 组件库';
+      document.getElementById('drawerTitle').textContent = isHarmony
+        ? '📱 鸿蒙原生组件库（HarmonyOS UIKit / SDK）'
+        : '🌐 H5 React 组件库（React Mobile / React MY）';
       document.getElementById('drawerMeta').textContent = '加载中...';
       document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在读取组件目录与示例缩略图...</p>';
       try {
-        const res = await fetch('/api/ui-components/catalog');
+        const res = await fetch(apiUrl);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '读取组件库失败');
         cachedUiCatalog = Array.isArray(data.components) ? data.components : [];
-        document.getElementById('drawerMeta').textContent =
-          `共 ${data.total_components} 个组件 · 更新于 ${data.updated_at || '未同步'}`;
+        document.getElementById('drawerMeta').textContent = isHarmony
+          ? `HarmonyOS 独立目录 · 共 ${data.total_components} 个组件 · 更新于 ${data.updated_at || '未同步'}`
+          : `H5 React 独立目录 · 共 ${data.total_components} 个组件 · 更新于 ${data.updated_at || '未同步'}`;
+        const sectionOptions = isHarmony
+          ? `<option value="">全部鸿蒙板块</option>
+             <option value="harmony-uikit">📱 Harmony UIKit (uikit)</option>
+             <option value="harmony-sdk">📱 Harmony SDK (sdk)</option>`
+          : `<option value="">全部 H5 板块</option>
+             <option value="react-components">🌐 React Mobile</option>
+             <option value="react-my">🌐 React MY</option>`;
+        const placeholder = isHarmony
+          ? '搜索鸿蒙组件名 / 视觉特征 / 别名（如 MYTitleBar、MYButton、弹窗、日期选择器）...'
+          : '搜索 H5 React 组件名 / 视觉特征 / 别名（如 NavBar、Button、Popup、ActionSheet）...';
         document.getElementById('drawerBody').innerHTML = `
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <input id="uiCompSearchInput" placeholder="搜索组件名 / 视觉特征 / 别名（如 弹窗、按钮、导航）..." style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" oninput="filterUiGallery()" />
+            <input id="uiCompSearchInput" placeholder="${placeholder}" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" oninput="filterUiGallery()" />
             <select id="uiCompSectionSel" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" onchange="filterUiGallery()">
-              <option value="">全部板块</option>
-              <option value="react-components">React Mobile</option>
-              <option value="react-my">React MY</option>
+              ${sectionOptions}
             </select>
           </div>
           <div id="uiCompGalleryWrap">${renderUiGallery()}</div>
@@ -1691,22 +1876,28 @@
       if (wrap) wrap.innerHTML = renderUiGallery(q, sec);
     }
 
-    async function openUiComponentDetail(componentId) {
+    async function openUiComponentDetail(componentId, platform = '') {
+      const resolvedPlat = platform
+        ? (platform === 'harmony' ? 'harmony' : 'react')
+        : (String(componentId || '').startsWith('harmony-') ? 'harmony' : currentGalleryPlatform);
+      const isHarmony = resolvedPlat === 'harmony';
+      const apiBase = isHarmony ? '/api/harmony-ui/component/' : '/api/ui-components/component/';
+
       document.getElementById('docModal').classList.add('open');
-      document.getElementById('drawerTitle').textContent = `🧩 ${componentId}`;
+      document.getElementById('drawerTitle').textContent = `${isHarmony ? '📱' : '🌐'} ${componentId}`;
       document.getElementById('drawerMeta').textContent = '加载组件详情...';
       document.getElementById('drawerBody').innerHTML = '<p style="color:var(--text-muted);">正在读取组件示例图与 Props 表格...</p>';
       try {
-        const res = await fetch('/api/ui-components/component/' + encodeURIComponent(componentId));
+        const res = await fetch(apiBase + encodeURIComponent(componentId));
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '未找到组件');
         const c = data.component || {};
-        document.getElementById('drawerTitle').textContent = `🧩 ${c.display_title || componentId}`;
+        document.getElementById('drawerTitle').textContent = `${isHarmony ? '📱' : '🌐'} ${c.display_title || componentId}`;
         document.getElementById('drawerMeta').textContent =
           `${c.package_name || ''} · ${c.section_label || ''} / ${c.category || ''} · ${(c.props || []).length} Props`;
         const nav = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <button class="btn" onclick="openUiComponentBrowser()">← 返回组件库</button>
-          ${c.doc_url ? `<a class="btn" style="text-decoration:none;display:inline-flex;align-items:center;" href="${escapeHtml(c.doc_url)}" target="_blank" rel="noopener">打开在线文档 ↗</a>` : ''}
+          <button class="btn" onclick="openUiComponentBrowser('${resolvedPlat}')">← 返回${isHarmony ? '鸿蒙组件库' : 'H5 组件库'}</button>
+          ${c.doc_url && /^https?:\/\//i.test(c.doc_url) ? `<a class="btn" style="text-decoration:none;display:inline-flex;align-items:center;" href="${escapeHtml(c.doc_url)}" target="_blank" rel="noopener">打开在线文档 ↗</a>` : ''}
         </div>`;
         const shots = Array.isArray(data.screenshot_urls) ? data.screenshot_urls : [];
         let shotsHtml = '';
@@ -1728,6 +1919,12 @@
 
     async function sendPrototypeMatch(dataUrl, protoName, userHint) {
       document.getElementById('emptyState').style.display = 'none';
+      const targetPlatform = selectedProtoTarget === 'react' ? 'react' : 'harmony';
+      const isHarmony = targetPlatform === 'harmony';
+      const endpoint = isHarmony ? '/api/harmony-ui/match' : '/api/ui-components/match';
+      const defaultAssetPrefix = isHarmony ? '/api/harmony-ui/asset' : '/api/ui-components/asset';
+      const platformLabel = isHarmony ? '📱 鸿蒙原生 (ArkUI)' : '🌐 H5 页面 (React)';
+
       clearAttachedPrototype();
       const input = document.getElementById('input');
       input.value = '';
@@ -1738,19 +1935,20 @@
       const box = document.getElementById('messages');
       const userRow = document.createElement('div');
       userRow.className = 'msg-row user';
+      const modeTag = `<div style="font-size:11px;opacity:.88;margin-bottom:4px;">分析通道：${platformLabel}</div>`;
       const labelHtml = userHint ? `<div>${escapeHtml(userHint)}</div>` : `<div style="font-size:12px;opacity:.9;">请识别此原型图中的可复用组件及 Props 配置</div>`;
-      userRow.innerHTML = `<div class="bubble"><img class="proto-user-img" src="${escapeHtml(dataUrl)}" onclick="openLightbox(this.src)" />${labelHtml}</div>`;
+      userRow.innerHTML = `<div class="bubble">${modeTag}<img class="proto-user-img" src="${escapeHtml(dataUrl)}" onclick="openLightbox(this.src)" />${labelHtml}</div>`;
       box.appendChild(userRow);
 
-      const aiRow = appendAiRow('🧩 正在拆解原型区域、召回候选组件并进行示例图视觉核验（约 10~25 秒）...');
+      const aiRow = appendAiRow(`正在通过【${platformLabel}】独立通道判别页面形态、拆解原型区域、召回候选组件并进行视觉核验（约 15~50 秒）...`);
       const traceEl = aiRow.querySelector('.tool-trace');
       const mdEl = aiRow.querySelector('.md');
       traceEl.style.display = 'flex';
-      traceEl.innerHTML = '<span class="tool-pill">🖼️ Step 1~3：VLM 拆区裁剪 → 混合召回 → 图对图核验 & Props 校验...</span>';
+      traceEl.innerHTML = `<span class="tool-pill">🖼️ Step 1~3 (${platformLabel})：页面形态判别 + VLM 拆区裁剪 → 独立组件库召回 → 图对图核验 & Props 校验...</span>`;
       scrollBottom();
 
       try {
-        const resp = await fetch('/api/ui-components/match', {
+        const resp = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1764,12 +1962,12 @@
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
         const rep = data.report || {};
-        traceEl.innerHTML = `<span class="tool-pill done">🧩 原型识别完成（${rep.total_regions || 0} 区域 · 直接复用 ${rep.direct_reuse_count || 0} · 微调 ${rep.reuse_with_customization_count || 0} · 自研 ${rep.custom_build_count || 0}）</span>`;
-        mdEl.innerHTML = renderPrototypeMatchHtml(rep, data.asset_prefix || '/api/ui-components/asset');
-        attachDistillAction(aiRow, `[原型图识别] ${userHint || protoName}`, data.markdown || '', []);
+        traceEl.innerHTML = `<span class="tool-pill done">${platformLabel} 识别完成（${rep.total_regions || 0} 区域 · 直接复用 ${rep.direct_reuse_count || 0} · 微调 ${rep.reuse_with_customization_count || 0} · 自研 ${rep.custom_build_count || 0}）</span>`;
+        mdEl.innerHTML = renderPrototypeMatchHtml(rep, data.asset_prefix || defaultAssetPrefix);
+        attachDistillAction(aiRow, `[${isHarmony ? '鸿蒙' : 'H5'}原型图识别] ${userHint || protoName}`, data.markdown || '', []);
         scrollBottom();
       } catch (e) {
-        traceEl.innerHTML = '<span class="tool-pill">❌ 原型识别中断</span>';
+        traceEl.innerHTML = `<span class="tool-pill">❌ ${platformLabel} 识别中断</span>`;
         mdEl.innerHTML = `<p style="color:#dc2626;">❌ 原型图组件识别失败：${escapeHtml(e.message)}</p>`;
       } finally {
         isBusy = false;

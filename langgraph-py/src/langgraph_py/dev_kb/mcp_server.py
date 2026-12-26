@@ -163,6 +163,7 @@ def create_dev_kb_mcp_server(
     wiki_dir: str | Path | None = None,
     include_ui_component_tools: bool = True,
     ui_components_dir: str | Path | None = None,
+    harmony_ui_components_dir: str | Path | None = None,
     ui_vision_client: Any = None,
 ) -> FastMCP:
     """构建绑定到指定 `dev_kb_data` 目录的 FastMCP 实例。"""
@@ -363,47 +364,69 @@ def create_dev_kb_mcp_server(
         except ImportError:
             pass
 
-    # 可选松耦合挂载独立包 `ui_components` 的组件库检索与原型图视觉识别工具；同步时写入 ui_components 分库
+    # 可选松耦合挂载独立包 `ui_components`：H5 React 与 HarmonyOS 原生分目录、分库、分工具彻底隔离
     if include_ui_component_tools:
         try:
             from langgraph_py.ui_components import (
+                DEFAULT_HARMONY_UI_COMPONENTS_KB_ID,
                 DEFAULT_UI_COMPONENTS_KB_ID,
+                register_harmony_ui_component_mcp_tools,
                 register_ui_component_mcp_tools,
             )
 
-            resolved_ui_dir = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+            resolved_h5_dir = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+            resolved_hm_dir = (
+                Path(harmony_ui_components_dir)
+                if harmony_ui_components_dir
+                else (resolved_dir / "harmony_ui_components")
+            )
 
-            def _search_ui_kb(query: str, top_k: int) -> list[str]:
-                try:
-                    with manager.acquire() as dev_kb:
-                        res = dev_kb.search(
-                            query=query,
-                            kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
-                            top_k=top_k,
-                            search_mode="hybrid",
-                        )
-                    cids: list[str] = []
-                    for hit in res.hits:
-                        src = Path(str(hit.source_id or "")).stem
-                        cid = src.replace("__", "/") if "__" in src else src
-                        if cid and cid not in cids:
-                            cids.append(cid)
-                    return cids
-                except Exception:
-                    return []
+            def _make_kb_search(target_kb: str):
+                def _search(query: str, top_k: int) -> list[str]:
+                    try:
+                        with manager.acquire() as dev_kb:
+                            res = dev_kb.search(
+                                query=query,
+                                kb_ids=[target_kb],
+                                top_k=top_k,
+                                search_mode="hybrid",
+                            )
+                        cids: list[str] = []
+                        for hit in res.hits:
+                            src = Path(str(hit.source_id or "")).stem
+                            cid = src.replace("__", "/") if "__" in src else src
+                            if cid and cid not in cids:
+                                cids.append(cid)
+                        return cids
+                    except Exception:
+                        return []
 
-            def _index_ui_markdown(md_path: Path) -> None:
-                try:
-                    with manager.acquire() as dev_kb:
-                        dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
-                except Exception:
-                    pass
+                return _search
 
+            def _make_kb_indexer(target_kb: str):
+                def _index(md_path: Path) -> None:
+                    try:
+                        with manager.acquire() as dev_kb:
+                            dev_kb.kb.add_file(kb_id=target_kb, file_path=md_path)
+                    except Exception:
+                        pass
+
+                return _index
+
+            # 1) H5 React 组件库工具组
             register_ui_component_mcp_tools(
                 mcp,
-                root_dir=resolved_ui_dir,
-                kb_search_fn=_search_ui_kb,
-                on_markdown_written=_index_ui_markdown,
+                root_dir=resolved_h5_dir,
+                kb_search_fn=_make_kb_search(DEFAULT_UI_COMPONENTS_KB_ID),
+                on_markdown_written=_make_kb_indexer(DEFAULT_UI_COMPONENTS_KB_ID),
+                vision_client=ui_vision_client,
+            )
+            # 2) HarmonyOS 原生组件库工具组（独立目录 + 独立分库）
+            register_harmony_ui_component_mcp_tools(
+                mcp,
+                root_dir=resolved_hm_dir,
+                kb_search_fn=_make_kb_search(DEFAULT_HARMONY_UI_COMPONENTS_KB_ID),
+                on_markdown_written=_make_kb_indexer(DEFAULT_HARMONY_UI_COMPONENTS_KB_ID),
                 vision_client=ui_vision_client,
             )
         except ImportError:

@@ -30,6 +30,85 @@ from .store import ComponentCatalogStore
 # 允许在组件未显式列出但常见 React 组合中作为「透传/扩展」保留的标准属性
 _REACT_COMMON_PROPS = {"children", "className", "style", "key", "ref"}
 _DOM_EVENT_PROPS = {"onClick", "onTouchStart", "onTouchEnd", "onMouseDown", "onMouseUp"}
+# HarmonyOS ArkUI 通用链式属性/事件（任何 @Component 均可直接链式调用）
+_ARKUI_COMMON_ATTRS = {
+    "width",
+    "height",
+    "size",
+    "margin",
+    "padding",
+    "layoutWeight",
+    "onClick",
+    "visibility",
+    "id",
+    "backgroundColor",
+    "borderRadius",
+    "border",
+    "opacity",
+    "enabled",
+    "zIndex",
+    "alignSelf",
+    "constraintSize",
+    "position",
+}
+
+HARMONY_DECOMPOSE_SYSTEM_PROMPT = """你是资深 HarmonyOS Next (ArkUI / ArkTS) 移动端 UI 架构与设计稿审查专家。
+请扫描用户提供的移动端原型图/设计稿截图，识别出页面中**所有清晰可见、独立的 UI 组件/功能区域**，供后续与公司鸿蒙 `common/uikit` + `common/sdk` 组件库逐一匹配。
+
+要求：
+1. 按从上到下、从外到内的顺序拆解（例如：顶部标题栏 `MYTitleBar`、安全区占位 `MYSafeAreaBar`/`MYSafeAreaBottom`、按钮 `MYButton`、开关 `MYSwitch`/`YNSwitch`、数字键盘 `KeyboardView`、弹窗 `MyDialog`/`WindowDialog`、底部确认半弹窗 `MyBottomConfirmDialog`、日期/时分选择器 `MyDatePickerDialog`/`MyHourMinutePickerDialog`、底部动作面板 `MyActionSheet`、吐司/加载 `Toast`/`showLoading`、缺省状态页 `MYStatusAlert`、骨架屏 `ShimmerLoadingView`、加载更多 `LoadMoreView`、下拉刷新 `PullToRefresh`、富文本 `RichTextPlusView`、表情文本 `EmojiText`、网络/圆角/圆形图片 `LoaderImageView` 等）。
+2. 如果页面中有浮层/弹窗，既把弹窗主体作为一个区域，也可把弹窗内独立且明显的关键操作按钮拆出来（除非已属于该弹窗组件内置标准按钮）。
+3. 对于纯业务定制的内容区（如 Banner 海报、复杂数据卡片、自定义图表），也可列出并把 `preliminary_candidates` 留空，以便明确告知研发“建议自研”。
+4. `bbox_1000` 必须是 `[x1, y1, x2, y2]` 四个整数（范围 0~1000，左上角为 `[0, 0]`，右下角为 `[1000, 1000]`），准确框住该控件主体。
+5. 参考提供的鸿蒙组件库目录，给每个区域填 0~3 个最可能匹配的 `preliminary_candidates`（必须使用目录里给出的精确 `component_id`）。
+6. 只输出合法 JSON，不要输出任何额外文字。"""
+
+HARMONY_VERIFY_SYSTEM_PROMPT = """你是严谨的 HarmonyOS Next (ArkUI / ArkTS) 组件库选型与编码规范核验专家。
+你会收到：
+1) 一张标有红框的原型整页上下文图 + 一张红框放大裁剪图；
+2) 1~3 个候选鸿蒙组件的结构化文档（含从 `.ets` 源码静态解析的真实 Props API 表格）和它们的真机示例截图。
+
+核验原则：
+1. **看可见结构，不迷信文字名字**：重点对比轮廓形状、填充/描边形态、内外层级、图标与文字排布、弹层位置（居中弹窗 `MyDialog` vs 底部确认半弹窗 `MyBottomConfirmDialog` vs 底部动作面板 `MyActionSheet` vs 顶部标题栏 `MYTitleBar`）。允许业务文案、品牌主色和轻微尺寸缩放差异。
+2. **宁缺毋滥**：如果所有候选组件与原型区域的可见结构或核心交互明显不符，必须返回 `"reuse_decision": "custom_build"` 且 `matched_component_id` 为空字符串，绝不强行推荐错误组件！
+3. **Props 严格忠于 `.ets` 源码表**：`recommended_props` 中的每一个 `prop` 必须真实存在于所选组件的 Props API 表格中（或 ArkUI 通用链式属性如 `width`、`height`、`margin`、`padding`、`onClick`），严禁编造组件源码里不存在的属性名！
+4. **ArkTS 规范代码生成**：`jsx_snippet` 字段请输出简洁、可直接复制到鸿蒙项目的 **ArkTS 声明式代码示例**，必须满足：
+   - 使用正确的模块名导入（`import { ... } from 'uikit'` 或 `import { LoaderImageView } from 'sdk'`）；
+   - `@Link` 属性注明需搭配 `@State` 并以 `$var` 传入；
+   - 颜色优先使用深色模式语义资源（如 `$r('app.color.dm_black_a')`、`$r('app.color.dm_white_an')`、`$r('app.color.color_primary')`）；
+   - 严禁出现 `any`、`var`、函数参数解构、Mapped Types 等 ArkTS 禁止写法。
+5. 只输出合法 JSON，不要输出任何解释文字。"""
+
+
+def resolve_target_platform(platform: str = "react", user_hint: str = "") -> str:
+    """规范化目标平台参数：`react` | `harmony` | `all`（支持 `auto` 按提示词自动推断）。"""
+    cleaned = (platform or "").strip().lower()
+    if cleaned in ("harmony", "harmonyos", "arkts", "arkui", "ohos", "hm"):
+        return "harmony"
+    if cleaned in ("react", "h5", "web"):
+        return "react"
+    if cleaned == "all":
+        return "all"
+    if cleaned == "auto":
+        hint_low = (user_hint or "").lower()
+        if any(k in hint_low for k in ("鸿蒙", "harmony", "arkts", "arkui", "ets", "uikit", "ohos")):
+            return "harmony"
+        return "react"
+    return "react"
+
+
+def _call_kb_search(
+    kb_search_fn: Callable[..., list[str]] | None,
+    query: str,
+    top_k: int,
+    platform: str,
+) -> list[str]:
+    if kb_search_fn is None:
+        return []
+    try:
+        return kb_search_fn(query, top_k, platform)  # type: ignore[misc]
+    except TypeError:
+        return kb_search_fn(query, top_k)  # type: ignore[misc]
 
 DECOMPOSE_SYSTEM_PROMPT = """你是资深移动端 UI 设计稿审查专家。
 请扫描用户提供的移动端原型图/设计稿截图，识别出页面中**所有清晰可见、独立的 UI 组件/功能区域**，供后续与公司 React 组件库逐一匹配。
@@ -192,10 +271,14 @@ def _validate_recommended_props(
         return [], []
     doc_props = spec.prop_names()
     doc_props_lower = {p.lower(): p for p in doc_props}
-    allows_dom = _component_allows_dom_passthrough(spec)
-    allowed_passthrough = set(_REACT_COMMON_PROPS)
-    if allows_dom:
-        allowed_passthrough |= _DOM_EVENT_PROPS
+    if spec.platform == "harmony":
+        allows_dom = False
+        allowed_passthrough = set(_ARKUI_COMMON_ATTRS)
+    else:
+        allows_dom = _component_allows_dom_passthrough(spec)
+        allowed_passthrough = set(_REACT_COMMON_PROPS)
+        if allows_dom:
+            allowed_passthrough |= _DOM_EVENT_PROPS
 
     verified: list[RecommendedProp] = []
     removed: list[str] = []
@@ -234,28 +317,75 @@ def _validate_recommended_props(
 
 def _format_candidate_context(spec: ComponentSpec) -> str:
     """为 Step 3 核验构造精炼但完整的候选组件文档卡片（含真实 Props 表格）。"""
+    is_harmony = spec.platform == "harmony"
+    code_fence = "arkts" if is_harmony else "tsx"
     lines = [
         f"### 候选组件 `{spec.component_id}` — {spec.display_title}",
-        f"- 导出名: `{spec.name}` | 包名: `{spec.package_name}` | 导入: `{spec.import_statement}`",
+        f"- 平台: {'HarmonyOS ArkUI (ArkTS)' if is_harmony else 'React H5'} | 导出名: `{spec.name}` | 模块/包: `{spec.package_name}` | 导入: `{spec.import_statement}`",
         f"- 形态: {'浮层/弹窗类组件' if spec.is_overlay else '常规内嵌组件'}",
         f"- 简介: {spec.overview or '无'}",
     ]
     if spec.visual_summary:
         lines.append(f"- 视觉特征: {spec.visual_summary}")
     if spec.props:
-        lines.append("- 文档 API Props 表格（仅允许从此表选用 Prop）：")
+        lines.append("- 源码/文档 API Props 表格（仅允许从此表选用 Prop）：")
         for p in spec.props[:40]:
             lines.append(f"  - `{p.name}` | 类型: `{p.type}` | 默认: `{p.default or '--'}` | 说明: {p.description}")
     if spec.extra_notes:
-        lines.append("- 补充说明: " + " ; ".join(spec.extra_notes[:3]))
-    # 附带 1~2 个简短示例源码片段，帮助准确书写 JSX
+        lines.append("- 补充说明: " + " ; ".join(spec.extra_notes[:4]))
+    # 附带 1~2 个简短示例源码片段，帮助准确书写代码
     code_demos = [d for d in spec.demos if d.code][:2]
     if code_demos:
         lines.append("- 代表调用示例：")
         for d in code_demos:
             snippet = d.code.strip()[:450]
-            lines.append(f"  [{d.title}]\n  ```tsx\n  {snippet}\n  ```")
+            lines.append(f"  [{d.title}]\n  ```{code_fence}\n  {snippet}\n  ```")
     return "\n".join(lines)
+
+
+def _salvage_regions_from_truncated_json(raw: str) -> list[dict[str, Any]]:
+    """当视觉模型输出因长度被截断导致整体 JSON 不合法时，尽力抢救已闭合的 region 对象。"""
+    marker = '"regions"'
+    pos = (raw or "").find(marker)
+    if pos == -1:
+        return []
+    arr_start = raw.find("[", pos)
+    if arr_start == -1:
+        return []
+    salvaged: list[dict[str, Any]] = []
+    depth = 0
+    obj_start = -1
+    in_str = False
+    esc = False
+    for idx in range(arr_start + 1, len(raw)):
+        ch = raw[idx]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == "{":
+            if depth == 0:
+                obj_start = idx
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and obj_start != -1:
+                snippet = raw[obj_start : idx + 1]
+                try:
+                    obj = json.loads(snippet)
+                    if isinstance(obj, dict) and (obj.get("name") or obj.get("bbox_1000")):
+                        salvaged.append(obj)
+                except Exception:
+                    pass
+                obj_start = -1
+    return salvaged
 
 
 def _decompose_prototype(
@@ -264,51 +394,81 @@ def _decompose_prototype(
     img: np.ndarray,
     catalog: CatalogSnapshot,
     *,
+    platform: str = "react",
     user_hint: str = "",
     max_regions: int = 10,
-) -> list[PrototypeRegion]:
-    """Step 1：VLM 扫描整张原型图，拆解出 UI 区域清单与归一化边界框。"""
+) -> tuple[list[PrototypeRegion], str, str]:
+    """Step 1：VLM 判别页面形态（H5 vs 鸿蒙原生）并拆解 UI 区域清单与归一化边界框。"""
+    is_harmony = platform == "harmony"
     catalog_lines = [c.compact_catalog_line() for c in catalog.components]
     hint_block = f"\n用户额外关注重点：{user_hint.strip()}\n" if user_hint.strip() else ""
+    sample_id = catalog.components[0].component_id if catalog.components else (
+        "harmony-uikit/my-button" if is_harmony else "react-components/button"
+    )
+    lib_label = "公司鸿蒙原生 ArkUI 组件库（common/uikit + common/sdk）" if is_harmony else "公司 H5 React 组件库"
     prompt_text = (
-        f"请分析下方移动端原型图，拆解出最多 {max_regions} 个主要 UI 组件/交互区域。{hint_block}\n"
-        "可用公司 React 组件库目录（`component_id | 组件名 | 外观与用途 | 别名`）：\n"
+        f"请先判断下方移动端设计稿/截图的页面形态是【H5 Web 页面 (`h5_web`)】、【鸿蒙原生页面 (`harmony_native`)】还是【通用移动端原型 (`mobile_generic`)】，"
+        f"再拆解出最多 {max_regions} 个主要 UI 组件/交互区域。{hint_block}\n"
+        f"可用{lib_label}目录（`component_id | 组件名 | 外观与用途 | 别名`）：\n"
         + "\n".join(f"- {line}" for line in catalog_lines)
         + "\n\n请返回如下 JSON 结构：\n"
         '{\n'
+        '  "detected_page_type": "h5_web | harmony_native | mobile_generic",\n'
+        '  "page_type_reason": "一句话说明为何判定为 H5 Web / 鸿蒙原生 / 通用原型（结合状态栏、标题栏、弹窗、滚轮、WebView 特征）",\n'
         '  "page_summary": "一句话概述原型页面",\n'
         '  "regions": [\n'
         '    {\n'
         '      "region_id": "R1",\n'
         '      "name": "控件或区域名称（简短中文）",\n'
-        '      "ui_type": "button|navigation|input|switch|stepper|badge|dialog|action_sheet|drawer|toast|picker|popup|keyboard|load_more|status_alert|other",\n'
+        '      "ui_type": "button|navigation|input|switch|stepper|badge|dialog|action_sheet|drawer|toast|picker|popup|keyboard|load_more|status_alert|shimmer|refresh|rich_text|image|other",\n'
         '      "visible_text": "该区域可见文案",\n'
         '      "visual_description": "客观描述轮廓、颜色填充/描边、排布、位置、图标与层级",\n'
         '      "bbox_1000": [x1, y1, x2, y2],\n'
-        '      "preliminary_candidates": ["react-components/button"]\n'
+        f'      "preliminary_candidates": ["{sample_id}"]\n'
         '    }\n'
         '  ]\n'
         '}'
     )
 
-    proto_data_url = _encode_cv_image(img, max_edge=1280, quality=88)
-    resp = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": DECOMPOSE_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt_text},
-                    {"type": "image_url", "image_url": {"url": proto_data_url}},
-                ],
-            },
-        ],
-        max_tokens=8192,
-        temperature=0.1,
-    )
-    parsed = _parse_json_object(resp.choices[0].message.content or "")
-    raw_regions = parsed.get("regions") if isinstance(parsed.get("regions"), list) else []
+    sys_prompt = HARMONY_DECOMPOSE_SYSTEM_PROMPT if is_harmony else DECOMPOSE_SYSTEM_PROMPT
+    raw_regions: list[Any] = []
+    detected_page_type = "unknown"
+    page_type_reason = ""
+    for attempt, edge in enumerate((1024, 860), start=1):
+        proto_data_url = _encode_cv_image(img, max_edge=edge, quality=85)
+        extra_note = (
+            ""
+            if attempt == 1
+            else "\n注意：直接输出完整紧凑 JSON，不要附加多余思考文字，确保 regions 数组完整闭合。"
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt_text + extra_note},
+                        {"type": "image_url", "image_url": {"url": proto_data_url}},
+                    ],
+                },
+            ],
+            max_tokens=4096,
+            temperature=0.1,
+        )
+        raw_content = resp.choices[0].message.content or ""
+        parsed = _parse_json_object(raw_content)
+        raw_pt = str(parsed.get("detected_page_type") or "").strip().lower()
+        if raw_pt in ("h5_web", "harmony_native", "mobile_generic"):
+            detected_page_type = raw_pt
+        if parsed.get("page_type_reason"):
+            page_type_reason = str(parsed.get("page_type_reason") or "").strip()[:240]
+        cand_regions = parsed.get("regions") if isinstance(parsed.get("regions"), list) else []
+        if not cand_regions and raw_content:
+            cand_regions = _salvage_regions_from_truncated_json(raw_content)
+        if cand_regions:
+            raw_regions = cand_regions
+            break
 
     valid_ids = {c.component_id for c in catalog.components}
     regions: list[PrototypeRegion] = []
@@ -338,7 +498,7 @@ def _decompose_prototype(
                 preliminary_candidates=prelim[:3],
             )
         )
-    return regions
+    return regions, detected_page_type, page_type_reason
 
 
 def _recall_candidates_for_region(
@@ -346,7 +506,8 @@ def _recall_candidates_for_region(
     store: ComponentCatalogStore,
     catalog: CatalogSnapshot,
     *,
-    kb_search_fn: Callable[[str, int], list[str]] | None = None,
+    platform: str = "react",
+    kb_search_fn: Callable[..., list[str]] | None = None,
     top_k: int = 3,
 ) -> list[tuple[ComponentSpec, float, list[str]]]:
     """Step 2：融合 VLM 路由 + dev_kb 混合检索 + 本地词法同义词检索，召回 Top-K 候选。"""
@@ -373,16 +534,16 @@ def _recall_candidates_for_region(
     # 通道 2：dev_kb 混合检索（Milvus 向量 + BM25），可选注入
     if kb_search_fn is not None and query.strip():
         try:
-            kb_cids = kb_search_fn(query, 5)
+            kb_cids = _call_kb_search(kb_search_fn, query, 5, platform)
             for rank, raw_id in enumerate(kb_cids or []):
                 comp = by_id.get(raw_id) or catalog.get(raw_id)
-                if comp:
+                if comp and comp.component_id in by_id:
                     _add(comp.component_id, max(1.0, 3.6 - rank * 0.6), "dev_kb_hybrid")
         except Exception:
             pass
 
     # 通道 3：本地同义词/视觉特征/Props 关键词打分
-    local_hits = store.search_local(query, top_k=5, catalog=catalog)
+    local_hits = store.search_local(query, top_k=5, platform=platform, catalog=catalog)
     if local_hits:
         top_score = max(local_hits[0][1], 1.0)
         for comp, raw_s in local_hits:
@@ -403,6 +564,7 @@ def _verify_and_map_region(
     candidates: list[tuple[ComponentSpec, float, list[str]]],
     store: ComponentCatalogStore,
     *,
+    platform: str = "react",
     verify_visual: bool = True,
 ) -> RegionMatch:
     """Step 3：图对图视觉核验 + 严格对照文档 API 表生成 Props 建议与 TSX 代码。"""
@@ -468,6 +630,17 @@ def _verify_and_map_region(
                     )
                     content.append({"type": "image_url", "image_url": {"url": url}})
 
+    is_harmony = platform == "harmony"
+    snippet_instruction = (
+        "含 `import { ... } from 'uikit'` 或 `'sdk'` 的可复制 HarmonyOS ArkTS 声明式代码片段（custom_build 时留空）"
+        if is_harmony
+        else "含 import 语句的可复制 TSX 片段（custom_build 时留空）"
+    )
+    customize_instruction = (
+        "若需 ArkUI 链式修饰符、@State/$var 绑定、$r('app.color.dm_*') 深色适配或存在能力缺口请说明，否则留空"
+        if is_harmony
+        else "若需 style/className/children 调整或存在能力缺口请说明，否则留空"
+    )
     content.append(
         {
             "type": "text",
@@ -478,11 +651,11 @@ def _verify_and_map_region(
                 '  "confidence": "high | medium | low",\n'
                 '  "matched_component_id": "若可复用填精确 component_id，否则留空字符串",\n'
                 '  "visual_match_reason": "简述结构对比依据（为何匹配或不匹配）",\n'
-                '  "customization_notes": "若需 style/className/children 调整或存在能力缺口请说明，否则留空",\n'
+                f'  "customization_notes": "{customize_instruction}",\n'
                 '  "recommended_props": [\n'
                 '    {"prop": "必须来自该组件 API 表的真实属性名", "value": "推荐值", "reason": "对应原型哪个视觉/交互特征"}\n'
                 '  ],\n'
-                '  "jsx_snippet": "含 import 语句的可复制 TSX 片段（custom_build 时留空）",\n'
+                f'  "jsx_snippet": "{snippet_instruction}",\n'
                 '  "candidate_evaluations": [\n'
                 '    {"component_id": "...", "visual_status": "match|partial|mismatch|uncertain", "visual_reason": "简短依据"}\n'
                 '  ]\n'
@@ -491,10 +664,11 @@ def _verify_and_map_region(
         }
     )
 
+    sys_prompt = HARMONY_VERIFY_SYSTEM_PROMPT if is_harmony else VERIFY_SYSTEM_PROMPT
     resp = client.chat.completions.create(
         model=model,
         messages=[
-            {"role": "system", "content": VERIFY_SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": content},
         ],
         max_tokens=6144,
@@ -576,21 +750,32 @@ def match_prototype_image(
     image_bytes: bytes | None = None,
     image_base64: str | None = None,
     store: ComponentCatalogStore | None = None,
+    platform: str = "react",
     user_hint: str = "",
     max_regions: int = 10,
     verify_visual: bool = True,
-    kb_search_fn: Callable[[str, int], list[str]] | None = None,
+    kb_search_fn: Callable[..., list[str]] | None = None,
     vision_client: Any = None,
     vision_model: str = "",
     max_workers: int = 4,
 ) -> PrototypeMatchReport:
-    """端到端原型图组件复用识别：拆区裁剪 → 混合召回 → 视觉复核与 Props 映射 → 保存报告。"""
-    target_store = store or ComponentCatalogStore()
-    catalog = target_store.load_catalog()
-    if not catalog.components:
+    """端到端原型图组件复用识别：页面端别判别 → 拆区裁剪 → 独立端组件召回 → 视觉复核与 Props 映射（H5 与鸿蒙物理隔离）。"""
+    resolved_platform = resolve_target_platform(platform, user_hint)
+    if resolved_platform not in ("react", "harmony"):
+        resolved_platform = "react"
+    target_store = store or ComponentCatalogStore(platform=resolved_platform)
+    full_catalog = target_store.load_catalog()
+    scoped_components = [c for c in full_catalog.components if c.platform == resolved_platform]
+
+    if not scoped_components:
+        if resolved_platform == "harmony":
+            raise RuntimeError(
+                f"鸿蒙组件库索引为空（目录：{target_store.root}）。请先运行 `harmony_sync` 或调用 `sync_harmony_ui_components` 入库。"
+            )
         raise RuntimeError(
-            f"组件库索引为空（目录：{target_store.root}）。请先运行 `sync_ui_components` 抓取组件站后再识别原型图。"
+            f"H5 组件库索引为空（目录：{target_store.root}）。请先运行 `sync_ui_components` 抓取 React 组件站后再识别原型图。"
         )
+    catalog = full_catalog.model_copy(update={"components": scoped_components})
 
     resolved_model, resolved_base_url, resolved_api_key = resolve_vision_config()
     model = vision_model or resolved_model
@@ -616,21 +801,33 @@ def match_prototype_image(
     client = vision_client or OpenAI(
         base_url=resolved_base_url,
         api_key=resolved_api_key,
-        timeout=60,
+        timeout=90,
         max_retries=1,
     )
 
     warnings: list[str] = []
+    detected_page_type = "unknown"
+    page_type_reason = ""
     try:
-        # Step 1：VLM 拆解原型图 UI 区域
-        regions = _decompose_prototype(
+        # Step 1：VLM 判别页面端别并拆解原型图 UI 区域
+        regions, detected_page_type, page_type_reason = _decompose_prototype(
             client=client,
             model=model,
             img=img,
             catalog=catalog,
+            platform=resolved_platform,
             user_hint=user_hint,
             max_regions=safe_max_regions,
         )
+        # 端别错配预警：提醒用户区分 H5 页面与鸿蒙原生页面
+        if resolved_platform == "react" and detected_page_type == "harmony_native":
+            warnings.append(
+                f"页面形态判别偏向【鸿蒙原生页面】（{page_type_reason or '含原生导航/弹窗特征'}），当前按 H5 React 组件库分析；如需鸿蒙 ArkTS 复用方案请切换至「📱 鸿蒙原生页面」分析。"
+            )
+        elif resolved_platform == "harmony" and detected_page_type == "h5_web":
+            warnings.append(
+                f"页面形态判别偏向【H5 Web 页面】（{page_type_reason or '含 H5 网页特征'}），当前按鸿蒙原生组件库分析；如需 React TSX 复用方案请切换至「🌐 H5 页面」分析。"
+            )
 
         # 为每个区域裁图落盘
         region_crops: dict[str, np.ndarray | None] = {}
@@ -650,6 +847,7 @@ def match_prototype_image(
                 r,
                 store=target_store,
                 catalog=catalog,
+                platform=resolved_platform,
                 kb_search_fn=kb_search_fn,
                 top_k=3,
             )
@@ -670,6 +868,7 @@ def match_prototype_image(
                         crop_img=region_crops.get(r.region_id),
                         candidates=region_candidates.get(r.region_id, []),
                         store=target_store,
+                        platform=resolved_platform,
                         verify_visual=verify_visual,
                     )
                 except Exception as exc:
@@ -692,6 +891,7 @@ def match_prototype_image(
                         region_crops.get(r.region_id),
                         region_candidates.get(r.region_id, []),
                         target_store,
+                        platform=resolved_platform,
                         verify_visual=verify_visual,
                     ): r
                     for r in regions
@@ -719,6 +919,9 @@ def match_prototype_image(
 
     report = PrototypeMatchReport(
         run_id=run_id,
+        platform=resolved_platform,
+        detected_page_type=detected_page_type,  # type: ignore[arg-type]
+        page_type_reason=page_type_reason,
         prototype_image_rel_path=proto_rel,
         prototype_width=int(w),
         prototype_height=int(h),

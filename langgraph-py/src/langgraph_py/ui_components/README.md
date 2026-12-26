@@ -1,65 +1,69 @@
-# `ui_components` — 公司 React 组件库抓取与原型图视觉识别模块
+# `ui_components` — 公司 UI 组件库视觉识别模块（H5 React 与 鸿蒙原生完全隔离）
 
-> **定位**：面向公司在线 Dumi React 组件库文档站（`React Mobile` 17 个 + `React MY` 8 个 = 25 个 H5 UI 组件），自动采集组件描述、Demo 源码、完整 Props API 表格及 2x 示例截图（含弹窗/弹层自动点击展开态），提供**原型图 → 区域拆解 → 候选召回 → 图对图视觉核验 → 严格 Props 校验与 TSX 代码生成**能力，并以松耦合方式无缝挂载到 `dev_kb` 的 **MCP Server / Web Chat 页面 / LangGraph Agent**。
+> **核心原则**：**H5（React）与鸿蒙原生（HarmonyOS Next / ArkUI）是两套完全独立的技术栈**，在物理目录、知识库分库、MCP 工具、Web 画廊接口及原型图分析管线上均**严格隔离**，并在原型识别 Step 1 自动判别页面形态（`h5_web` / `harmony_native` / `mobile_generic`），发现跨端误选时主动预警。
 
 ---
 
-## 1. 核心工作流
+## 1. H5 与 鸿蒙 双轨隔离架构
+
+| 维度 | 🌐 H5 页面（React） | 📱 鸿蒙原生页面（HarmonyOS Next / ArkUI） |
+| :--- | :--- | :--- |
+| **物理数据目录** | `data/dev_kb_data/ui_components/` | `data/dev_kb_data/harmony_ui_components/` |
+| **知识库 `kb_id`** | `ui_components` | `harmony_ui_components` |
+| **组件来源** | Dumi 文档站（React Mobile 17 + React MY 8 = 25） | `HarmonyMeetYou` 真机截图 + ArkTS 静态解析（UIKit 18 + SDK 1 = 19） |
+| **独立 MCP 端口** | `8768` (`langgraph_py.ui_components.mcp_server`) | `8769` (`langgraph_py.ui_components.harmony_mcp_server`) |
+| **MCP / Agent 工具** | `list_ui_components` / `get_ui_component_detail` / `search_ui_components` / `match_prototype_image` / `sync_ui_components` | `list_harmony_ui_components` / `get_harmony_ui_component_detail` / `search_harmony_ui_components` / `match_harmony_prototype_image` / `sync_harmony_ui_components` |
+| **Web 接口前缀** | `/api/ui-components/*` | `/api/harmony-ui/*` |
+| **生成代码语言** | React TSX（`@meetyou/react-components` / `@meetyou/react-my`） | ArkTS（`'uikit'` / `'sdk'`） |
+
+---
+
+## 2. 核心工作流（双轨独立）
 
 ```text
-[离线/按需同步]
+[H5 离线同步]
 在线组件文档站 (React Mobile + React MY)
-  └─ Playwright 抓取文档 + 展开 Demo 源码 + 解析 API/Props 表
-  └─ 手机视口 (390x844 @2x) 截静态块图 + 自动点击浮层触发按钮截展开态图
-  └─ VLM 生成视觉外观特征与同义词（SHA-256 缓存，二次同步 0 费用）
-  └─ 落盘 data/dev_kb_data/ui_components/ + 同步写入 dev_kb (kb_id="ui_components")
+  └─ Playwright 抓取文档 + 展开 Demo 源码 + 解析 API/Props 表 + 2x 截图
+  └─ 落盘 data/dev_kb_data/ui_components/ + 写入 dev_kb (kb_id="ui_components")
 
-[在线原型图识别（3 步漏斗）]
-原型图片 (本地路径 / Base64 / Web 上传粘贴)
-  └─ Step 1: VLM 扫描整页拆解 UI 区域与 bbox_1000，OpenCV 裁出高清局部小图
-  └─ Step 2: 融合 VLM 目录路由 + dev_kb 混合检索 + 本地同义词打分，召回 Top-3 候选
-  └─ Step 3: 并发执行图对图核验（红框整页图 + 裁剪图 vs 候选文档示例图）
-             + 严格校验推荐 Props 必须来自真实文档表，自动过滤幻觉 Prop
-  └─ 输出结构化 JSON + Markdown 报告 + 可复制 TSX 代码 + 图对图对照卡片
+[鸿蒙离线同步]
+HarmonyMeetYou 真机示例画廊 + common/uikit & common/sdk .ets 源码
+  └─ harmony_capture.py 通过 hdc 驱动真机自动遍历并裁剪 77 张静态/弹层真机参考图
+  └─ harmony_parser.py 静态解析 @Component/@CustomDialog Props、枚举/联合类型与 Demo
+  └─ harmony_sync.py 生成 VLM 视觉特征（SHA-256 缓存）并落盘 data/dev_kb_data/harmony_ui_components/
+  └─ 写入 dev_kb (kb_id="harmony_ui_components")
+
+[原型图 3 步漏斗识别（H5 与 鸿蒙分别独立运行）]
+  └─ Step 1: 判别页面形态 (h5_web / harmony_native / mobile_generic) + 跨端误选提醒
+             + VLM 拆解 UI 区域与 bbox_1000，OpenCV 裁出局部高清图
+  └─ Step 2: 仅在目标端独立组件目录 + 对应 dev_kb 分库中混合召回 Top-3 候选
+  └─ Step 3: 并发执行图对图核验 + 严格校验 Props 必须来自真实文档/源码，过滤幻觉 Prop
+  └─ 输出对应端别报告（H5 输出 TSX / 鸿蒙输出 ArkTS）
 ```
 
 ---
 
-## 2. 在 Antigravity / Cursor / Claude Code 中通过 MCP 使用
+## 3. 在 Antigravity / Cursor / Claude Code 中通过 MCP 使用
 
-推荐直接启动 `dev_kb` 统一 MCP 服务（已自动挂载 `ui_components` 全部 5 个工具）：
+### 方式 A：统一接入 `dev_kb` MCP（自动暴露 H5 5 工具 + 鸿蒙 5 工具，共 10 个独立工具）
 
 ```bash
 uv run python -m langgraph_py.dev_kb.mcp_server --transport streamable-http --port 8765
 ```
 
-在 IDE 的 MCP 配置中加入：
+### 方式 B：按端别单独启动独立 MCP
 
-```json
-{
-  "mcpServers": {
-    "dev-kb": {
-      "url": "http://127.0.0.1:8765/mcp"
-    }
-  }
-}
+```bash
+# 仅 H5 React 组件识别 MCP（端口 8768）
+uv run python -m langgraph_py.ui_components.mcp_server --transport streamable-http --port 8768
+
+# 仅鸿蒙原生组件识别 MCP（端口 8769）
+uv run python -m langgraph_py.ui_components.harmony_mcp_server --transport streamable-http --port 8769
 ```
-
-*(也可单独运行 `uv run python -m langgraph_py.ui_components.mcp_server --transport streamable-http --port 8768`，只暴露 5 个组件识别工具。)*
-
-### 已暴露的 5 个 MCP 工具
-
-| 工具名 | 作用 | 常用参数 |
-| :--- | :--- | :--- |
-| `list_ui_components` | 列出已抓取的全部 React Mobile / React MY 组件概览 | `section=""`（可选 `react-components` / `react-my`） |
-| `get_ui_component_detail` | 查看单个组件完整 Props 表、视觉特征、Demo 源码与截图清单 | `component_id="react-components/button"` 或 `"NavBar"` |
-| `search_ui_components` | 按外观描述、业务场景或 Prop 名检索组件 | `query="底部操作面板 取消按钮"` |
-| `match_prototype_image` | **核心**：输入原型图本地路径或 Base64，输出逐区域复用判定、核验 Props 与 TSX 代码 | `image_path="/path/to/proto.png"`, `user_hint="重点看按钮和弹窗"` |
-| `sync_ui_components` | 按需从在线文档站重新抓取刷新截图与文档，并同步写入 `dev_kb` | `sections="react-components,react-my"` |
 
 ---
 
-## 3. 在 `dev_kb` 局域网 Web 页面使用
+## 4. 在 `dev_kb` 局域网 Web 页面使用
 
 启动 `dev_kb` Web 应用：
 
@@ -68,17 +72,25 @@ uv run python -m langgraph_py.dev_kb.web_app --port 8080
 ```
 
 打开 `http://127.0.0.1:8080` 后：
-- **上传 / 粘贴原型图识别**：点击输入框左侧 `🖼️ 原型图`，或直接 **`Ctrl+V / Cmd+V` 粘贴截图**、拖拽图片进输入框，按 Enter 即可得到含「原型裁剪图 vs 组件示例图」视觉对照、核验 Props 表和可复制 TSX 代码的完整报告；
-- **浏览公司组件库**：点击左下角 `🧩 组件库 (25)` 打开可视化画廊，可按板块/关键词检索、预览所有示例截图与 Props 表；点击 `↻ 抓取` 可在线刷新文档站。
+- **侧边栏双独立入口**：
+  - `🌐 H5 组件库 (25)` + `↻ 抓取`（对应 `/api/ui-components/*`）
+  - `📱 鸿蒙组件库 (19)` + `↻ 刷新`（对应 `/api/harmony-ui/*`）
+- **上传 / 粘贴原型图双通道切换**：粘贴或上传原型图后，在预览栏直接点击切换 **`🌐 H5 页面 (React)`** 或 **`📱 鸿蒙原生 (ArkUI)`**，分别请求对应独立分析通道，报告顶部会明确展示**页面形态判别**与跨端提醒。
 
 ---
 
-## 4. 命令行 CLI 速查
+## 5. 命令行 CLI 速查
 
 ```bash
-# 全量抓取 React Mobile (17) + React MY (8) 组件、截图与视觉描述
+# ── H5 React ──
 uv run python -m langgraph_py.ui_components.mcp_server --sync
+uv run python -m langgraph_py.ui_components.mcp_server --match /path/to/h5_proto.png --hint "重点看按钮和弹窗"
 
-# 直接在命令行识别一张原型截图并打印 Markdown 报告
-uv run python -m langgraph_py.ui_components.mcp_server --match /path/to/prototype.png --hint "重点看导航栏和按钮"
+# ── 鸿蒙原生 (HarmonyOS Next) ──
+# 1) 驱动已连接鸿蒙真机重截组件画廊参考图
+uv run python -m langgraph_py.ui_components.harmony_capture
+# 2) 解析 ArkTS 源码 Props/Demo + 生成 VLM 视觉描述 + 写入独立目录与 harmony_ui_components 分库
+uv run python -m langgraph_py.ui_components.harmony_sync --index-dev-kb
+# 3) 命令行识别鸿蒙原生原型图并打印 ArkTS 报告
+uv run python -m langgraph_py.ui_components.harmony_mcp_server --match /path/to/harmony_proto.png --hint "重点看标题栏、弹窗和按钮"
 ```

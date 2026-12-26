@@ -13,7 +13,9 @@ from .models import CatalogSnapshot, ComponentSpec, PrototypeMatchReport, utc_no
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_UI_COMPONENTS_DIR = _PROJECT_ROOT / "data" / "dev_kb_data" / "ui_components"
+DEFAULT_HARMONY_UI_COMPONENTS_DIR = _PROJECT_ROOT / "data" / "dev_kb_data" / "harmony_ui_components"
 DEFAULT_UI_COMPONENTS_KB_ID = "ui_components"
+DEFAULT_HARMONY_UI_COMPONENTS_KB_ID = "harmony_ui_components"
 DEFAULT_DOCS_BASE_URL = "https://static.seeyouyima.com/meetyou-react-packages/index.html"
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_-]+|[\u4e00-\u9fff]{1,4}")
@@ -29,15 +31,20 @@ def sha256_text(text: str) -> str:
 
 def render_component_markdown(spec: ComponentSpec) -> str:
     """将组件结构化定义渲染为适合 `dev_kb`（`doc_chunking`）切片与检索的 Markdown 文档。"""
+    is_harmony = spec.platform == "harmony"
+    pkg_label = "所属 HAR 模块" if is_harmony else "NPM 包名"
+    doc_label = "源码路径" if is_harmony else "在线文档"
+    code_fence = "arkts" if is_harmony else "tsx"
     lines = [
         f"# {spec.display_title}（`{spec.name}`）",
         "",
         f"- **组件 ID**: `{spec.component_id}`",
+        f"- **目标平台**: {'HarmonyOS Next (ArkTS / ArkUI)' if is_harmony else 'React H5'}",
         f"- **所属板块**: {spec.section_label} / {spec.category or 'General'}",
-        f"- **NPM 包名**: `{spec.package_name}`",
+        f"- **{pkg_label}**: `{spec.package_name}`",
         f"- **导入语句**: `{spec.import_statement or f'import {{ {spec.name} }} from {spec.package_name!r};'}`",
         f"- **组件形态**: {'交互浮层/弹窗类组件（触发后弹出）' if spec.is_overlay else '页面内嵌展示/交互组件'}",
-        f"- **在线文档**: {spec.doc_url}",
+        f"- **{doc_label}**: {spec.doc_url}",
     ]
     if spec.demo_url:
         lines.append(f"- **Demo 模拟器**: {spec.demo_url}")
@@ -98,7 +105,7 @@ def render_component_markdown(spec: ComponentSpec) -> str:
             if demo.screenshot_path:
                 lines.append(f"\n- 对应示例截图：`{demo.screenshot_path}`")
             if demo.code:
-                lines.extend(["", "```tsx", demo.code.strip(), "```"])
+                lines.extend(["", f"```{code_fence}", demo.code.strip(), "```"])
             lines.append("")
 
     return "\n".join(lines).strip() + "\n"
@@ -117,11 +124,18 @@ def _tokenize(text: str) -> set[str]:
 
 
 class ComponentCatalogStore:
-    """管理 `data/dev_kb_data/ui_components/` 下的目录、截图、Markdown 与运行记录。"""
+    """管理独立组件库数据目录（H5 默认 `data/dev_kb_data/ui_components/`，鸿蒙默认 `data/dev_kb_data/harmony_ui_components/`）。"""
 
-    def __init__(self, root_dir: str | Path | None = None) -> None:
-        env_dir = os.getenv("UI_COMPONENTS_DIR", "").strip()
-        target = Path(root_dir) if root_dir else (Path(env_dir) if env_dir else DEFAULT_UI_COMPONENTS_DIR)
+    def __init__(self, root_dir: str | Path | None = None, *, platform: str = "react") -> None:
+        self.platform = "harmony" if (platform or "").strip().lower() == "harmony" else "react"
+        if root_dir:
+            target = Path(root_dir)
+        elif self.platform == "harmony":
+            env_hm = os.getenv("HARMONY_UI_COMPONENTS_DIR", "").strip()
+            target = Path(env_hm) if env_hm else DEFAULT_HARMONY_UI_COMPONENTS_DIR
+        else:
+            env_dir = os.getenv("UI_COMPONENTS_DIR", "").strip()
+            target = Path(env_dir) if env_dir else DEFAULT_UI_COMPONENTS_DIR
         if not target.is_absolute():
             target = (_PROJECT_ROOT / target).resolve()
         self.root = target
@@ -228,10 +242,14 @@ class ComponentCatalogStore:
         *,
         top_k: int = 5,
         section: str = "",
+        platform: str = "",
         catalog: CatalogSnapshot | None = None,
     ) -> list[tuple[ComponentSpec, float]]:
         snap = catalog or self.load_catalog()
         comps = snap.components
+        if platform and platform.strip().lower() in ("react", "harmony"):
+            plat = platform.strip().lower()
+            comps = [c for c in comps if c.platform == plat]
         if section:
             sec = section.strip().lower()
             comps = [c for c in comps if c.section.lower() == sec or c.section_label.lower() == sec]

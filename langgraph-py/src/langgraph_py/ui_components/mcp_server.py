@@ -1,15 +1,15 @@
-"""独立可运行的 UI 组件识别 MCP Server（也可通过 dev_kb MCP 统一暴露）。
+"""独立可运行的 H5 React UI 组件识别 MCP Server（鸿蒙原生请使用 `harmony_mcp_server.py`）。
 
 启动方式：
     # 本机 stdio 模式
     uv run python -m langgraph_py.ui_components.mcp_server
 
-    # 局域网 Streamable HTTP 模式（默认端口 8768，不与 dev_kb 8765 / gitlab_code 8766 / llm_wiki 8767 冲突）
+    # 局域网 Streamable HTTP 模式（默认端口 8768；鸿蒙独立服务默认 8769）
     uv run python -m langgraph_py.ui_components.mcp_server --transport streamable-http --port 8768
 
-    # 命令行快速同步组件站或识别原型图
+    # 命令行快速同步 H5 React 组件站或识别 H5 原型图
     uv run python -m langgraph_py.ui_components.mcp_server --sync
-    uv run python -m langgraph_py.ui_components.mcp_server --match /path/to/prototype.png
+    uv run python -m langgraph_py.ui_components.mcp_server --match /path/to/h5_prototype.png
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ def create_ui_components_mcp_server(
     port: int = 8768,
     stateless_http: bool = True,
 ) -> FastMCP:
-    """构建独立的 UI 组件识别 FastMCP 服务。"""
-    store = ComponentCatalogStore(root_dir=root_dir)
+    """构建独立的 H5 React UI 组件识别 FastMCP 服务。"""
+    store = ComponentCatalogStore(root_dir=root_dir, platform="react")
     security = (
         TransportSecuritySettings(enable_dns_rebinding_protection=False)
         if host not in ("127.0.0.1", "localhost", "::1")
@@ -42,7 +42,7 @@ def create_ui_components_mcp_server(
     )
     mcp = FastMCP(
         "ui-components",
-        instructions="公司 React 组件库检索与原型图视觉识别服务（示例图视觉核验 + 文档 Props 严格校验）。",
+        instructions="公司 H5 React 组件库（React Mobile / React MY）检索与 H5 原型图视觉识别服务，不处理鸿蒙原生组件。",
         host=host,
         port=port,
         stateless_http=stateless_http,
@@ -53,7 +53,7 @@ def create_ui_components_mcp_server(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="UI 组件库抓取与原型图识别 MCP Server / CLI")
+    parser = argparse.ArgumentParser(description="H5 React UI 组件库抓取与原型图识别 MCP Server / CLI")
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http", "sse"),
@@ -61,14 +61,14 @@ def main() -> None:
     )
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=8768)
-    parser.add_argument("--root-dir", default=None, help="组件数据目录（默认 data/dev_kb_data/ui_components）")
-    parser.add_argument("--sync", action="store_true", help="立即执行一次组件文档站全量抓取（不启动 MCP 服务）")
+    parser.add_argument("--root-dir", default=None, help="H5 组件数据目录（默认 data/dev_kb_data/ui_components）")
+    parser.add_argument("--sync", action="store_true", help="立即执行一次 H5 React 组件文档站全量抓取（不启动 MCP 服务）")
     parser.add_argument("--no-vision-caption", action="store_true", help="抓取时跳过视觉描述生成")
-    parser.add_argument("--match", default=None, help="对指定本地原型图片执行一次组件复用识别并打印 Markdown 报告")
+    parser.add_argument("--match", default=None, help="对指定本地 H5 原型图片执行一次 React 组件复用识别并打印 Markdown 报告")
     parser.add_argument("--hint", default="", help="配合 --match 使用的关注提示")
     args = parser.parse_args()
 
-    store = ComponentCatalogStore(root_dir=args.root_dir)
+    store = ComponentCatalogStore(root_dir=args.root_dir, platform="react")
 
     if args.sync:
         rep = crawl_component_site(
@@ -84,6 +84,7 @@ def main() -> None:
         report = match_prototype_image(
             image_path=args.match,
             store=store,
+            platform="react",
             user_hint=args.hint,
         )
         print(report.to_markdown())

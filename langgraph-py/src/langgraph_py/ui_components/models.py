@@ -46,11 +46,12 @@ class ComponentScreenshot(BaseModel):
 
 
 class ComponentSpec(BaseModel):
-    """单个组件的结构化知识条目。"""
+    """单个组件的结构化知识条目（兼容 React H5 与 HarmonyOS ArkUI 双端）。"""
 
-    component_id: str  # 唯一键，如 react-components/button
-    section: str  # react-components | react-my
-    section_label: str  # React Mobile | React MY
+    component_id: str  # 唯一键，如 react-components/button 或 harmony-uikit/my-button
+    platform: Literal["react", "harmony"] = "react"  # 目标端别，默认 react 保持历史快照兼容
+    section: str  # react-components | react-my | harmony-uikit | harmony-sdk
+    section_label: str  # React Mobile | React MY | Harmony UIKit | Harmony SDK
     category: str = ""  # General | Basic | Data | Feedback | Business
     slug: str  # button | switch | nav-bar ...
     name: str  # 组件导出名，如 Button / NavBar
@@ -225,6 +226,9 @@ class PrototypeMatchReport(BaseModel):
     """整张原型图的完整组件识别与复用报告。"""
 
     run_id: str
+    platform: str = "react"
+    detected_page_type: Literal["h5_web", "harmony_native", "mobile_generic", "unknown"] = "unknown"
+    page_type_reason: str = ""
     created_at: str = Field(default_factory=utc_now_iso)
     prototype_image_rel_path: str = ""
     prototype_width: int = 0
@@ -240,18 +244,33 @@ class PrototypeMatchReport(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
     def to_markdown(self, asset_url_prefix: str = "") -> str:
-        """渲染成面向研发实战的 Markdown 报告（同时适用于 MCP 与 Web UI）。"""
+        """渲染成面向研发实战的 Markdown 报告（同时适用于 MCP 与 Web UI，兼容 React TSX 与 Harmony ArkTS）。"""
         reusable = self.direct_reuse_count + self.reuse_with_customization_count
         ratio = f"{(reusable / self.total_regions * 100):.0f}%" if self.total_regions else "0%"
+        is_harmony = self.platform == "harmony"
+        title = "## 鸿蒙原生 ArkUI 原型图组件复用识别报告" if is_harmony else "## H5 React 原型图组件复用识别报告"
+        pkg_header = "模块" if is_harmony else "包名"
+        code_fence = "arkts" if is_harmony else "tsx"
+        page_type_labels = {
+            "h5_web": "🌐 H5 Web 页面",
+            "harmony_native": "📱 鸿蒙原生页面",
+            "mobile_generic": "📲 通用移动端原型（H5 / 原生均可实现）",
+            "unknown": "未判别",
+        }
         lines = [
-            "## 原型图组件复用识别报告",
+            title,
             "",
-            f"- **检测区域数**：{self.total_regions} 个 | "
+            f"- **分析目标端别**：{'📱 HarmonyOS 原生 (ArkTS / UIKit)' if is_harmony else '🌐 H5 页面 (React / TSX)'} | "
+            f"**检测区域数**：{self.total_regions} 个 | "
             f"**可直接复用**：{self.direct_reuse_count} | "
             f"**微调可复用**：{self.reuse_with_customization_count} | "
             f"**建议自研**：{self.custom_build_count}（可复用率 **{ratio}**）",
             f"- **组件库规模**：{self.catalog_component_count} 个已入库组件 | **视觉模型**：`{self.vision_model or 'N/A'}`",
         ]
+        if self.detected_page_type and self.detected_page_type != "unknown":
+            pt_label = page_type_labels.get(self.detected_page_type, self.detected_page_type)
+            reason_suffix = f"（{self.page_type_reason}）" if self.page_type_reason else ""
+            lines.append(f"- **页面形态判别**：{pt_label}{reason_suffix}")
         if self.user_hint:
             lines.append(f"- **关注重点**：{self.user_hint}")
         if self.warnings:
@@ -268,7 +287,7 @@ class PrototypeMatchReport(BaseModel):
         }
 
         lines.append("\n### 总览清单\n")
-        lines.append("| 区域 | 原型元素 | 判定 | 推荐组件 | 包名 | 置信度 |")
+        lines.append(f"| 区域 | 原型元素 | 判定 | 推荐组件 | {pkg_header} | 置信度 |")
         lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
         for m in self.matches:
             comp_col = (
@@ -319,7 +338,7 @@ class PrototypeMatchReport(BaseModel):
                     )
 
                 if m.jsx_snippet:
-                    lines.append(f"\n```tsx\n{m.jsx_snippet.strip()}\n```")
+                    lines.append(f"\n```{code_fence}\n{m.jsx_snippet.strip()}\n```")
 
                 if m.matched_screenshots and asset_url_prefix:
                     shots = ", ".join(f"{asset_url_prefix}/{s.lstrip('/')}" for s in m.matched_screenshots)

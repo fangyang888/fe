@@ -10,7 +10,7 @@ import {
 } from './likely32Tracker';
 import type {TrackerRow} from './likely32Tracker';
 import {parseTrackerCache, serializeTrackerCache, trackerFingerprint} from './likely32TrackerCache';
-import {buildLikely32Lab, createFeatureTracker, features, parseLabHistory} from './likely32Lab';
+import {createFeatureTracker, features, parseLabHistory} from './likely32Lab';
 import {
   createVectorState,
   deoverlapVectorPrediction,
@@ -27,12 +27,12 @@ const row = (No: number, hit: boolean, warmupReady = true, year = 2026): Tracker
   No,
   special: 1,
   picks: {
-    mid20NoSpec: hit ? [1] : [2],
-    mid15Deov: hit ? [1] : [2],
-    dualBlend: hit ? [1] : [2],
-    deoverlapVec: hit ? [1] : [2],
+    vecBoostU12: hit ? [1] : [2],
+    mid15U12: hit ? [1] : [2],
+    pureMultiVec: hit ? [1] : [2],
+    zodiacA6Vec: hit ? [1] : [2],
   },
-  hits: {mid20NoSpec: hit, mid15Deov: hit, dualBlend: hit, deoverlapVec: hit},
+  hits: {vecBoostU12: hit, mid15U12: hit, pureMultiVec: hit, zodiacA6Vec: hit},
   warmupReady,
 });
 
@@ -51,25 +51,25 @@ function fixture(count: number) {
 
 describe('tracker consecutive misses and hits', () => {
   it('marks closed and ongoing miss runs and resets on a hit', () => {
-    const s = missStreaks([row(1, false), row(2, false), row(3, true), row(4, false), row(5, false), row(6, false)], 'deoverlapVec');
+    const s = missStreaks([row(1, false), row(2, false), row(3, true), row(4, false), row(5, false), row(6, false)], 'zodiacA6Vec');
     expect(s.current).toBe(3);
     expect(s.longest).toBe(3);
     expect(s.runs.map(r => [r.from.No, r.through.No, r.length, r.ongoing])).toEqual([[1, 2, 2, false], [4, 6, 3, true]]);
     expect(s.byIssue['2026-5']).toBe(2);
     expect(s.byIssue['2026-3']).toBe(0);
-    expect(missStreaks([row(1, false), row(2, true)], 'deoverlapVec').runs).toHaveLength(0);
+    expect(missStreaks([row(1, false), row(2, true)], 'zodiacA6Vec').runs).toHaveLength(0);
   });
 
   it('excludes warmup, breaks on missing periods, and handles year boundaries', () => {
     const rows = [row(1, false, false), row(2, false, false), row(3, false), row(4, true), row(6, false), row(7, false)];
-    expect(missStreaks(rows, 'dualBlend').runs.map(r => r.from.No)).toEqual([6]);
-    expect(trackerStats(rows, 'dualBlend')).toEqual({count: 4, hits: 1});
-    expect(missStreaks([row(1, false), row(3, false)], 'deoverlapVec').longest).toBe(1);
-    expect(missStreaks([row(365, false, true, 2025), row(1, false)], 'deoverlapVec').current).toBe(2);
+    expect(missStreaks(rows, 'pureMultiVec').runs.map(r => r.from.No)).toEqual([6]);
+    expect(trackerStats(rows, 'pureMultiVec')).toEqual({count: 4, hits: 1});
+    expect(missStreaks([row(1, false), row(3, false)], 'zodiacA6Vec').longest).toBe(1);
+    expect(missStreaks([row(365, false, true, 2025), row(1, false)], 'zodiacA6Vec').current).toBe(2);
   });
 
   it('tracks hit streaks and supports 23-number truncation cleanly', () => {
-    const s = hitStreaks([row(1, true), row(2, true), row(3, false), row(4, true), row(5, true), row(6, true)], 'mid15Deov');
+    const s = hitStreaks([row(1, true), row(2, true), row(3, false), row(4, true), row(5, true), row(6, true)], 'mid15U12');
     expect(s.current).toBe(3);
     expect(s.longest).toBe(3);
     expect(s.runs.map(r => [r.from.No, r.through.No, r.length, r.ongoing])).toEqual([[1, 2, 2, false], [4, 6, 3, true]]);
@@ -79,16 +79,16 @@ describe('tracker consecutive misses and hits', () => {
       No: 10,
       special: 25,
       picks: {
-        mid20NoSpec: Array.from({length: 32}, (_, i) => i + 1),
-        mid15Deov: Array.from({length: 32}, (_, i) => i + 1),
-        dualBlend: Array.from({length: 32}, (_, i) => i + 1),
-        deoverlapVec: Array.from({length: 32}, (_, i) => i + 1),
+        vecBoostU12: Array.from({length: 32}, (_, i) => i + 1),
+        mid15U12: Array.from({length: 32}, (_, i) => i + 1),
+        pureMultiVec: Array.from({length: 32}, (_, i) => i + 1),
+        zodiacA6Vec: Array.from({length: 32}, (_, i) => i + 1),
       },
-      hits: {mid20NoSpec: true, mid15Deov: true, dualBlend: true, deoverlapVec: true},
+      hits: {vecBoostU12: true, mid15U12: true, pureMultiVec: true, zodiacA6Vec: true},
       warmupReady: true,
     };
-    expect(rowHitForPickCount(rankRow, 'mid20NoSpec', 32)).toBe(true);
-    expect(rowHitForPickCount(rankRow, 'mid20NoSpec', 23)).toBe(false);
+    expect(rowHitForPickCount(rankRow, 'vecBoostU12', 32)).toBe(true);
+    expect(rowHitForPickCount(rankRow, 'vecBoostU12', 23)).toBe(false);
   });
 });
 
@@ -114,16 +114,13 @@ describe('upgraded tracker engine, causality, and gap tolerance', () => {
     }
   });
 
-  it('matches Lab mid20NoSpec bit-for-bit and preserves strict causality when future draws are appended', () => {
-    const raw = fixture(160);
-    const prefix = buildLikely32Tracker(raw.slice(0, 145));
+  it('preserves strict causality across all 4 upgraded schemes (including active U12 + 85-dim Ridge + A6)', () => {
+    const raw = fixture(290);
+    const prefix = buildLikely32Tracker(raw.slice(0, 275));
     const full = buildLikely32Tracker(raw);
-    const lab = buildLikely32Lab(raw);
 
     expect(full.rows.slice(0, prefix.rows.length)).toEqual(prefix.rows);
     expect(full.rows[prefix.rows.length].picks).toEqual(prefix.current.picks);
-    expect(full.current.picks.mid20NoSpec).toEqual(lab.current.picks.mid20NoSpec);
-    expect(full.rows.map(r => r.picks.mid20NoSpec)).toEqual(lab.rows.map(r => r.picks.mid20NoSpec));
 
     for (const r of full.rows) {
       for (const m of TRACKER_MODELS) {
@@ -165,7 +162,7 @@ describe('compact versioned tracker cache', () => {
     const updated = await trackerFingerprint(raw, 'worker-v3');
     expect(parseTrackerCache(serialized, updated.fingerprint, history)).toBeNull();
     const damaged = JSON.parse(serialized);
-    damaged.result.rows[0].picks.deoverlapVec[0] = damaged.result.rows[0].picks.deoverlapVec[1];
+    damaged.result.rows[0].picks.zodiacA6Vec[0] = damaged.result.rows[0].picks.zodiacA6Vec[1];
     expect(parseTrackerCache(JSON.stringify(damaged), fingerprint, history)).toBeNull();
     expect(parseTrackerCache('{broken', fingerprint, history)).toBeNull();
     expect(parseTrackerCache(null, fingerprint, history)).toBeNull();

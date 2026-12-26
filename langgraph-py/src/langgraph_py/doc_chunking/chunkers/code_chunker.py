@@ -35,6 +35,8 @@ LANGUAGE_ALIAS_MAP: dict[str, Language] = {
     "ts": Language.TS,
     "typescript": Language.TS,
     "tsx": Language.TS,
+    "ets": Language.TS,
+    "arkts": Language.TS,
     "java": Language.JAVA,
     "go": Language.GO,
     "golang": Language.GO,

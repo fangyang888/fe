@@ -96,6 +96,7 @@ def create_dev_kb_tools(
     wiki_dir: str | Path | None = None,
     include_ui_component_tools: bool = True,
     ui_components_dir: str | Path | None = None,
+    harmony_ui_components_dir: str | Path | None = None,
     ui_vision_client: Any = None,
 ) -> list[BaseTool]:
     """创建绑定到 `data/dev_kb_data/` 的 5 个标准 LangGraph Agent 工具。
@@ -314,62 +315,83 @@ def create_dev_kb_tools(
         except ImportError:
             pass
 
-    # 可选松耦合挂载独立包 `ui_components` 的组件库检索与原型图视觉识别工具
+    # 可选松耦合挂载独立包 `ui_components`：H5 React 与 HarmonyOS 原生彻底分目录、分库、分工具
     if include_ui_component_tools:
         try:
             from langgraph_py.ui_components import (
+                DEFAULT_HARMONY_UI_COMPONENTS_KB_ID,
                 DEFAULT_UI_COMPONENTS_KB_ID,
+                create_harmony_ui_component_langchain_tools,
                 create_ui_component_langchain_tools,
             )
 
-            resolved_ui_dir = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+            resolved_h5_dir = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
+            resolved_hm_dir = (
+                Path(harmony_ui_components_dir)
+                if harmony_ui_components_dir
+                else (resolved_dir / "harmony_ui_components")
+            )
 
-            def _search_ui_kb_agent(query: str, top_k: int) -> list[str]:
-                with tool_lock:
-                    try:
-                        if kb_acquire is not None:
-                            with kb_acquire() as dev_kb:
-                                res = dev_kb.search(
-                                    query=query,
-                                    kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
-                                    top_k=top_k,
-                                    search_mode="hybrid",
-                                )
-                        else:
-                            with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
-                                res = dev_kb.search(
-                                    query=query,
-                                    kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
-                                    top_k=top_k,
-                                    search_mode="hybrid",
-                                )
-                        cids: list[str] = []
-                        for hit in res.hits:
-                            src = Path(str(hit.source_id or "")).stem
-                            cid = src.replace("__", "/") if "__" in src else src
-                            if cid and cid not in cids:
-                                cids.append(cid)
-                        return cids
-                    except Exception:
-                        return []
+            def _make_agent_kb_search(target_kb: str):
+                def _search(query: str, top_k: int) -> list[str]:
+                    with tool_lock:
+                        try:
+                            if kb_acquire is not None:
+                                with kb_acquire() as dev_kb:
+                                    res = dev_kb.search(
+                                        query=query,
+                                        kb_ids=[target_kb],
+                                        top_k=top_k,
+                                        search_mode="hybrid",
+                                    )
+                            else:
+                                with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
+                                    res = dev_kb.search(
+                                        query=query,
+                                        kb_ids=[target_kb],
+                                        top_k=top_k,
+                                        search_mode="hybrid",
+                                    )
+                            cids: list[str] = []
+                            for hit in res.hits:
+                                src = Path(str(hit.source_id or "")).stem
+                                cid = src.replace("__", "/") if "__" in src else src
+                                if cid and cid not in cids:
+                                    cids.append(cid)
+                            return cids
+                        except Exception:
+                            return []
 
-            def _index_ui_file_agent(md_path: Path) -> None:
-                with tool_lock:
-                    try:
-                        if kb_acquire is not None:
-                            with kb_acquire() as dev_kb:
-                                dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
-                        else:
-                            with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
-                                dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
-                    except Exception:
-                        pass
+                return _search
+
+            def _make_agent_kb_indexer(target_kb: str):
+                def _index(md_path: Path) -> None:
+                    with tool_lock:
+                        try:
+                            if kb_acquire is not None:
+                                with kb_acquire() as dev_kb:
+                                    dev_kb.kb.add_file(kb_id=target_kb, file_path=md_path)
+                            else:
+                                with DevKnowledgeBase(storage_dir=resolved_dir, kb_kwargs=extra_kwargs) as dev_kb:
+                                    dev_kb.kb.add_file(kb_id=target_kb, file_path=md_path)
+                        except Exception:
+                            pass
+
+                return _index
 
             tools.extend(
                 create_ui_component_langchain_tools(
-                    root_dir=resolved_ui_dir,
-                    kb_search_fn=_search_ui_kb_agent,
-                    on_markdown_written=_index_ui_file_agent,
+                    root_dir=resolved_h5_dir,
+                    kb_search_fn=_make_agent_kb_search(DEFAULT_UI_COMPONENTS_KB_ID),
+                    on_markdown_written=_make_agent_kb_indexer(DEFAULT_UI_COMPONENTS_KB_ID),
+                    vision_client=ui_vision_client,
+                )
+            )
+            tools.extend(
+                create_harmony_ui_component_langchain_tools(
+                    root_dir=resolved_hm_dir,
+                    kb_search_fn=_make_agent_kb_search(DEFAULT_HARMONY_UI_COMPONENTS_KB_ID),
+                    on_markdown_written=_make_agent_kb_indexer(DEFAULT_HARMONY_UI_COMPONENTS_KB_ID),
                     vision_client=ui_vision_client,
                 )
             )
@@ -411,6 +433,7 @@ def build_dev_kb_agent(
     wiki_dir: str | Path | None = None,
     include_ui_component_tools: bool = True,
     ui_components_dir: str | Path | None = None,
+    harmony_ui_components_dir: str | Path | None = None,
     ui_vision_client: Any = None,
 ) -> Any:
     """构建并编译 `dev_kb` 专属 LangGraph Agent（CompiledStateGraph）。
@@ -433,6 +456,7 @@ def build_dev_kb_agent(
         wiki_dir=wiki_dir,
         include_ui_component_tools=include_ui_component_tools,
         ui_components_dir=ui_components_dir,
+        harmony_ui_components_dir=harmony_ui_components_dir,
         ui_vision_client=ui_vision_client,
     )
 

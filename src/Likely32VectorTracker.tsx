@@ -15,28 +15,28 @@ const schemes: ReadonlyArray<{
   description: string;
 }> = [
   {
-    key: 'mid20NoSpec',
-    name: '中频特码去重',
-    label: '主力 · 原样保留',
-    description: '近20期出现次数离均值距离＋0.5×特码次数排序，原版向量近邻与遗漏破平。',
+    key: 'vecBoostU12',
+    name: '中频15＋12公式 · 向量增强',
+    label: '主力 · 32码顶配',
+    description: '中频15（含近3期热球扣分）＋12均匀公式＋前2期冷镜像＋85维双向量去相关＋A6最弱2肖单边轻杀。',
   },
   {
-    key: 'mid15Deov',
-    name: '15期中频去重',
-    label: '替代 Qwen 融合门槛',
-    description: '近15期出现次数离均值距离＋0.75×特码次数排序，去重叠向量与遗漏破平，全本地计算。',
+    key: 'mid15U12',
+    name: '中频15＋12均匀公式',
+    label: '极简双核 · 高胜率',
+    description: '近15期中频特码去重与12条干净满值域均匀公式直接融合，逻辑极简、跨年稳健。',
   },
   {
-    key: 'dualBlend',
-    name: '中频＋去重叠融合',
-    label: '替代向量历史学习',
-    description: '65% 中频去重排名＋35% 去重叠纯向量排名连续融合，彻底摆脱旧原规则4码限制。',
+    key: 'pureMultiVec',
+    name: '0公式多维融合',
+    label: '0 公式最强 · 零锚点',
+    description: '不用任何公式：C6双窗中频＋A6/A3生肖余弦向量＋H1半头＋C6半波连续融合，4年连错极短。',
   },
   {
-    key: 'deoverlapVec',
-    name: '去重叠纯向量',
-    label: '替代原向量方案',
-    description: '343维状态最小滞后40期消除窗口重叠，80个近邻直接对49码全排序。',
+    key: 'zodiacA6Vec',
+    name: '0公式 A6 生肖纯向量',
+    label: '纯向量对照 · 替换旧向量',
+    description: '跨年三窗（12/24/36期）12生肖空间去重叠余弦检索，Borda秩共识直排49码，彻底替代稀疏49球旧向量。',
   },
 ];
 
@@ -272,7 +272,7 @@ export default function Likely32VectorTracker() {
     <header className="v32-header">
       <div>
         <h1>双向量方案追踪</h1>
-        <p>已保留最强「中频特码去重」，并将原 Qwen 门槛、向量历史学习、原向量替换为 3 套无枷锁纯本地升级方案。</p>
+        <p>全面升级为 4 套纯本地因果方案：主力「中频15＋12公式·向量增强」与极简双核，搭配「0公式多维融合」与「A6生肖纯向量」对照。</p>
       </div>
       <nav aria-label="页面操作">
         <div className="v32-toggle" role="group" aria-label="选码数量切换">

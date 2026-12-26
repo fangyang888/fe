@@ -310,6 +310,7 @@ def create_dev_kb_web_app(
     wiki_dir: str | Path | None = None,
     wiki_llm_fn: Any = None,
     ui_components_dir: str | Path | None = None,
+    harmony_ui_components_dir: str | Path | None = None,
     ui_vision_client: Any = None,
 ) -> Starlette:
     """构建 dev_kb 局域网演示 Chat Web 应用（Starlette ASGI）。"""
@@ -330,6 +331,8 @@ def create_dev_kb_web_app(
         extra_agent_kwargs["wiki_dir"] = wiki_dir
     if ui_components_dir is not None and "ui_components_dir" not in extra_agent_kwargs:
         extra_agent_kwargs["ui_components_dir"] = ui_components_dir
+    if harmony_ui_components_dir is not None and "harmony_ui_components_dir" not in extra_agent_kwargs:
+        extra_agent_kwargs["harmony_ui_components_dir"] = harmony_ui_components_dir
     if ui_vision_client is not None and "ui_vision_client" not in extra_agent_kwargs:
         extra_agent_kwargs["ui_vision_client"] = ui_vision_client
 
@@ -357,7 +360,20 @@ def create_dev_kb_web_app(
             from langgraph_py.ui_components import ComponentCatalogStore
 
             target = Path(ui_components_dir) if ui_components_dir else (resolved_dir / "ui_components")
-            return ComponentCatalogStore(root_dir=target)
+            return ComponentCatalogStore(root_dir=target, platform="react")
+        except ImportError:
+            return None
+
+    def _get_harmony_ui_store() -> Any | None:
+        try:
+            from langgraph_py.ui_components import ComponentCatalogStore
+
+            target = (
+                Path(harmony_ui_components_dir)
+                if harmony_ui_components_dir
+                else (resolved_dir / "harmony_ui_components")
+            )
+            return ComponentCatalogStore(root_dir=target, platform="harmony")
         except ImportError:
             return None
 
@@ -424,6 +440,17 @@ def create_dev_kb_web_app(
                 ui_components_updated_at = cat.updated_at if cat.components else ""
             except Exception:
                 pass
+        harmony_store = _get_harmony_ui_store()
+        harmony_ui_enabled = harmony_store is not None
+        harmony_ui_component_count = 0
+        harmony_ui_updated_at = ""
+        if harmony_store is not None:
+            try:
+                hm_cat = harmony_store.load_catalog()
+                harmony_ui_component_count = len(hm_cat.components)
+                harmony_ui_updated_at = hm_cat.updated_at if hm_cat.components else ""
+            except Exception:
+                pass
         return JSONResponse(
             {
                 "storage_dir": str(resolved_dir.resolve()),
@@ -439,6 +466,9 @@ def create_dev_kb_web_app(
                 "ui_components_enabled": ui_components_enabled,
                 "ui_component_count": ui_component_count,
                 "ui_components_updated_at": ui_components_updated_at,
+                "harmony_ui_enabled": harmony_ui_enabled,
+                "harmony_ui_component_count": harmony_ui_component_count,
+                "harmony_ui_updated_at": harmony_ui_updated_at,
             }
         )
 
@@ -941,17 +971,17 @@ def create_dev_kb_web_app(
         except Exception as exc:
             return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
-    async def api_ui_catalog(_request: Request) -> JSONResponse:
-        ui_store = _get_ui_store()
-        if ui_store is None:
-            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
-        catalog = await asyncio.to_thread(ui_store.load_catalog)
+    async def _serve_catalog_for_store(store: Any | None, *, asset_prefix: str, platform_label: str) -> JSONResponse:
+        if store is None:
+            return JSONResponse({"error": f"未安装独立模块 ui_components ({platform_label})"}, status_code=404)
+        catalog = await asyncio.to_thread(store.load_catalog)
         items = []
         for c in catalog.components:
             reps = c.representative_screenshots(limit=2)
             items.append(
                 {
                     "component_id": c.component_id,
+                    "platform": c.platform,
                     "section": c.section,
                     "section_label": c.section_label,
                     "category": c.category,
@@ -968,11 +998,12 @@ def create_dev_kb_web_app(
                     "props_count": len(c.props),
                     "demos_count": len(c.demos),
                     "screenshots_count": len(c.screenshots),
-                    "preview_urls": [f"/api/ui-components/asset/{s.rel_path}" for s in reps],
+                    "preview_urls": [f"{asset_prefix}/{s.rel_path}" for s in reps],
                 }
             )
         return JSONResponse(
             {
+                "platform": store.platform,
                 "base_url": catalog.base_url,
                 "sections": catalog.sections,
                 "updated_at": catalog.updated_at,
@@ -982,19 +1013,24 @@ def create_dev_kb_web_app(
             }
         )
 
-    async def api_ui_component_detail(request: Request) -> JSONResponse:
-        ui_store = _get_ui_store()
-        if ui_store is None:
-            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
-        comp_ref = request.path_params["component_id"].strip()
-        catalog = await asyncio.to_thread(ui_store.load_catalog)
+    async def _serve_component_detail_for_store(
+        store: Any | None,
+        comp_ref: str,
+        *,
+        asset_prefix: str,
+        platform_label: str,
+    ) -> JSONResponse:
+        if store is None:
+            return JSONResponse({"error": f"未安装独立模块 ui_components ({platform_label})"}, status_code=404)
+        catalog = await asyncio.to_thread(store.load_catalog)
         spec = catalog.get(comp_ref)
         if spec is None:
-            return JSONResponse({"error": f"未找到组件: {comp_ref}"}, status_code=404)
+            return JSONResponse({"error": f"未找到 {platform_label} 组件: {comp_ref}"}, status_code=404)
         from langgraph_py.ui_components import render_component_markdown
 
         return JSONResponse(
             {
+                "platform": store.platform,
                 "component": spec.model_dump(),
                 "markdown": render_component_markdown(spec),
                 "screenshot_urls": [
@@ -1002,75 +1038,33 @@ def create_dev_kb_web_app(
                         "screenshot_id": s.screenshot_id,
                         "kind": s.kind,
                         "label": s.label,
-                        "url": f"/api/ui-components/asset/{s.rel_path}",
+                        "url": f"{asset_prefix}/{s.rel_path}",
                     }
                     for s in spec.screenshots
                 ],
             }
         )
 
-    async def api_ui_asset(request: Request) -> FileResponse | JSONResponse:
-        ui_store = _get_ui_store()
-        if ui_store is None:
-            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
-        rel_path = request.path_params["asset_path"].strip()
-        abs_path = ui_store.resolve_asset_path(rel_path)
+    def _serve_asset_for_store(store: Any | None, rel_path: str, *, platform_label: str) -> FileResponse | JSONResponse:
+        if store is None:
+            return JSONResponse({"error": f"未安装独立模块 ui_components ({platform_label})"}, status_code=404)
+        abs_path = store.resolve_asset_path(rel_path)
         if abs_path is None:
             return JSONResponse({"error": "资源不存在或路径非法"}, status_code=404)
         return FileResponse(abs_path, headers={"Cache-Control": "public, max-age=3600"})
 
-    async def api_ui_sync(request: Request) -> JSONResponse:
-        ui_store = _get_ui_store()
-        if ui_store is None:
-            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
-        try:
-            body = await request.json() if (await request.body()) else {}
-        except Exception:
-            body = {}
-        sections = body.get("sections") or ["react-components", "react-my"]
-        if isinstance(sections, str):
-            sections = [s.strip() for s in sections.replace("，", ",").split(",") if s.strip()]
-        enable_vision = bool(body.get("enable_vision_caption", True))
-
-        def _do_ui_sync() -> dict[str, Any]:
-            from langgraph_py.ui_components import DEFAULT_UI_COMPONENTS_KB_ID, crawl_component_site
-
-            lock_warn = {"msg": ""}
-
-            def _index_md(md_path: Path) -> None:
-                if lock_warn["msg"]:
-                    return
-                try:
-                    with manager.acquire() as dev_kb:
-                        dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
-                except Exception as exc:
-                    if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
-                        lock_warn["msg"] = "组件文档与截图已更新，但本地 Milvus 锁被其他服务占用，暂未写入向量索引。"
-                    else:
-                        raise
-
-            rep = crawl_component_site(
-                store=ui_store,
-                sections=sections,
-                enable_vision_caption=enable_vision,
-                on_markdown_written=_index_md,
-            )
-            return {
-                **rep.model_dump(),
-                "summary": rep.summary(),
-                "warning": lock_warn["msg"],
-            }
-
-        try:
-            data = await asyncio.to_thread(_do_ui_sync)
-            return JSONResponse(data)
-        except Exception as exc:
-            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
-
-    async def api_ui_match(request: Request) -> JSONResponse:
-        ui_store = _get_ui_store()
-        if ui_store is None:
-            return JSONResponse({"error": "未安装独立模块 ui_components"}, status_code=404)
+    async def _handle_match_for_store(
+        request: Request,
+        *,
+        store: Any | None,
+        target_platform: str,
+        kb_id: str,
+        asset_prefix: str,
+        turn_prefix: str,
+        platform_label: str,
+    ) -> JSONResponse:
+        if store is None:
+            return JSONResponse({"error": f"未安装独立模块 ui_components ({platform_label})"}, status_code=404)
 
         image_bytes: bytes | None = None
         image_base64: str | None = None
@@ -1110,14 +1104,14 @@ def create_dev_kb_web_app(
             return JSONResponse({"error": "请上传或粘贴原型截图（image / image_base64）"}, status_code=400)
 
         def _do_match() -> dict[str, Any]:
-            from langgraph_py.ui_components import DEFAULT_UI_COMPONENTS_KB_ID, match_prototype_image
+            from langgraph_py.ui_components import match_prototype_image
 
             def _kb_search(query: str, top_k: int) -> list[str]:
                 try:
                     with manager.acquire() as dev_kb:
                         res = dev_kb.search(
                             query=query,
-                            kb_ids=[DEFAULT_UI_COMPONENTS_KB_ID],
+                            kb_ids=[kb_id],
                             top_k=top_k,
                             search_mode="hybrid",
                         )
@@ -1134,18 +1128,19 @@ def create_dev_kb_web_app(
             report = match_prototype_image(
                 image_bytes=image_bytes,
                 image_base64=image_base64,
-                store=ui_store,
+                store=store,
+                platform=target_platform,
                 user_hint=user_hint,
                 max_regions=max_regions,
                 verify_visual=verify_visual,
                 kb_search_fn=_kb_search,
                 vision_client=ui_vision_client,
             )
-            md = report.to_markdown(asset_url_prefix="/api/ui-components/asset")
+            md = report.to_markdown(asset_url_prefix=asset_prefix)
             if thread_id:
-                user_q = f"[原型图组件识别]{' ' + user_hint if user_hint else ''}"
+                user_q = f"{turn_prefix}{' ' + user_hint if user_hint else ''}"
                 summary_label = (
-                    f"🧩 原型图识别完成（检测 {report.total_regions} 区域 · "
+                    f"{platform_label} 原型图识别完成（检测 {report.total_regions} 区域 · "
                     f"可直接复用 {report.direct_reuse_count} · 微调复用 {report.reuse_with_customization_count} · "
                     f"自研 {report.custom_build_count}）"
                 )
@@ -1162,7 +1157,7 @@ def create_dev_kb_web_app(
             return {
                 "report": report.model_dump(),
                 "markdown": md,
-                "asset_prefix": "/api/ui-components/asset",
+                "asset_prefix": asset_prefix,
             }
 
         try:
@@ -1172,6 +1167,185 @@ def create_dev_kb_web_app(
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
             return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    # ── H5 React 组件库独立 API（/api/ui-components/*）──
+
+    async def api_ui_catalog(_request: Request) -> JSONResponse:
+        return await _serve_catalog_for_store(
+            _get_ui_store(),
+            asset_prefix="/api/ui-components/asset",
+            platform_label="H5 React",
+        )
+
+    async def api_ui_component_detail(request: Request) -> JSONResponse:
+        return await _serve_component_detail_for_store(
+            _get_ui_store(),
+            request.path_params["component_id"].strip(),
+            asset_prefix="/api/ui-components/asset",
+            platform_label="H5 React",
+        )
+
+    async def api_ui_asset(request: Request) -> FileResponse | JSONResponse:
+        return _serve_asset_for_store(
+            _get_ui_store(),
+            request.path_params["asset_path"].strip(),
+            platform_label="H5 React",
+        )
+
+    async def api_ui_sync(request: Request) -> JSONResponse:
+        ui_store = _get_ui_store()
+        if ui_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components (H5 React)"}, status_code=404)
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except Exception:
+            body = {}
+        sections = body.get("sections") or ["react-components", "react-my"]
+        if isinstance(sections, str):
+            sections = [s.strip() for s in sections.replace("，", ",").split(",") if s.strip()]
+        enable_vision = bool(body.get("enable_vision_caption", True))
+
+        def _do_ui_sync() -> dict[str, Any]:
+            from langgraph_py.ui_components import (
+                DEFAULT_UI_COMPONENTS_KB_ID,
+                HARMONY_SECTIONS,
+                crawl_component_site,
+            )
+
+            lock_warn = {"msg": ""}
+
+            def _index_md(md_path: Path) -> None:
+                if lock_warn["msg"]:
+                    return
+                try:
+                    with manager.acquire() as dev_kb:
+                        dev_kb.kb.add_file(kb_id=DEFAULT_UI_COMPONENTS_KB_ID, file_path=md_path)
+                except Exception as exc:
+                    if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
+                        lock_warn["msg"] = "H5 组件文档与截图已更新，但本地 Milvus 锁被其他服务占用，暂未写入向量索引。"
+                    else:
+                        raise
+
+            react_secs = [s for s in sections if s not in HARMONY_SECTIONS] or ["react-components", "react-my"]
+            rep = crawl_component_site(
+                store=ui_store,
+                sections=react_secs,
+                enable_vision_caption=enable_vision,
+                on_markdown_written=_index_md,
+            )
+            return {
+                **rep.model_dump(),
+                "summary": rep.summary(),
+                "warning": lock_warn["msg"],
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_ui_sync)
+            return JSONResponse(data)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    async def api_ui_match(request: Request) -> JSONResponse:
+        from langgraph_py.ui_components import DEFAULT_UI_COMPONENTS_KB_ID
+
+        return await _handle_match_for_store(
+            request,
+            store=_get_ui_store(),
+            target_platform="react",
+            kb_id=DEFAULT_UI_COMPONENTS_KB_ID,
+            asset_prefix="/api/ui-components/asset",
+            turn_prefix="[H5 原型图识别]",
+            platform_label="🌐 H5 React",
+        )
+
+    # ── HarmonyOS 鸿蒙原生组件库独立 API（/api/harmony-ui/*）──
+
+    async def api_harmony_ui_catalog(_request: Request) -> JSONResponse:
+        return await _serve_catalog_for_store(
+            _get_harmony_ui_store(),
+            asset_prefix="/api/harmony-ui/asset",
+            platform_label="鸿蒙原生",
+        )
+
+    async def api_harmony_ui_component_detail(request: Request) -> JSONResponse:
+        return await _serve_component_detail_for_store(
+            _get_harmony_ui_store(),
+            request.path_params["component_id"].strip(),
+            asset_prefix="/api/harmony-ui/asset",
+            platform_label="鸿蒙原生",
+        )
+
+    async def api_harmony_ui_asset(request: Request) -> FileResponse | JSONResponse:
+        return _serve_asset_for_store(
+            _get_harmony_ui_store(),
+            request.path_params["asset_path"].strip(),
+            platform_label="鸿蒙原生",
+        )
+
+    async def api_harmony_ui_sync(request: Request) -> JSONResponse:
+        hm_store = _get_harmony_ui_store()
+        if hm_store is None:
+            return JSONResponse({"error": "未安装独立模块 ui_components (鸿蒙原生)"}, status_code=404)
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except Exception:
+            body = {}
+        enable_vision = bool(body.get("enable_vision_caption", True))
+        only_slugs = body.get("only_slugs") or None
+        if isinstance(only_slugs, str):
+            only_slugs = [s.strip() for s in only_slugs.replace("，", ",").split(",") if s.strip()]
+
+        def _do_harmony_sync() -> dict[str, Any]:
+            from langgraph_py.ui_components import (
+                DEFAULT_HARMONY_UI_COMPONENTS_KB_ID,
+                sync_harmony_ui_components,
+            )
+
+            lock_warn = {"msg": ""}
+
+            def _index_md(md_path: Path) -> None:
+                if lock_warn["msg"]:
+                    return
+                try:
+                    with manager.acquire() as dev_kb:
+                        dev_kb.kb.add_file(kb_id=DEFAULT_HARMONY_UI_COMPONENTS_KB_ID, file_path=md_path)
+                except Exception as exc:
+                    if "Open local milvus failed" in str(exc) or "lock" in str(exc).lower():
+                        lock_warn["msg"] = "鸿蒙组件文档与截图已更新，但本地 Milvus 锁被其他服务占用，暂未写入向量索引。"
+                    else:
+                        raise
+
+            rep = sync_harmony_ui_components(
+                store=hm_store,
+                only_slugs=only_slugs,
+                capture_from_device=False,
+                enable_vision_caption=enable_vision,
+                on_markdown_written=_index_md,
+            )
+            return {
+                **rep.model_dump(),
+                "summary": rep.summary(),
+                "warning": lock_warn["msg"],
+            }
+
+        try:
+            data = await asyncio.to_thread(_do_harmony_sync)
+            return JSONResponse(data)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+    async def api_harmony_ui_match(request: Request) -> JSONResponse:
+        from langgraph_py.ui_components import DEFAULT_HARMONY_UI_COMPONENTS_KB_ID
+
+        return await _handle_match_for_store(
+            request,
+            store=_get_harmony_ui_store(),
+            target_platform="harmony",
+            kb_id=DEFAULT_HARMONY_UI_COMPONENTS_KB_ID,
+            asset_prefix="/api/harmony-ui/asset",
+            turn_prefix="[鸿蒙原型图识别]",
+            platform_label="📱 鸿蒙原生",
+        )
 
     routes = [
         Route("/", index, methods=["GET"]),
@@ -1188,6 +1362,11 @@ def create_dev_kb_web_app(
         Route("/api/ui-components/asset/{asset_path:path}", api_ui_asset, methods=["GET"]),
         Route("/api/ui-components/sync", api_ui_sync, methods=["POST"]),
         Route("/api/ui-components/match", api_ui_match, methods=["POST"]),
+        Route("/api/harmony-ui/catalog", api_harmony_ui_catalog, methods=["GET"]),
+        Route("/api/harmony-ui/component/{component_id:path}", api_harmony_ui_component_detail, methods=["GET"]),
+        Route("/api/harmony-ui/asset/{asset_path:path}", api_harmony_ui_asset, methods=["GET"]),
+        Route("/api/harmony-ui/sync", api_harmony_ui_sync, methods=["POST"]),
+        Route("/api/harmony-ui/match", api_harmony_ui_match, methods=["POST"]),
         Route("/api/threads/{thread_id}", api_get_thread, methods=["GET"]),
         Route("/api/threads/{thread_id}", api_delete_thread, methods=["DELETE"]),
         Route("/api/chat/stream", api_chat_stream, methods=["POST"]),

@@ -373,6 +373,7 @@ class KnowledgeBaseManager:
         file_id: str | None = None,
         node_type: str | None = None,
         search_mode: str = "hybrid",
+        min_rerank_score: float | None = None,
         expand_parent: bool = True,
         expand_children: bool = True,
         max_context_tokens: int = 2500,
@@ -387,6 +388,7 @@ class KnowledgeBaseManager:
             node_type=node_type,
             search_mode=search_mode,
             reranker=self.reranker,
+            min_rerank_score=min_rerank_score,
             expand_parent=expand_parent,
             expand_children=expand_children,
             max_context_tokens=max_context_tokens,
@@ -405,6 +407,7 @@ class KnowledgeBaseManager:
         kb_ids: list[str] | None = None,
         file_id: str | None = None,
         search_mode: str = "hybrid",
+        min_rerank_score: float | None = None,
         max_context_tokens: int = 3000,
     ) -> QAResult:
         """完整 RAG 问答闭环：混合检索 -> 可选 Rerank -> 父子展开 -> 大模型生成带出处的最终回答！"""
@@ -415,6 +418,7 @@ class KnowledgeBaseManager:
             top_k=top_k,
             file_id=file_id,
             search_mode=search_mode,
+            min_rerank_score=min_rerank_score,
             max_context_tokens=max_context_tokens,
         )
         return self._get_answerer().answer(question=question, retrieval=retrieval)
@@ -427,6 +431,7 @@ class KnowledgeBaseManager:
         kb_ids: list[str] | None = None,
         file_id: str | None = None,
         search_mode: str = "hybrid",
+        min_rerank_score: float | None = None,
         max_context_tokens: int = 3000,
     ) -> tuple[RetrievalResult, Iterator[str]]:
         """流式问答闭环：返回 `(检索结果, 流式文字生成器)`，方便前端打字机效果或终端实时打印。"""
@@ -437,6 +442,7 @@ class KnowledgeBaseManager:
             top_k=top_k,
             file_id=file_id,
             search_mode=search_mode,
+            min_rerank_score=min_rerank_score,
             max_context_tokens=max_context_tokens,
         )
         return retrieval, self._get_answerer().stream_answer(question=question, retrieval=retrieval)

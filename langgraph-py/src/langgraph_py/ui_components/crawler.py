@@ -712,11 +712,12 @@ def generate_visual_caption(
         spec.typical_scenarios = [str(x) for x in (hit.get("typical_scenarios") or []) if str(x).strip()]
         return bool(spec.visual_summary)
 
+    platform_label = "HarmonyOS ArkUI (ArkTS)" if spec.platform == "harmony" else "React"
     content: list[dict[str, Any]] = [
         {
             "type": "text",
             "text": (
-                f"请分析移动端 React 组件 `{spec.name}`（{spec.display_title}，所属包 `{spec.package_name}`）的示例截图。\n"
+                f"请分析移动端 {platform_label} 组件 `{spec.name}`（{spec.display_title}，所属模块/包 `{spec.package_name}`）的示例截图。\n"
                 f"组件简介：{spec.overview or '无'}\n"
                 f"核心 Props：{', '.join(p.name for p in spec.props[:18])}\n"
                 "请严格返回 JSON，包含三个字段：\n"
@@ -845,11 +846,13 @@ def crawl_component_site(
     )
 
     specs: list[ComponentSpec] = []
-    # 局部更新时保留未在本次过滤列表中的历史组件
-    if slug_filter:
-        for cid, old in existing_map.items():
-            if old.slug.lower() not in slug_filter:
-                specs.append(old)
+    # 始终保留不在本次抓取板块集合中的其他端组件（例如 harmony-uikit / harmony-sdk），防止同步 React 时误清空鸿蒙库
+    sec_set = {s.lower() for s in section_list}
+    for cid, old in existing_map.items():
+        if old.section.lower() not in sec_set:
+            specs.append(old)
+        elif slug_filter and old.slug.lower() not in slug_filter:
+            specs.append(old)
 
     vision_client: OpenAI | None = None
     if enable_vision_caption and eff_vision_model and resolved_api_key:

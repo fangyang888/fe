@@ -1,28 +1,17 @@
 import {LAB_VERSION} from './likely32Lab';
-import {
-  DEOVERLAP_VECTOR_RULE,
-  DUAL_BLEND_RULE,
-  MID15_DEOV_RULE,
-  MID20_NO_SPEC_RULE,
-  VECTOR_SWAP_WARMUP,
-  VECTOR_VERSION,
-} from './likely32Vector';
-import {parseTrackerHistory, TRACKER_MODELS} from './likely32Tracker';
+import {VECTOR_SWAP_WARMUP} from './likely32Vector';
+import {parseTrackerHistory, TRACKER_ENGINE_VERSION, TRACKER_MODELS} from './likely32Tracker';
 import type {TrackerResult} from './likely32Tracker';
 
-export const TRACKER_CACHE_KEY = 'likely32-vector-tracker:cache:v2';
-const SCHEMA = 4;
+export const TRACKER_CACHE_KEY = 'likely32-vector-tracker:cache:v3';
+const SCHEMA = 5;
 
 export async function trackerFingerprint(input: unknown, engineUrl: string) {
   const {draws: history, integrity} = parseTrackerHistory(input);
   const text = JSON.stringify([
     SCHEMA,
     LAB_VERSION,
-    VECTOR_VERSION,
-    MID20_NO_SPEC_RULE.version,
-    MID15_DEOV_RULE.version,
-    DUAL_BLEND_RULE.version,
-    DEOVERLAP_VECTOR_RULE.version,
+    TRACKER_ENGINE_VERSION,
     engineUrl,
     integrity,
     history,

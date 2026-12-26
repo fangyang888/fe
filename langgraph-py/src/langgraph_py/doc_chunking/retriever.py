@@ -15,7 +15,9 @@
     print(ans.assembled_context)   # 直接喂给大模型的完整上下文！
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -32,6 +34,8 @@ from .pipeline import PipelineResult
 from .schemas import NodeType, StructuredDocument
 from .storage import SQLiteDocStore, SQLiteEmbeddingCache
 from .tokenizer import TokenCounter
+
+logger = logging.getLogger(__name__)
 
 
 class RetrievalHit(BaseModel):
@@ -353,14 +357,16 @@ class StructuredRetriever:
         node_type: str | None = None,
         search_mode: str = "hybrid",
         reranker: BaseReranker | None = None,
+        min_rerank_score: float | None = None,
+        rerank_fallback_on_error: bool = True,
         expand_parent: bool = True,
         expand_children: bool = True,
         max_context_tokens: int = 2500,
     ) -> RetrievalResult:
-        """执行混合检索（向量 + 免费本地 BM25 RRF 融合 + 可选 Rerank）+ 父子双向展开 + 去重。
+        """执行混合检索（向量 + 免费本地 BM25 并行召回 -> RRF 融合 -> 可选 Rerank + 降级/阈值过滤）+ 父子双向展开 + 同文档切片合并。
 
         参数 search_mode 可选值：
-        - "hybrid"（默认，最推荐！）：向量语义 + SQLite 本地 BM25 关键词双路召回，用 RRF 融合；
+        - "hybrid"（默认，最推荐！）：向量语义 + SQLite 本地 BM25 关键词双路并发召回，用 RRF 融合；
           （若使用的是旧 JSON DocStore 无 BM25 表，会自动优雅降级为纯向量）
         - "vector"：仅 Milvus 向量语义检索
         - "bm25"  ：仅本地免费 BM25 关键词检索（0 API 费用，断网也能搜！）
@@ -372,11 +378,10 @@ class StructuredRetriever:
         # 候选池放大（混合融合或 Rerank 前先各捞更多候选，避免漏掉真正的高分项）
         recall_k = max(top_k * 3, 12) if (mode == "hybrid" or reranker is not None) else top_k
 
-        vector_hits: list[RetrievalHit] = []
-        bm25_hits: list[RetrievalHit] = []
+        need_vector = mode in ("hybrid", "vector") and self.client.has_collection(self.collection_name)
+        need_bm25 = mode in ("hybrid", "bm25") and isinstance(self.docstore, SQLiteDocStore)
 
-        # 路 1：Milvus 向量语义检索
-        if mode in ("hybrid", "vector") and self.client.has_collection(self.collection_name):
+        def _run_vector_recall() -> list[RetrievalHit]:
             self.client.load_collection(self.collection_name)
             filter_expr = self._build_filter_expr(
                 kb_id=kb_id,
@@ -405,9 +410,10 @@ class StructuredRetriever:
                 search_kwargs["filter"] = filter_expr
 
             raw_res = self.client.search(**search_kwargs)
+            res_hits: list[RetrievalHit] = []
             for item in raw_res[0] if raw_res else []:
                 ent = item.get("entity", {})
-                vector_hits.append(
+                res_hits.append(
                     RetrievalHit(
                         chunk_id=str(item["id"]),
                         doc_id=str(ent.get("doc_id", "")),
@@ -423,9 +429,10 @@ class StructuredRetriever:
                         retrieval_channel="vector",
                     )
                 )
+            return res_hits
 
-        # 路 2：SQLite 本地免费 BM25 关键词检索
-        if mode in ("hybrid", "bm25") and isinstance(self.docstore, SQLiteDocStore):
+        def _run_bm25_recall() -> list[RetrievalHit]:
+            assert isinstance(self.docstore, SQLiteDocStore)
             candidates = self.docstore.load_chunks(
                 kb_id=kb_id,
                 kb_ids=kb_ids,
@@ -433,23 +440,39 @@ class StructuredRetriever:
                 node_type=node_type,
             )
             bm25_raw = BM25Retriever().search(query=query, candidates=candidates, top_k=recall_k)
-            for cand, b_score in bm25_raw:
-                bm25_hits.append(
-                    RetrievalHit(
-                        chunk_id=cand["chunk_id"],
-                        doc_id=cand["doc_id"],
-                        kb_id=cand["kb_id"],
-                        file_id=cand["file_id"],
-                        parent_doc_id=cand["parent_doc_id"],
-                        node_type=cand["node_type"],
-                        chunk_index=cand["chunk_index"],
-                        score=b_score,
-                        breadcrumbs=cand["breadcrumbs"],
-                        content=cand["content"],
-                        referenced_doc_ids=cand["referenced_doc_ids"],
-                        retrieval_channel="bm25",
-                    )
+            return [
+                RetrievalHit(
+                    chunk_id=cand["chunk_id"],
+                    doc_id=cand["doc_id"],
+                    kb_id=cand["kb_id"],
+                    file_id=cand["file_id"],
+                    parent_doc_id=cand["parent_doc_id"],
+                    node_type=cand["node_type"],
+                    chunk_index=cand["chunk_index"],
+                    score=b_score,
+                    breadcrumbs=cand["breadcrumbs"],
+                    content=cand["content"],
+                    referenced_doc_ids=cand["referenced_doc_ids"],
+                    retrieval_channel="bm25",
                 )
+                for cand, b_score in bm25_raw
+            ]
+
+        vector_hits: list[RetrievalHit] = []
+        bm25_hits: list[RetrievalHit] = []
+
+        # 双路并发召回：把本地 SQLite + BM25 计算藏进 Embedding API 网络等待时间里！
+        if need_vector and need_bm25:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                vec_future = pool.submit(_run_vector_recall)
+                bm25_future = pool.submit(_run_bm25_recall)
+                vector_hits = vec_future.result()
+                bm25_hits = bm25_future.result()
+        else:
+            if need_vector:
+                vector_hits = _run_vector_recall()
+            if need_bm25:
+                bm25_hits = _run_bm25_recall()
 
         # 合并与精排
         if mode == "bm25":
@@ -463,27 +486,129 @@ class StructuredRetriever:
                 top_k=recall_k if reranker else top_k,
             )
 
-        # 可选重排器（如开启硅基流动/百炼 Rerank）
+        pre_traces: list[str] = []
+
+        # 可选重排器：自带超时/报错自动降级为 RRF 结果 + 最低相关性门槛过滤（防幻觉）
         if reranker is not None and hits:
-            hits = reranker.rerank(query=query, hits=hits, top_k=top_k)
+            rerank_succeeded = False
+            try:
+                hits = reranker.rerank(query=query, hits=hits, top_k=top_k)
+                rerank_succeeded = True
+            except Exception as exc:
+                if not rerank_fallback_on_error:
+                    raise
+                logger.warning("Rerank 调用失败，已自动降级返回 RRF 结果: %s: %s", type(exc).__name__, exc)
+                pre_traces.append(f"Rerank 调用失败已自动降级为 RRF 结果 ({type(exc).__name__}: {exc})")
+                hits = [
+                    h.model_copy(update={"retrieval_channel": f"{h.retrieval_channel}->rerank_fallback"})
+                    for h in hits[:top_k]
+                ]
+
+            # 仅在 Rerank 真正成功时才按 Rerank 绝对分过滤（避免误拿 Rerank 阈值去过滤 RRF 分数！）
+            if rerank_succeeded:
+                effective_min_score = (
+                    min_rerank_score
+                    if min_rerank_score is not None
+                    else getattr(reranker, "min_score", None)
+                )
+                if effective_min_score is not None:
+                    before_cnt = len(hits)
+                    hits = [h for h in hits if h.score >= effective_min_score]
+                    dropped = before_cnt - len(hits)
+                    if dropped > 0:
+                        pre_traces.append(
+                            f"Rerank 相关性门槛过滤 (min_score={effective_min_score}): 已过滤 {dropped} 条低分候选"
+                        )
         else:
             hits = hits[:top_k]
 
-        # 2) 父子双向展开与上下文组装（核心！）
+        # 2) 父子双向展开、同文档多切片合并与上下文组装（核心！）
         assembled, trace = self._assemble_context(
             hits=hits,
             expand_parent=expand_parent,
             expand_children=expand_children,
             max_context_tokens=max_context_tokens,
         )
+        full_trace = pre_traces + trace
 
         return RetrievalResult(
             query=query,
             hits=hits,
             assembled_context=assembled,
-            expansion_trace=trace,
+            expansion_trace=full_trace,
             total_context_tokens=self.token_counter.count(assembled),
         )
+
+    @staticmethod
+    def _is_markdown_table_separator(line: str) -> bool:
+        stripped = line.strip()
+        if "|" not in stripped:
+            return False
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        return bool(cells) and all(
+            c.replace("-", "").replace(":", "").strip() == "" and "-" in c
+            for c in cells
+        )
+
+    @staticmethod
+    def _merge_overlapping_text(prev_text: str, next_text: str, min_overlap_chars: int = 12) -> str:
+        """合并相邻正文切片时，自动剥离 Overlap 造成的首尾重复文字。"""
+        left = prev_text.rstrip()
+        right = next_text.lstrip()
+        if not left:
+            return right
+        if not right:
+            return left
+
+        max_check = min(len(left), len(right), 600)
+        for overlap_len in range(max_check, min_overlap_chars - 1, -1):
+            if left.endswith(right[:overlap_len]):
+                return left + right[overlap_len:]
+        return f"{left}\n\n{right}"
+
+    @classmethod
+    def _merge_doc_chunks(cls, ordered_hits: list[RetrievalHit], node_type: str) -> str:
+        """将同一 doc_id 命中的多个切片按 chunk_index 顺序无缝合并。
+
+        - 表格切片：自动去掉后续切片重复的 Markdown 表头（前两行），拼回一张连续整表；
+        - 正文/代码/图片切片：相邻 chunk_index 自动剥离 Overlap 重复段，非相邻块用省略号衔接。
+        """
+        if len(ordered_hits) == 1:
+            return ordered_hits[0].content
+
+        merged = ordered_hits[0].content.strip("\n")
+        prev_idx = ordered_hits[0].chunk_index
+
+        for hit in ordered_hits[1:]:
+            cur = hit.content.strip("\n")
+            if not cur:
+                continue
+
+            if node_type == NodeType.TABLE.value:
+                merged_lines = merged.splitlines()
+                cur_lines = cur.splitlines()
+                if (
+                    len(merged_lines) >= 2
+                    and len(cur_lines) >= 2
+                    and merged_lines[0].strip().startswith("|")
+                    and cls._is_markdown_table_separator(merged_lines[1])
+                    and cur_lines[0].strip() == merged_lines[0].strip()
+                    and cls._is_markdown_table_separator(cur_lines[1])
+                ):
+                    extra_rows = "\n".join(cur_lines[2:]).strip("\n")
+                    if extra_rows:
+                        merged = f"{merged}\n{extra_rows}"
+                else:
+                    merged = f"{merged}\n\n{cur}"
+            elif hit.chunk_index == prev_idx + 1:
+                merged = cls._merge_overlapping_text(merged, cur)
+            else:
+                sep = "\n\n# ...\n\n" if node_type == NodeType.CODE.value else "\n\n...\n\n"
+                merged = f"{merged}{sep}{cur}"
+
+            prev_idx = hit.chunk_index
+
+        return merged
 
     def _assemble_context(
         self,
@@ -494,10 +619,11 @@ class StructuredRetriever:
     ) -> tuple[str, list[str]]:
         """把召回的 Top-K 切片升级为完整、去重、带父子联动的 LLM 上下文。
 
-        两条黄金展开规则：
-        - 向上回溯（命中 code/table/image）：查 parent_doc_id，带回所属章节的前后说明；
+        三条黄金组装规则：
+        - 同文档多切片合并：同一个 doc_id 命中多个切片时不再丢弃后续块，而是按 chunk_index 排序合并并去重表头/Overlap；
+        - 向上回溯（命中 code/table/image）：查 parent_doc_id，带回所属章节的前后说明（限 300 tokens）；
         - 向下展开（命中 page/heading 且含 {{REF:...}}）：把占位符替换成真实表格/代码/图片内容；
-        - 全局去重（seen_doc_ids）：同一个 doc_id（无论来自 overlap 还是父子交叉命中）绝不重复拼接两遍！
+        - 全局去重（seen_doc_ids）：已作为子占位完整展开过的 doc_id 不再重复拼接。
         """
         sections: list[str] = []
         trace: list[str] = []
@@ -513,20 +639,35 @@ class StructuredRetriever:
             used_tokens += cost
             return True
 
-        for rank, hit in enumerate(hits, start=1):
-            path_str = " / ".join(hit.breadcrumbs) if hit.breadcrumbs else hit.doc_id
+        # 按 doc_id 归组（保持首次命中最高分文档的排位顺序），组内按 chunk_index 升序去重
+        grouped_hits: dict[str, list[RetrievalHit]] = {}
+        for hit in hits:
+            bucket = grouped_hits.setdefault(hit.doc_id, [])
+            if all(existing.chunk_id != hit.chunk_id for existing in bucket):
+                bucket.append(hit)
+
+        for rank, (doc_id, group) in enumerate(grouped_hits.items(), start=1):
+            primary = group[0]
+            path_str = " / ".join(primary.breadcrumbs) if primary.breadcrumbs else doc_id
 
             # 如果该 doc 刚才已经被作为父节点或子占位完整展开过，跳过避免重复
-            if hit.doc_id in seen_doc_ids:
-                trace.append(f"#{rank} 跳过重复命中 {hit.chunk_id} (doc={hit.doc_id} 已在上下文中)")
+            if doc_id in seen_doc_ids:
+                trace.append(f"#{rank} 跳过重复命中 {primary.chunk_id} (doc={doc_id} 已在上下文中)")
                 continue
 
-            seen_doc_ids.add(hit.doc_id)
-            block_lines = [f"### 资料 {rank}（路径: {path_str} | 类型: {hit.node_type} | 相关度: {hit.score}）"]
+            seen_doc_ids.add(doc_id)
+            ordered_group = sorted(group, key=lambda h: h.chunk_index)
+            if len(ordered_group) > 1:
+                idx_list = [h.chunk_index for h in ordered_group]
+                trace.append(f"#{rank} 合并同文档 {doc_id} 命中的 {len(ordered_group)} 个切片 (chunk_index={idx_list})")
+
+            block_lines = [
+                f"### 资料 {rank}（路径: {path_str} | 类型: {primary.node_type} | 相关度: {primary.score}）"
+            ]
 
             # ---- 向上回溯：命中代码/表格/图片时，补齐父章节背景说明（限长保护防巨型章节撑爆上下文） ----
-            if expand_parent and hit.node_type in (NodeType.CODE.value, NodeType.TABLE.value, NodeType.IMAGE.value):
-                parent_doc = self.docstore.get(hit.parent_doc_id)
+            if expand_parent and primary.node_type in (NodeType.CODE.value, NodeType.TABLE.value, NodeType.IMAGE.value):
+                parent_doc = self.docstore.get(primary.parent_doc_id)
                 if parent_doc and parent_doc.content.strip():
                     # 把父章节中的占位符清掉并压缩多余空行，只保留干净文字说明做背景
                     parent_intro = REF_PLACEHOLDER_PATTERN.sub("", parent_doc.content)
@@ -536,20 +677,23 @@ class StructuredRetriever:
                             parent_intro = self.token_counter.truncate_head(parent_intro, 300).strip() + " ..."
                         block_lines.append(f"> **所属章节背景**：{parent_intro}")
                         trace.append(
-                            f"#{rank} 命中 {hit.node_type}({hit.doc_id}) -> 向上回溯父章节 {parent_doc.doc_id}({parent_doc.breadcrumb_path()})"
+                            f"#{rank} 命中 {primary.node_type}({doc_id}) -> 向上回溯父章节 {parent_doc.doc_id}({parent_doc.breadcrumb_path()})"
                         )
 
-            # ---- 格式化主体内容（代码块自动包上 ```language 围栏，Notebook 渲染带语法高亮！） ----
-            body_text = hit.content
-            if hit.node_type == NodeType.CODE.value and not body_text.lstrip().startswith("```"):
-                code_doc = self.docstore.get(hit.doc_id)
+            # ---- 格式化主体内容（同文档多切片合并 + 代码块自动包上 ```language 围栏） ----
+            body_text = self._merge_doc_chunks(ordered_group, node_type=primary.node_type)
+            if primary.node_type == NodeType.CODE.value and not body_text.lstrip().startswith("```"):
+                code_doc = self.docstore.get(doc_id)
                 lang = str(code_doc.meta.get("language", "")) if code_doc else ""
                 body_text = f"```{lang}\n{body_text}\n```"
 
-            # ---- 向下展开：正文含 {{REF:doc_id|...}} 时，按预算替换成真实子内容 ----
-            if expand_children and hit.referenced_doc_ids:
+            # ---- 向下展开：汇总该 doc 所有命中切片中的 {{REF:doc_id|...}}，按预算替换成真实子内容 ----
+            merged_ref_ids = list(
+                dict.fromkeys(ref_id for h in ordered_group for ref_id in h.referenced_doc_ids)
+            )
+            if expand_children and merged_ref_ids:
                 expanded_parts: list[str] = []
-                for ref_id in hit.referenced_doc_ids:
+                for ref_id in merged_ref_ids:
                     if ref_id in seen_doc_ids:
                         trace.append(f"#{rank} 占位符 {ref_id} 已展开过，自动去重跳过")
                         continue
@@ -567,7 +711,7 @@ class StructuredRetriever:
                             f"\n**📎 自动展开引用 `{ref_id}` ({child_doc.node_type.value})**\n\n{child_body}"
                         )
                         trace.append(
-                            f"#{rank} 命中 {hit.node_type}({hit.doc_id}) -> 向下展开占位符 {ref_id}({child_doc.node_type.value})"
+                            f"#{rank} 命中 {primary.node_type}({doc_id}) -> 向下展开占位符 {ref_id}({child_doc.node_type.value})"
                         )
                 if expanded_parts:
                     body_text = body_text + "\n" + "\n".join(expanded_parts)

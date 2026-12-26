@@ -23,8 +23,28 @@ _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
 _CJK_SPAN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
+# 极轻量中英文疑问/虚词停用词表（过滤长问句中的无意义高频词，减少 BM25 字面噪声）
+BM25_STOPWORDS: frozenset[str] = frozenset(
+    {
+        # 中文单字虚词与疑问词
+        "的", "了", "吗", "呢", "啊", "吧", "呀", "着", "过",
+        "是", "在", "有", "和", "与", "或", "及", "把", "被",
+        "给", "向", "从", "到", "为", "对", "这", "那", "哪",
+        "些", "个", "么", "什", "怎", "如", "何", "请", "问",
+        # 中文高频双字疑问/连接词（2-gram）
+        "怎么", "如何", "什么", "哪些", "哪个", "哪几", "是否",
+        "可以", "需要", "请问", "一下", "进行", "使用", "以及",
+        "或者", "关于", "多少", "有没有",
+        # 英文高频功能词
+        "the", "is", "are", "was", "were", "a", "an", "to", "of",
+        "in", "on", "for", "and", "or", "how", "what", "when",
+        "where", "why", "can", "do", "does", "with", "this",
+        "that", "it", "be", "by", "as", "at", "from",
+    }
+)
 
-def tokenize_for_bm25(text: str) -> list[str]:
+
+def tokenize_for_bm25(text: str, remove_stopwords: bool = True) -> list[str]:
     """专为中英文技术文档 / URI 协议 / 代码设计的零依赖混合分词器。
 
     核心技巧：
@@ -35,11 +55,14 @@ def tokenize_for_bm25(text: str) -> list[str]:
     2. 中文片段（如 `获取宝宝月龄`）：
        - 提取单字 + 相邻双字 2-gram（`获取`, `取宝`, `宝宝`, `宝月`, `月龄`），
          无需安装重型分词词典，精准覆盖中文短语与专业术语！
+    3. 轻量停用词过滤（`remove_stopwords=True`）：
+       - 过滤“怎么/什么/需要/的/the/how”等高频虚词，避免长问句噪声稀释核心术语权重；
+       - 若极端情况下全部词元都是停用词，自动回退保留原词元防止结果为空。
     """
     if not text:
         return []
 
-    tokens: list[str] = []
+    raw_tokens: list[str] = []
 
     # 1) 提取英文 / 数字 / 协议路径 / 代码标识符
     for match in _ASCII_TOKEN_RE.finditer(text):
@@ -47,28 +70,33 @@ def tokenize_for_bm25(text: str) -> list[str]:
         if not raw:
             continue
         low = raw.lower()
-        tokens.append(low)
+        raw_tokens.append(low)
 
         # 按分隔符拆出子词（如 tools/babyFeed/getBabyMonth -> tools, babyFeed, getBabyMonth）
         parts = [p for p in re.split(r"[/.:_-]+", raw) if p]
         if len(parts) > 1:
             for p in parts:
-                tokens.append(p.lower())
+                raw_tokens.append(p.lower())
         # 对驼峰词进一步拆分（如 getBabyMonth -> get, baby, month）
         for p in parts:
             camel_parts = [cp.lower() for cp in _CAMEL_SPLIT_RE.split(p) if len(cp) >= 2]
             if len(camel_parts) > 1:
-                tokens.extend(camel_parts)
+                raw_tokens.extend(camel_parts)
 
     # 2) 提取中文单字 + 2-gram 双字词
     for match in _CJK_SPAN_RE.finditer(text):
         span = match.group(0)
         for ch in span:
-            tokens.append(ch)
+            raw_tokens.append(ch)
         for i in range(len(span) - 1):
-            tokens.append(span[i : i + 2])
+            raw_tokens.append(span[i : i + 2])
 
-    return tokens
+    if not remove_stopwords:
+        return raw_tokens
+
+    filtered = [tok for tok in raw_tokens if tok not in BM25_STOPWORDS]
+    # 极端兜底：如果整句全由停用词组成（如 "是什么"），回退保留原词元
+    return filtered if filtered else raw_tokens
 
 
 class BM25Retriever:
@@ -205,12 +233,18 @@ class HTTPReranker(BaseReranker):
         api_key: str | None = None,
         model: str | None = None,
         timeout: float = 15.0,
+        min_score: float | None = None,
     ) -> None:
         load_dotenv()
         self.api_url = api_url or os.getenv("RERANK_API_URL") or ""
         self.api_key = api_key or os.getenv("RERANK_API_KEY") or ""
         self.model = model or os.getenv("RERANK_MODEL") or "BAAI/bge-reranker-v2-m3"
         self.timeout = timeout
+        if min_score is not None:
+            self.min_score: float | None = float(min_score)
+        else:
+            raw_min = (os.getenv("RERANK_MIN_SCORE") or "").strip()
+            self.min_score = float(raw_min) if raw_min else None
 
         if not self.api_url or not self.api_key:
             raise ValueError("启用 HTTPReranker 需要配置 RERANK_API_URL 和 RERANK_API_KEY")
